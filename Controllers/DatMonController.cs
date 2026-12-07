@@ -140,10 +140,10 @@ namespace CoffeeAgent.Controllers
                 return await XuLyDuPhongKhongCoKey(msg, maBan, sanPhams);
             }
 
-            return await XuLyAiAgent(ban, maBan, sanPhams, apiKey, model, textInput: msg, audioBase64: null, audioMimeType: null);
+            return await XuLyAiAgent(ban, maBan, sanPhams, apiKey, model, textInput: msg);
         }
 
-        // 3B. API AI AGENT ROBOT BARISTA (Giọng nói trực tiếp từ Mobile Safari / Chrome)
+        // 3B. API AI AGENT ROBOT BARISTA (Giọng nói WAV 16kHz -> STT -> AI Agent 4 Tools)
         [HttpPost]
         public async Task<IActionResult> TuVanRobotGiongNoi(IFormFile? audio, [FromForm] int maBan)
         {
@@ -181,25 +181,90 @@ namespace CoffeeAgent.Controllers
                 });
             }
 
-            using var ms = new MemoryStream();
-            await audio.CopyToAsync(ms);
-            string base64Audio = Convert.ToBase64String(ms.ToArray());
-            string rawMime = string.IsNullOrWhiteSpace(audio.ContentType) ? "audio/mp4" : audio.ContentType.Split(';')[0].Trim();
-            if (rawMime == "video/mp4") rawMime = "audio/mp4";
+            try
+            {
+                using var ms = new MemoryStream();
+                await audio.CopyToAsync(ms);
+                string base64Audio = Convert.ToBase64String(ms.ToArray());
+                string mimeType = string.IsNullOrWhiteSpace(audio.ContentType) ? "audio/wav" : audio.ContentType.Split(';')[0].Trim();
 
-            return await XuLyAiAgent(ban, resolvedMaBan, sanPhams, apiKey, model, textInput: null, audioBase64: base64Audio, audioMimeType: rawMime);
+                // BƯỚC 1: Chuyển âm thanh WAV thành văn bản tiếng Việt thuần túy (không kèm tools để tránh lỗi 400)
+                string sttEndpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
+                var sttPayload = new JsonObject
+                {
+                    ["contents"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["role"] = "user",
+                            ["parts"] = new JsonArray
+                            {
+                                new JsonObject
+                                {
+                                    ["inline_data"] = new JsonObject
+                                    {
+                                        ["mime_type"] = mimeType,
+                                        ["data"] = base64Audio
+                                    }
+                                },
+                                new JsonObject
+                                {
+                                    ["text"] = "Hãy nghe đoạn âm thanh này và chép lại chính xác những gì người nói bằng tiếng Việt. Chỉ trả về đúng câu nói đó, không giải thích thêm. Nếu không có tiếng người nói thì trả về rỗng."
+                                }
+                            }
+                        }
+                    },
+                    ["generationConfig"] = new JsonObject { ["temperature"] = 0.1 }
+                };
+
+                var sttRes = await _httpClient.PostAsync(sttEndpoint, new StringContent(sttPayload.ToJsonString(), Encoding.UTF8, "application/json"));
+                string sttRaw = await sttRes.Content.ReadAsStringAsync();
+
+                if (!sttRes.IsSuccessStatusCode)
+                {
+                    return Ok(new
+                    {
+                        reply = $"Lỗi kết nối AI nghe giọng nói ({(int)sttRes.StatusCode}). Bạn thử chạm lại hoặc nhắn tin bên dưới nhé!",
+                        action = "NONE",
+                        suggestedItems = Array.Empty<object>()
+                    });
+                }
+
+                var sttDoc = JsonNode.Parse(sttRaw);
+                string transcript = sttDoc?["candidates"]?[0]?["content"]?["parts"]?[0]?["text"]?.GetValue<string>()?.Trim() ?? "";
+
+                if (string.IsNullOrWhiteSpace(transcript))
+                {
+                    return Ok(new
+                    {
+                        reply = "Mình chưa nghe rõ tiếng của bạn, bạn ghé gần điện thoại hơn và nói lại nhé!",
+                        action = "NONE",
+                        suggestedItems = Array.Empty<object>()
+                    });
+                }
+
+                // BƯỚC 2: Đưa câu vừa nghe được vào AI Agent Function Calling xử lý đặt món
+                return await XuLyAiAgent(ban, resolvedMaBan, sanPhams, apiKey, model, textInput: transcript);
+            }
+            catch (Exception ex)
+            {
+                return Ok(new
+                {
+                    reply = "Lỗi xử lý âm thanh: " + ex.Message,
+                    action = "NONE",
+                    suggestedItems = Array.Empty<object>()
+                });
+            }
         }
 
-        // Lõi xử lý Gemini Function Calling chung cho cả văn bản & âm thanh
+        // Lõi xử lý Gemini Function Calling 4 Tools
         private async Task<IActionResult> XuLyAiAgent(
             Ban? ban,
             int maBan,
             List<SanPham> sanPhams,
             string apiKey,
             string model,
-            string? textInput,
-            string? audioBase64,
-            string? audioMimeType)
+            string textInput)
         {
             try
             {
@@ -211,7 +276,7 @@ namespace CoffeeAgent.Controllers
 
                 string systemPrompt = $@"Bạn là Robot Barista nhân viên ảo thân thiện, lễ phép của quán cà phê CoffeeHub, đang phục vụ khách tại {ban?.TenBan ?? "Bàn 01"}.
 Nhiệm vụ của bạn:
-1. Nghe hoặc đọc yêu cầu của khách. Tư vấn thực đơn, giải đáp đồ uống/bánh ngọt dựa ĐÚNG trên danh sách thực đơn đang bán bên dưới. Không bịa ra món ngoài thực đơn.
+1. Tư vấn thực đơn, giải đáp đồ uống/bánh ngọt dựa ĐÚNG trên danh sách thực đơn đang bán bên dưới. Không bịa ra món ngoài thực đơn.
 2. Khi khách hỏi gợi ý món theo nhu cầu (tỉnh táo, ít ngọt, giải nhiệt, bán chạy...), hãy gọi công cụ `tim_mon` với từ khóa phù hợp.
 3. Khi khách chốt gọi/đặt món cụ thể (ví dụ: 'cho mình 1 bạc xỉu ít đá', 'đặt 2 trà đào size L', 'cho 1 bánh tiramisu'), hãy gọi công cụ `them_mon_vao_ban` để thêm trực tiếp vào hóa đơn của bàn, sau đó xác nhận lại rõ ràng tên món, số lượng và ghi chú với khách (lưu ý: món thuộc Loai='DoAn/Banh' không có size và không có đường/đá).
 4. Khi khách cần gặp phục vụ, xin thêm nước lọc, khăn giấy, đá..., hãy gọi công cụ `goi_nhan_vien`.
@@ -289,33 +354,12 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                     }
                 };
 
-                var userParts = new JsonArray();
-                if (!string.IsNullOrEmpty(audioBase64))
-                {
-                    userParts.Add(new JsonObject
-                    {
-                        ["inline_data"] = new JsonObject
-                        {
-                            ["mime_type"] = audioMimeType ?? "audio/mp4",
-                            ["data"] = audioBase64
-                        }
-                    });
-                    userParts.Add(new JsonObject
-                    {
-                        ["text"] = "Hãy nghe giọng nói tiếng Việt của khách trong đoạn ghi âm này và phản hồi hoặc thực hiện yêu cầu đặt món."
-                    });
-                }
-                else
-                {
-                    userParts.Add(new JsonObject { ["text"] = textInput ?? "" });
-                }
-
                 var contents = new JsonArray
                 {
                     new JsonObject
                     {
                         ["role"] = "user",
-                        ["parts"] = userParts
+                        ["parts"] = new JsonArray { new JsonObject { ["text"] = textInput } }
                     }
                 };
 
@@ -343,15 +387,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                     if (!httpRes.IsSuccessStatusCode)
                     {
-                        if (!string.IsNullOrEmpty(textInput))
-                            return await XuLyDuPhongKhongCoKey(textInput, maBan, sanPhams);
-
-                        return Ok(new
-                        {
-                            reply = "Mình chưa nghe rõ đoạn ghi âm vừa rồi, bạn chạm lại vào mình và nói chậm rãi hơn nhé!",
-                            action = "NONE",
-                            suggestedItems = Array.Empty<object>()
-                        });
+                        return await XuLyDuPhongKhongCoKey(textInput, maBan, sanPhams);
                     }
 
                     var doc = JsonNode.Parse(rawJson);
@@ -416,6 +452,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                 return Ok(new
                 {
+                    transcript = textInput,
                     reply = finalReply,
                     action = clientAction,
                     suggestedItems = suggestedItems
@@ -423,15 +460,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             }
             catch
             {
-                if (!string.IsNullOrEmpty(textInput))
-                    return await XuLyDuPhongKhongCoKey(textInput, maBan, sanPhams);
-
-                return Ok(new
-                {
-                    reply = "Mình chưa nghe rõ lắm, bạn chạm vào mình và nói lại nhé!",
-                    action = "NONE",
-                    suggestedItems = Array.Empty<object>()
-                });
+                return await XuLyDuPhongKhongCoKey(textInput, maBan, sanPhams);
             }
         }
 
@@ -649,6 +678,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 await ToolYeuCauThanhToan(new JsonObject(), maBan);
                 return Ok(new
                 {
+                    transcript = msg,
                     reply = "Dạ vâng! Mình đã gửi yêu cầu thanh toán tới thu ngân và mở hóa đơn để bạn kiểm tra ngay nhé.",
                     action = "OPEN_PAYMENT",
                     suggestedItems = Array.Empty<object>()
@@ -660,6 +690,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 await ToolGoiNhanVien(new JsonObject { ["noi_dung"] = msg }, maBan);
                 return Ok(new
                 {
+                    transcript = msg,
                     reply = "Dạ mình đã báo nhân viên phục vụ ra hỗ trợ bàn mình ngay rồi ạ!",
                     action = "STAFF_CALLED",
                     suggestedItems = Array.Empty<object>()
@@ -689,6 +720,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             {
                 return Ok(new
                 {
+                    transcript = msg,
                     reply = $"Mình tìm thấy {string.Join(", ", monKhop.Select(m => m.tenSanPham))} phù hợp với bạn. Bạn bấm nút bên dưới để thêm vào giỏ nhé!",
                     action = "SUGGEST_ITEMS",
                     suggestedItems = monKhop
@@ -711,6 +743,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
             return Ok(new
             {
+                transcript = msg,
                 reply = "Dưới đây là những món được yêu thích nhất tại CoffeeHub hôm nay. Bạn muốn thử món nào ạ?",
                 action = "SUGGEST_ITEMS",
                 suggestedItems = goiY

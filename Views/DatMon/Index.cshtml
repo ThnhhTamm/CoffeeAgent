@@ -1241,13 +1241,23 @@
     }
 
     // =========================================================================
-    // THU ÂM GIỌNG NÓI TRỰC TIẾP VỚI ROBOT (TƯƠNG THÍCH 100% SAFARI IOS & CHROME)
+    // THU ÂM WAV CHUẨN 16KHZ + MỞ KHÓA LOA IPHONE SAFARI
     // =========================================================================
-    let mediaRecorder = null;
-    let audioChunks = [];
-    let activeStream = null;
+    let audioCtx = null;
+    let micStream = null;
+    let scriptProcessor = null;
+    let micSource = null;
+    let pcmChunks = [];
     let isListening = false;
     let autoStopTimer = null;
+
+    function unlockiOSSpeech() {
+        if ('speechSynthesis' in window) {
+            const silent = new SpeechSynthesisUtterance('');
+            silent.volume = 0;
+            window.speechSynthesis.speak(silent);
+        }
+    }
 
     function setRobotPose(state) {
         const actor = document.getElementById('robotTouchActor');
@@ -1280,10 +1290,10 @@
     }
 
     async function toggleVoiceRecognition() {
-        // Nếu đang thu âm -> dừng và gửi ngay cho Robot xử lý
-        if (isListening && mediaRecorder && mediaRecorder.state === 'recording') {
-            clearTimeout(autoStopTimer);
-            mediaRecorder.stop();
+        unlockiOSSpeech();
+
+        if (isListening) {
+            stopAndSendWav();
             return;
         }
 
@@ -1296,65 +1306,39 @@
 
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             document.getElementById('robotSpeechText').innerHTML =
-                'Trình duyệt này chưa hỗ trợ thu âm trực tiếp. Bạn hãy nhập tin nhắn bên dưới nhé!';
+                'Trình duyệt này chưa hỗ trợ Micro. Bạn hãy nhập tin nhắn bên dưới nhé!';
             return;
         }
 
         try {
-            activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            audioChunks = [];
-
-            let options = {};
-            if (typeof MediaRecorder !== 'undefined') {
-                if (MediaRecorder.isTypeSupported('audio/webm')) {
-                    options = { mimeType: 'audio/webm' };
-                } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
-                    options = { mimeType: 'audio/mp4' };
-                }
+            micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            audioCtx = new AudioContextClass();
+            if (audioCtx.state === 'suspended') {
+                await audioCtx.resume();
             }
 
-            mediaRecorder = new MediaRecorder(activeStream, options);
+            micSource = audioCtx.createMediaStreamSource(micStream);
+            scriptProcessor = audioCtx.createScriptProcessor(4096, 1, 1);
+            pcmChunks = [];
 
-            mediaRecorder.onstart = () => {
-                isListening = true;
-                setRobotPose('listening');
-                document.getElementById('robotSpeechText').innerHTML =
-                    '<span class="text-primary fw-semibold"><i class="bi bi-mic-fill me-1"></i>Mình đang nghe đây... Nói xong bạn chạm lại vào mình nhé!</span>';
-
-                // Tự động gửi sau tối đa 12 giây nếu khách quên chạm lần 2
-                autoStopTimer = setTimeout(() => {
-                    if (isListening && mediaRecorder && mediaRecorder.state === 'recording') {
-                        mediaRecorder.stop();
-                    }
-                }, 12000);
+            scriptProcessor.onaudioprocess = (e) => {
+                if (!isListening) return;
+                const input = e.inputBuffer.getChannelData(0);
+                pcmChunks.push(new Float32Array(input));
             };
 
-            mediaRecorder.ondataavailable = (e) => {
-                if (e.data && e.data.size > 0) audioChunks.push(e.data);
-            };
+            micSource.connect(scriptProcessor);
+            scriptProcessor.connect(audioCtx.destination);
 
-            mediaRecorder.onstop = async () => {
-                isListening = false;
-                clearTimeout(autoStopTimer);
-                if (activeStream) {
-                    activeStream.getTracks().forEach(t => t.stop());
-                }
+            isListening = true;
+            setRobotPose('listening');
+            document.getElementById('robotSpeechText').innerHTML =
+                '<span class="text-primary fw-semibold"><i class="bi bi-mic-fill me-1"></i>Mình đang nghe đây... Nói xong bạn chạm lại vào mình nhé!</span>';
 
-                const mimeType = mediaRecorder.mimeType || 'audio/mp4';
-                const ext = mimeType.includes('webm') ? 'webm' : 'm4a';
-                const audioBlob = new Blob(audioChunks, { type: mimeType });
-
-                if (audioBlob.size < 800) {
-                    setRobotPose('idle');
-                    document.getElementById('robotSpeechText').textContent =
-                        'Mình chưa nghe kịp câu của bạn, chạm vào mình để nói lại nhé!';
-                    return;
-                }
-
-                await sendAudioToRobot(audioBlob, ext);
-            };
-
-            mediaRecorder.start();
+            autoStopTimer = setTimeout(() => {
+                if (isListening) stopAndSendWav();
+            }, 10000);
         } catch (err) {
             isListening = false;
             setRobotPose('idle');
@@ -1363,14 +1347,88 @@
         }
     }
 
+    async function stopAndSendWav() {
+        isListening = false;
+        clearTimeout(autoStopTimer);
+
+        const sampleRate = audioCtx ? audioCtx.sampleRate : 44100;
+        if (scriptProcessor) { scriptProcessor.disconnect(); scriptProcessor = null; }
+        if (micSource) { micSource.disconnect(); micSource = null; }
+        if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+        if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+
+        const wavBlob = encodeWav16k(pcmChunks, sampleRate);
+        pcmChunks = [];
+
+        if (!wavBlob || wavBlob.size < 2000) {
+            setRobotPose('idle');
+            document.getElementById('robotSpeechText').textContent =
+                'Mình chưa nghe kịp câu của bạn, chạm vào mình để nói lại nhé!';
+            return;
+        }
+
+        await sendAudioToRobot(wavBlob);
+    }
+
+    function encodeWav16k(chunks, inputSampleRate) {
+        let totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+        if (totalLen === 0) return null;
+
+        let merged = new Float32Array(totalLen);
+        let offset = 0;
+        for (let c of chunks) {
+            merged.set(c, offset);
+            offset += c.length;
+        }
+
+        const targetRate = 16000;
+        const ratio = inputSampleRate / targetRate;
+        const newLen = Math.round(merged.length / ratio);
+        const downsampled = new Float32Array(newLen);
+        for (let i = 0; i < newLen; i++) {
+            downsampled[i] = merged[Math.min(merged.length - 1, Math.round(i * ratio))];
+        }
+
+        const buffer = new ArrayBuffer(44 + downsampled.length * 2);
+        const view = new DataView(buffer);
+        const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + downsampled.length * 2, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, targetRate, true);
+        view.setUint32(28, targetRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        view.setUint32(40, downsampled.length * 2, true);
+
+        let idx = 44;
+        for (let i = 0; i < downsampled.length; i++, idx += 2) {
+            let s = Math.max(-1, Math.min(1, downsampled[i]));
+            view.setInt16(idx, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+        }
+        return new Blob([view], { type: 'audio/wav' });
+    }
+
     function handleRobotResponse(data) {
         setRobotPose('speaking');
-        document.getElementById('robotSpeechText').textContent = data.reply;
+        if (data.transcript) {
+            document.getElementById('robotSpeechText').innerHTML =
+                `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${data.transcript}"</small><span>${data.reply}</span>`;
+        } else {
+            document.getElementById('robotSpeechText').textContent = data.reply;
+        }
 
         if ('speechSynthesis' in window) {
             window.speechSynthesis.cancel();
             const utter = new SpeechSynthesisUtterance(data.reply);
             utter.lang = 'vi-VN';
+            utter.rate = 1.0;
             utter.onend = () => setRobotPose('idle');
             utter.onerror = () => setRobotPose('idle');
             window.speechSynthesis.speak(utter);
@@ -1413,13 +1471,13 @@
         }
     }
 
-    async function sendAudioToRobot(audioBlob, ext) {
+    async function sendAudioToRobot(wavBlob) {
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').innerHTML =
             '<span>Mình đang nghe và kiểm tra thực đơn cho bạn nhé...</span>';
 
         const formData = new FormData();
-        formData.append('audio', audioBlob, `voice.${ext}`);
+        formData.append('audio', wavBlob, 'voice.wav');
         formData.append('maBan', maBanHienTai);
 
         try {
