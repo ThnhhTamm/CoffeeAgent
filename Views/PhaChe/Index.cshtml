@@ -1,0 +1,326 @@
+@model IEnumerable<CoffeeAgent.Models.HoaDon>
+@{
+    ViewData["Title"] = "Quầy Pha chế";
+    int? maHoaDonChon = ViewBag.MaHoaDonChon;
+    int daHoanThanhHomNay = ViewBag.DaHoanThanhHomNay ?? 0;
+
+    var donDangChon = Model.FirstOrDefault(h => h.MaHoaDon == maHoaDonChon) ?? Model.FirstOrDefault();
+
+    // Tính % tiến độ của đơn đang chọn
+    int tongLy = donDangChon?.ChiTietHoaDons?.Sum(c => c.SoLuong) ?? 0;
+    int lyXong = donDangChon?.ChiTietHoaDons?.Where(c => c.TrangThaiMon == "DaLenMon").Sum(c => c.SoLuong) ?? 0;
+    int phanTram = tongLy > 0 ? (int)Math.Round((double)lyXong / tongLy * 100) : 0;
+    double chuVi = 2 * Math.PI * 52;
+    double offset = chuVi - (phanTram / 100.0) * chuVi;
+}
+
+<style>
+    .kds-panel {
+        background: #FFFFFF;
+        border-radius: 22px;
+        border: 1px solid #EADFD5;
+        box-shadow: 0 8px 24px rgba(74, 46, 27, 0.05);
+    }
+    .order-item-card {
+        border-radius: 16px;
+        border: 1.5px solid #EFE4DA;
+        background: #FFFDFB;
+        transition: all 0.2s ease;
+        text-decoration: none;
+        display: block;
+        color: inherit;
+    }
+    .order-item-card:hover {
+        border-color: #C07A3E;
+        transform: translateY(-2px);
+    }
+    .order-item-card.active {
+        background: linear-gradient(135deg, #FBF2EA 0%, #F5E5D6 100%);
+        border-color: #B87333;
+        box-shadow: 0 6px 16px rgba(184, 115, 51, 0.14);
+    }
+    .drink-thumb {
+        width: 42px;
+        height: 42px;
+        border-radius: 12px;
+        object-fit: cover;
+        background: #F4EAE0;
+        border: 1px solid #EADFD5;
+    }
+    .stat-mini-card {
+        background: #FAF5F0;
+        border-radius: 16px;
+        padding: 14px 16px;
+        border: 1px solid #EFE3D8;
+    }
+</style>
+
+<div class="container-fluid px-0">
+    <!-- Thanh trạng thái trên cùng -->
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+        <div class="d-flex align-items-center gap-2">
+            <span class="badge rounded-pill px-3 py-2" style="background: #EFE3D8; color: #4A2E1B;">
+                <i class="bi bi-cup-hot-fill me-1"></i> Chuẩn bị đồ uống theo đơn hàng
+            </span>
+        </div>
+        <div class="d-flex align-items-center gap-2">
+            <span id="signalrStatus" class="badge rounded-pill px-3 py-2" style="background: #E6F4EA; color: #1E7E34;">
+                <i class="bi bi-circle-fill me-1" style="font-size: 0.55rem;"></i> Trực tuyến
+            </span>
+            <button onclick="location.reload()" class="btn btn-sm bg-white border rounded-pill px-3">
+                <i class="bi bi-arrow-clockwise me-1"></i> Làm mới
+            </button>
+        </div>
+    </div>
+
+    @if (!Model.Any())
+    {
+        <div class="kds-panel p-5 text-center">
+            <div class="display-4 mb-2" style="color: #C07A3E;"><i class="bi bi-cup-straw"></i></div>
+            <h5 class="fw-bold" style="color: #2C1A10;">Hiện chưa có đơn nào cần pha chế</h5>
+            <p class="text-muted small mb-0">Khi khách hàng đặt món tại bàn, đơn hàng sẽ tự động xuất hiện tại quầy.</p>
+        </div>
+    }
+    else
+    {
+        <div class="row g-3">
+            <!-- CỘT 1: Đơn cần pha chế -->
+            <div class="col-lg-4">
+                <div class="kds-panel p-3 h-100">
+                    <div class="d-flex justify-content-between align-items-center mb-3 px-1">
+                        <h6 class="fw-bold mb-0" style="color: #2C1A10;">Đơn cần pha chế (@Model.Count())</h6>
+                        <small class="text-muted">Chọn đơn để xử lý</small>
+                    </div>
+
+                    <div class="d-flex flex-column gap-2">
+                        @foreach (var hd in Model)
+                        {
+                            bool isSelected = donDangChon != null && hd.MaHoaDon == donDangChon.MaHoaDon;
+                            var phutCho = (int)(DateTime.Now - hd.NgayTao).TotalMinutes;
+                            var dsMon = hd.ChiTietHoaDons?.ToList() ?? new List<CoffeeAgent.Models.ChiTietHoaDon>();
+                            bool coMonDangPha = dsMon.Any(m => m.TrangThaiMon == "DangPha");
+
+                            <a href="/PhaChe/Index?maHoaDonChon=@hd.MaHoaDon" class="order-item-card p-3 @(isSelected ? "active" : "")">
+                                <div class="d-flex justify-content-between align-items-center mb-2">
+                                    <span class="fw-bold" style="color: #2C1A10;">#DH@(hd.MaHoaDon.ToString("D4")) • @hd.Ban?.TenBan</span>
+                                    <div class="d-flex align-items-center gap-1">
+                                        <span class="badge rounded-pill bg-white text-danger border" style="font-size: 0.72rem;">
+                                            <i class="bi bi-clock"></i> @(phutCho < 1 ? "00:30" : $"{phutCho}p")
+                                        </span>
+                                        <span class="badge rounded-pill @(coMonDangPha ? "text-white" : "bg-warning-subtle text-warning-emphasis")"
+                                              style="@(coMonDangPha ? "background:#6F4E37;" : "") font-size: 0.72rem;">
+                                            @(coMonDangPha ? "Đang pha" : "Chờ pha")
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <div class="d-flex align-items-center gap-2 mt-2">
+                                    @foreach (var mon in dsMon.Take(4))
+                                    {
+                                        string img = !string.IsNullOrEmpty(mon.SanPham?.HinhAnh)
+                                            ? mon.SanPham.HinhAnh
+                                            : "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=120&q=80";
+                                        <div class="position-relative">
+                                            <img src="@img" class="drink-thumb" alt="@mon.SanPham?.TenSanPham" />
+                                            <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-dark" style="font-size: 0.65rem;">
+                                                @mon.SoLuong
+                                            </span>
+                                        </div>
+                                    }
+                                    @if (dsMon.Count > 4)
+                                    {
+                                        <span class="badge rounded-pill bg-light text-dark border">+@(dsMon.Count - 4)</span>
+                                    }
+                                </div>
+                            </a>
+                        }
+                    </div>
+                </div>
+            </div>
+
+            <!-- CỘT 2: Chi tiết ly nước của đơn đang chọn -->
+            <div class="col-lg-5">
+                @if (donDangChon != null)
+                {
+                    var phutChoDon = (int)(DateTime.Now - donDangChon.NgayTao).TotalMinutes;
+                    var chiTiets = donDangChon.ChiTietHoaDons?.ToList() ?? new List<CoffeeAgent.Models.ChiTietHoaDon>();
+
+                    <div class="kds-panel p-4 h-100 d-flex flex-column justify-content-between">
+                        <div>
+                            <div class="d-flex justify-content-between align-items-center pb-3 mb-3 border-bottom" style="border-color: #EFE4DA !important;">
+                                <div>
+                                    <h5 class="fw-bold mb-0" style="color: #2C1A10;">
+                                        #DH@(donDangChon.MaHoaDon.ToString("D4")) • @donDangChon.Ban?.TenBan
+                                    </h5>
+                                    <small class="text-muted">Đặt lúc @donDangChon.NgayTao.ToString("HH:mm")</small>
+                                </div>
+                                <span class="badge rounded-pill bg-danger-subtle text-danger px-3 py-2">
+                                    <i class="bi bi-stopwatch me-1"></i> @(phutChoDon < 1 ? "Vừa nhận" : $"{phutChoDon} phút")
+                                </span>
+                            </div>
+
+                            <div class="d-flex flex-column gap-3">
+                                @foreach (var ct in chiTiets)
+                                {
+                                    string imgMon = !string.IsNullOrEmpty(ct.SanPham?.HinhAnh)
+                                        ? ct.SanPham.HinhAnh
+                                        : "https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?w=160&q=80";
+                                    bool daXong = ct.TrangThaiMon == "DaLenMon";
+                                    bool dangPha = ct.TrangThaiMon == "DangPha";
+
+                                    <div class="p-3 rounded-4 border" style="background: @(daXong ? "#F6FBF7" : "#FAF5F0"); border-color: #EADFD5 !important;">
+                                        <div class="d-flex align-items-center justify-content-between gap-3">
+                                            <div class="d-flex align-items-center gap-3">
+                                                <img src="@imgMon" style="width: 64px; height: 64px; border-radius: 14px; object-fit: cover;" />
+                                                <div>
+                                                    <div class="fw-bold" style="color: #2C1A10; font-size: 1rem;">
+                                                        @ct.SanPham?.TenSanPham <span class="badge bg-dark ms-1">x@(ct.SoLuong)</span>
+                                                    </div>
+                                                    <div class="small mt-1">
+                                                        @if (daXong)
+                                                        {
+                                                            <span class="text-success fw-semibold"><i class="bi bi-check-circle-fill me-1"></i> Đã hoàn thành</span>
+                                                        }
+                                                        else if (dangPha)
+                                                        {
+                                                            <span class="fw-semibold" style="color: #C07A3E;"><i class="bi bi-fire me-1"></i> Đang pha chế</span>
+                                                        }
+                                                        else
+                                                        {
+                                                            <span class="text-muted"><i class="bi bi-hourglass-split me-1"></i> Chờ pha chế</span>
+                                                        }
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div class="d-flex flex-column gap-1">
+                                                @if (!daXong)
+                                                {
+                                                    if (!dangPha)
+                                                    {
+                                                        <form asp-action="CapNhatMon" method="post">
+                                                            <input type="hidden" name="maChiTiet" value="@ct.MaChiTiet" />
+                                                            <input type="hidden" name="trangThaiMoi" value="DangPha" />
+                                                            <input type="hidden" name="maHoaDonChon" value="@donDangChon.MaHoaDon" />
+                                                            <button type="submit" class="btn btn-sm btn-outline-dark rounded-pill px-3 w-100">
+                                                                Bắt đầu pha
+                                                            </button>
+                                                        </form>
+                                                    }
+                                                    <form asp-action="CapNhatMon" method="post">
+                                                        <input type="hidden" name="maChiTiet" value="@ct.MaChiTiet" />
+                                                        <input type="hidden" name="trangThaiMoi" value="DaLenMon" />
+                                                        <input type="hidden" name="maHoaDonChon" value="@donDangChon.MaHoaDon" />
+                                                        <button type="submit" class="btn btn-sm btn-coffee rounded-pill px-3 w-100">
+                                                            <i class="bi bi-check2"></i> Xong món
+                                                        </button>
+                                                    </form>
+                                                }
+                                            </div>
+                                        </div>
+
+                                        @if (!string.IsNullOrWhiteSpace(ct.GhiChu))
+                                        {
+                                            <div class="mt-2 pt-2 border-top small fw-medium" style="border-color: #EADFD5 !important; color: #8B4513;">
+                                                <i class="bi bi-cup-hot me-1"></i> Ghi chú: @ct.GhiChu
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            <!-- CỘT 3: Tiến độ pha chế (Progress Ring) & Thống kê nhanh -->
+            <div class="col-lg-3">
+                <div class="d-flex flex-column gap-3 h-100">
+                    <!-- Thẻ vòng tròn tiến độ -->
+                    <div class="kds-panel p-4 text-center">
+                        <h6 class="fw-bold text-start mb-3" style="color: #2C1A10;">Tiến độ pha chế</h6>
+
+                        <div class="position-relative d-inline-flex align-items-center justify-content-center my-2">
+                            <svg width="130" height="130" style="transform: rotate(-90deg);">
+                                <circle cx="65" cy="65" r="52" stroke="#EFE3D8" stroke-width="11" fill="none" />
+                                <circle cx="65" cy="65" r="52" stroke="#68A357" stroke-width="11" fill="none"
+                                        stroke-dasharray="@chuVi" stroke-dashoffset="@offset" stroke-linecap="round" />
+                            </svg>
+                            <span class="position-absolute fw-bold fs-4" style="color: #2C1A10;">@phanTram%</span>
+                        </div>
+
+                        <div class="fw-semibold mt-2" style="color: #2C1A10;">Đang pha chế (@lyXong/@tongLy ly)</div>
+                        <small class="text-muted d-block mb-3">Bấm hoàn thành khi đủ món lên khay</small>
+
+                        @if (donDangChon != null)
+                        {
+                            <form asp-action="HoanThanhCaBan" method="post">
+                                <input type="hidden" name="maHoaDon" value="@donDangChon.MaHoaDon" />
+                                <button type="submit" class="btn w-100 rounded-3 py-2 fw-semibold text-white" style="background: #6F4E37;">
+                                    <i class="bi bi-check2-all me-1"></i> Hoàn thành
+                                </button>
+                            </form>
+                        }
+                    </div>
+
+                    <!-- Thống kê nhanh -->
+                    <div class="kds-panel p-3 flex-grow-1">
+                        <h6 class="fw-bold mb-3 px-1" style="color: #2C1A10;">Thống kê nhanh</h6>
+                        <div class="d-flex flex-column gap-2">
+                            <div class="stat-mini-card d-flex align-items-center gap-3">
+                                <div class="rounded-3 p-2 bg-white text-warning-emphasis"><i class="bi bi-cup-hot-fill fs-5"></i></div>
+                                <div>
+                                    <small class="text-muted d-block">Đơn đang xử lý</small>
+                                    <span class="fw-bold fs-5" style="color: #2C1A10;">@Model.Count()</span>
+                                </div>
+                            </div>
+                            <div class="stat-mini-card d-flex align-items-center gap-3">
+                                <div class="rounded-3 p-2 bg-white text-success"><i class="bi bi-check-circle-fill fs-5"></i></div>
+                                <div>
+                                    <small class="text-muted d-block">Ly xong hôm nay</small>
+                                    <span class="fw-bold fs-5" style="color: #2C1A10;">@daHoanThanhHomNay</span>
+                                </div>
+                            </div>
+                            <div class="stat-mini-card d-flex align-items-center gap-3">
+                                <div class="rounded-3 p-2 bg-white" style="color: #C07A3E;"><i class="bi bi-clock-history fs-5"></i></div>
+                                <div>
+                                    <small class="text-muted d-block">Thời gian TB</small>
+                                    <span class="fw-bold fs-5" style="color: #2C1A10;">2.5 phút</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@section Scripts {
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+    <script>
+        const connection = new signalR.HubConnectionBuilder()
+            .withUrl("/cafeHub")
+            .withAutomaticReconnect()
+            .build();
+
+        connection.on("NhanDonMoi", function () {
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = ctx.createOscillator();
+                osc.type = "sine";
+                osc.frequency.setValueAtTime(880, ctx.currentTime);
+                osc.connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + 0.15);
+            } catch (e) {}
+            setTimeout(() => location.reload(), 500);
+        });
+
+        connection.start().catch(() => {
+            document.getElementById("signalrStatus").style.background = "#FCE8E6";
+            document.getElementById("signalrStatus").style.color = "#C5221F";
+            document.getElementById("signalrStatus").innerHTML = '<i class="bi bi-wifi-off me-1"></i> Mất kết nối';
+        });
+    </script>
+}

@@ -1,0 +1,525 @@
+@model IEnumerable<CoffeeAgent.Models.Ban>
+@using System.Text.RegularExpressions
+@{
+    ViewData["Title"] = "Sơ đồ Bàn & QR";
+    var tatCaBan = ViewBag.TatCaBan as List<CoffeeAgent.Models.Ban> ?? Model.ToList();
+    var hoaDonHienTai = ViewBag.HoaDonHienTai as List<CoffeeAgent.Models.HoaDon> ?? new List<CoffeeAgent.Models.HoaDon>();
+    var dsKhuVuc = ViewBag.DanhSachKhuVuc as List<string> ?? new List<string> { "Tầng 1" };
+    string khuVucChon = ViewBag.KhuVucChon ?? "Tầng 1";
+
+    int tongBan = tatCaBan.Count;
+    int dangDung = tatCaBan.Count(b => b.TrangThai == "DangSuDung" || b.TrangThai == "CoKhach");
+    int banTrong = tatCaBan.Count(b => b.TrangThai == "Trong");
+    int choThanhToan = tatCaBan.Count(b => b.TrangThai == "ChoThanhToan");
+
+    string baseUrl = $"{Context.Request.Scheme}://{Context.Request.Host}";
+
+    // Rút gọn nhãn trên sơ đồ: "Tầng 1 - Bàn 01" -> "B01", "Tầng 2 - Bàn 16" -> "B16"
+string RutGonMaBan(string tenBan)
+{
+    string phanTen = tenBan.Contains(" - ") ? tenBan.Split(" - ").Last().Trim() : tenBan;
+    var m = Regex.Match(phanTen, @"\d+");
+    if (m.Success)
+    {
+        return "B" + m.Value.PadLeft(2, '0');
+    }
+    return phanTen;
+}
+}
+
+<style>
+    .ban-page-wrap {
+        max-width: 100%;
+        overflow-x: hidden;
+    }
+    .stat-card {
+        background: #FFFFFF;
+        border: 1px solid #EADFD5;
+        border-radius: 16px;
+        padding: 14px 16px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        box-shadow: 0 4px 12px rgba(74, 46, 27, 0.04);
+    }
+    .stat-icon {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.25rem;
+        flex-shrink: 0;
+    }
+    .panel-box {
+        background: #FFFFFF;
+        border: 1px solid #EADFD5;
+        border-radius: 20px;
+        box-shadow: 0 6px 20px rgba(74, 46, 27, 0.05);
+    }
+    .floor-canvas {
+        background: linear-gradient(135deg, #F5ECE3 0%, #EFE2D5 100%);
+        border: 5px solid #7A5236;
+        border-radius: 18px;
+        padding: 24px 18px;
+        min-height: 450px;
+        max-height: 540px;
+        overflow-y: auto;
+        box-shadow: inset 0 0 20px rgba(44, 26, 16, 0.07);
+    }
+    .table-node-wrap {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: transform 0.18s ease;
+    }
+    .table-node-wrap:hover {
+        transform: scale(1.05);
+    }
+    .chair-side {
+        width: 11px;
+        height: 42px;
+        border-radius: 7px;
+        background: #D6C3B2;
+        border: 1.5px solid #B59E8A;
+        flex-shrink: 0;
+    }
+    .table-circle {
+        width: 88px;
+        height: 88px;
+        border-radius: 50%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        margin: 0 -3px;
+        z-index: 2;
+        box-shadow: 0 6px 14px rgba(44, 26, 16, 0.12);
+        border: 2.5px solid transparent;
+        transition: all 0.2s ease;
+        text-align: center;
+    }
+    .table-node-wrap.selected .table-circle {
+        box-shadow: 0 0 0 3.5px #2C1A10, 0 8px 18px rgba(44, 26, 16, 0.24);
+    }
+    /* 3 màu trạng thái */
+    .state-Trong .table-circle {
+        background: #F4FBF2;
+        border-color: #68A357;
+        color: #2D5A22;
+    }
+    .state-Trong .chair-side {
+        background: #D8EBD3;
+        border-color: #68A357;
+    }
+    .state-DangSuDung .table-circle,
+    .state-CoKhach .table-circle {
+        background: #7A5236;
+        border-color: #543621;
+        color: #FFFFFF;
+    }
+    .state-DangSuDung .chair-side,
+    .state-CoKhach .chair-side {
+        background: #9E7354;
+        border-color: #543621;
+    }
+    .state-ChoThanhToan .table-circle {
+        background: #E08A3C;
+        border-color: #B8651B;
+        color: #FFFFFF;
+    }
+    .state-ChoThanhToan .chair-side {
+        background: #F2B072;
+        border-color: #B8651B;
+    }
+    .legend-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        display: inline-block;
+    }
+    .qr-frame {
+        background: #FAF5F0;
+        border: 1.5px dashed #CBB6A4;
+        border-radius: 16px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+    }
+</style>
+
+<div class="ban-page-wrap">
+    <!-- Tiêu đề & Nút Thêm bàn -->
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <div>
+            <h4 class="fw-bold mb-0" style="color: #2C1A10;">
+                <i class="bi bi-grid-1x2-fill me-2" style="color: #6F4E37;"></i>Quản lý Bàn & Mã QR
+            </h4>
+            <small class="text-muted">Theo dõi trạng thái phục vụ theo tầng và cấp mã QR đặt món tại bàn</small>
+        </div>
+        <button type="button" onclick="moModalThemBan()" class="btn rounded-3 px-3 py-2 fw-semibold text-white" style="background: #6F4E37;">
+            <i class="bi bi-plus-lg me-1"></i> Thêm bàn mới
+        </button>
+    </div>
+
+    <!-- 4 Thẻ thống kê -->
+    <div class="row g-3 mb-3">
+        <div class="col-3">
+            <div class="stat-card">
+                <div class="stat-icon" style="background: #F4EAE0; color: #6F4E37;"><i class="bi bi-shop"></i></div>
+                <div>
+                    <small class="text-muted d-block">Tổng số bàn</small>
+                    <h4 class="fw-bold mb-0" style="color: #2C1A10;">@tongBan</h4>
+                </div>
+            </div>
+        </div>
+        <div class="col-3">
+            <div class="stat-card">
+                <div class="stat-icon" style="background: #F3E6DB; color: #7A5236;"><i class="bi bi-cup-hot-fill"></i></div>
+                <div>
+                    <small class="text-muted d-block">Đang sử dụng</small>
+                    <h4 class="fw-bold mb-0" style="color: #7A5236;">@dangDung</h4>
+                </div>
+            </div>
+        </div>
+        <div class="col-3">
+            <div class="stat-card">
+                <div class="stat-icon" style="background: #E8F5E4; color: #569145;"><i class="bi bi-check-circle-fill"></i></div>
+                <div>
+                    <small class="text-muted d-block">Bàn trống</small>
+                    <h4 class="fw-bold mb-0 text-success">@banTrong</h4>
+                </div>
+            </div>
+        </div>
+        <div class="col-3">
+            <div class="stat-card">
+                <div class="stat-icon" style="background: #FDF0E4; color: #E08A3C;"><i class="bi bi-clock-history"></i></div>
+                <div>
+                    <small class="text-muted d-block">Chờ thanh toán</small>
+                    <h4 class="fw-bold mb-0" style="color: #E08A3C;">@choThanhToan</h4>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-3">
+        <!-- KHU VỰC 1 (8 CỘT): Sơ đồ bàn theo tầng -->
+        <div class="col-8">
+            <div class="panel-box p-3 h-100">
+                <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                    <h6 class="fw-bold mb-0" style="color: #2C1A10;">
+                        <i class="bi bi-bounding-box me-2" style="color: #6F4E37;"></i>Sơ đồ bàn (@Model.Count() bàn)
+                    </h6>
+
+                    <div class="d-flex align-items-center gap-3 small fw-semibold">
+                        <span><i class="legend-dot me-1" style="background: #68A357;"></i>Trống</span>
+                        <span><i class="legend-dot me-1" style="background: #7A5236;"></i>Đang sử dụng</span>
+                        <span><i class="legend-dot me-1" style="background: #E08A3C;"></i>Chờ thanh toán</span>
+                    </div>
+
+                    <form method="get" asp-action="Index">
+                        <select name="khuVuc" onchange="this.form.submit()" class="form-select form-select-sm rounded-3 fw-semibold" style="width: 145px; border-color: #D7C4B4;">
+                            @foreach (var kv in dsKhuVuc)
+                            {
+                                <option value="@kv" selected="@(khuVucChon == kv)">@kv</option>
+                            }
+                            <option value="all" selected="@(khuVucChon == "all")">Tất cả khu vực</option>
+                        </select>
+                    </form>
+                </div>
+
+                <div class="floor-canvas">
+                    <div class="row g-4">
+                        @foreach (var ban in Model)
+                        {
+                            string nhanTrangThai = (ban.TrangThai == "DangSuDung" || ban.TrangThai == "CoKhach") ? "Đang dùng"
+                                                 : ban.TrangThai == "ChoThanhToan" ? "Chờ TT"
+                                                 : "Trống";
+                            string maNgan = RutGonMaBan(ban.TenBan);
+                            <div class="col-3">
+                                <div class="table-node-wrap state-@ban.TrangThai"
+                                     id="table-node-@ban.MaBan"
+                                     title="@ban.TenBan (@ban.KhuVuc)"
+                                     onclick="chonBan(@ban.MaBan)">
+                                    <div class="chair-side"></div>
+                                    <div class="table-circle">
+                                        <span class="fw-bold fs-6">@maNgan</span>
+                                        <small style="font-size: 0.7rem; opacity: 0.9;">@nhanTrangThai</small>
+                                    </div>
+                                    <div class="chair-side"></div>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- KHU VỰC 2 (4 CỘT): Thông tin bàn & Mã QR -->
+        <div class="col-4">
+            <div class="panel-box p-3 h-100 d-flex flex-column justify-content-between">
+                <div>
+                    <div class="d-flex justify-content-between align-items-center pb-2 mb-3 border-bottom" style="border-color: #EFE4DA !important;">
+                        <h6 class="fw-bold mb-0" style="color: #2C1A10;">
+                            <i class="bi bi-qr-code-scan me-2" style="color: #6F4E37;"></i>Thông tin bàn
+                        </h6>
+                        <div class="d-flex gap-1">
+                            <button type="button" onclick="moModalSuaBan()" class="btn btn-sm btn-light border" title="Sửa bàn">
+                                <i class="bi bi-pencil" style="color: #4A2E1B;"></i>
+                            </button>
+                            <form asp-action="XoaBan" method="post" class="d-inline" onsubmit="return confirm('Xóa bàn này khỏi sơ đồ?');">
+                                <input type="hidden" name="id" id="deleteBanId" />
+                                <input type="hidden" name="khuVucHienTai" value="@khuVucChon" />
+                                <button type="submit" class="btn btn-sm btn-light border" title="Xóa bàn">
+                                    <i class="bi bi-trash text-danger"></i>
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                        <h4 class="fw-bold mb-0" id="detailTenBan" style="color: #2C1A10;">B01</h4>
+                        <span class="badge rounded-pill px-3 py-2 flex-shrink-0" id="detailBadgeTrangThai" style="background: #E8F5E4; color: #2D5A22;">Trống</span>
+                    </div>
+                    <div class="small text-muted mb-3" id="detailThoiGian">Khu vực: Tầng 1 • Sẵn sàng đón khách</div>
+
+                    <div class="border-top border-bottom py-2 mb-3" style="border-color: #EFE4DA !important;">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <span class="fw-bold small" id="detailMaDon" style="color: #4A2E1B;">Chưa có đơn hàng</span>
+                            <a href="/ThuNgan" class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size: 0.72rem;">Mở POS</a>
+                        </div>
+
+                        <div id="detailDanhSachMon" style="max-height: 110px; overflow-y: auto;" class="small">
+                            <div class="text-muted fst-italic">Bàn hiện đang trống.</div>
+                        </div>
+
+                        <div class="d-flex justify-content-between align-items-center mt-2 pt-2 border-top" style="border-color: #F5ECE3 !important;">
+                            <span class="fw-bold small" style="color: #2C1A10;">Tổng tiền</span>
+                            <span class="fw-bold fs-5" id="detailTongTien" style="color: #6F4E37;">0đ</span>
+                        </div>
+                    </div>
+
+                    <div class="qr-frame mb-3">
+                        <div id="qrcodeCanvas" class="p-2 bg-white rounded-3 shadow-sm"></div>
+                        <div class="fw-bold small mt-2" id="qrCaption" style="color: #2C1A10;">Mã QR bàn B01</div>
+                        <a id="qrDirectLink" href="#" target="_blank" class="text-muted text-decoration-none" style="font-size: 0.72rem;">
+                            Quét hoặc bấm để mở trang đặt món
+                        </a>
+                    </div>
+                </div>
+
+                <div class="row g-2">
+                    <div class="col-6">
+                        <button type="button" onclick="inTheQR()" class="btn w-100 py-2 rounded-3 fw-semibold text-white" style="background: #6F4E37;">
+                            <i class="bi bi-printer me-1"></i> In QR
+                        </button>
+                    </div>
+                    <div class="col-6">
+                        <form asp-action="TaoMoiQR" method="post">
+                            <input type="hidden" name="id" id="refreshQrBanId" />
+                            <input type="hidden" name="khuVucHienTai" value="@khuVucChon" />
+                            <button type="submit" class="btn w-100 py-2 rounded-3 fw-semibold" style="background: #FAF5F0; border: 1px solid #D7C4B4; color: #2C1A10;">
+                                <i class="bi bi-arrow-clockwise me-1"></i> Tạo mới
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Thêm / Sửa bàn -->
+<div class="modal fade" id="modalBan" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-sm modal-dialog-centered">
+        <form asp-action="LuuBan" method="post" class="modal-content bg-white rounded-4 border-0 shadow-lg">
+            <div class="modal-header" style="background: #FAF5F0;">
+                <h6 class="modal-title fw-bold" id="modalBanTitle" style="color: #2C1A10;">Thêm bàn mới</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-3">
+                <input type="hidden" name="MaBan" id="formMaBan" value="0" />
+                <div class="mb-2">
+                    <label class="form-label small fw-bold">Tên / Mã bàn *</label>
+                    <input type="text" name="TenBan" id="formTenBan" class="form-control" placeholder="VD: Bàn 16" required />
+                </div>
+                <div class="mb-2">
+                    <label class="form-label small fw-bold">Tầng / Khu vực *</label>
+                    <input type="text" name="KhuVuc" id="formKhuVuc" class="form-control" value="@khuVucChon" list="goiYKhuVuc" required />
+                    <datalist id="goiYKhuVuc">
+                        <option value="Tầng 1"></option>
+                        <option value="Tầng 2"></option>
+                        <option value="Sân vườn"></option>
+                    </datalist>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label small fw-bold">Trạng thái</label>
+                    <select name="TrangThai" id="formTrangThai" class="form-select">
+                        <option value="Trong">Trống</option>
+                        <option value="DangSuDung">Đang sử dụng</option>
+                        <option value="ChoThanhToan">Chờ thanh toán</option>
+                    </select>
+                </div>
+            </div>
+            <div class="modal-footer border-top-0 pt-0">
+                <button type="submit" class="btn w-100 rounded-3 text-white fw-semibold" style="background: #6F4E37;">Lưu thông tin</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+
+    <script>
+        const baseUrl = '@baseUrl';
+
+        const tablesData = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(
+            Model.Select(b => {
+                var hd = hoaDonHienTai.FirstOrDefault(h => h.MaBan == b.MaBan);
+                return new {
+                    maBan = b.MaBan,
+                    tenBan = b.TenBan,
+                    maNgan = RutGonMaBan(b.TenBan),
+                    khuVuc = string.IsNullOrWhiteSpace(b.KhuVuc) ? "Tầng 1" : b.KhuVuc,
+                    trangThai = b.TrangThai,
+                    token = string.IsNullOrEmpty(b.MaQR) ? b.MaBan.ToString() : b.MaQR,
+                    hoaDon = hd == null ? null : new {
+                        maHoaDon = hd.MaHoaDon,
+                        gioVao = hd.NgayTao.ToString("HH:mm"),
+                        soPhut = (int)(DateTime.Now - hd.NgayTao).TotalMinutes,
+                        tongTien = hd.TongTien,
+                        monAn = (hd.ChiTietHoaDons ?? new List<CoffeeAgent.Models.ChiTietHoaDon>()).Select(c => new {
+                            tenMon = c.SanPham?.TenSanPham ?? "Đồ uống",
+                            soLuong = c.SoLuong,
+                            thanhTien = c.SoLuong * c.DonGiaLucDat
+                        })
+                    }
+                };
+            })
+        ));
+
+        let currentSelectedTable = null;
+
+        function chonBan(maBan) {
+            const ban = tablesData.find(t => t.maBan === maBan);
+            if (!ban) return;
+            currentSelectedTable = ban;
+
+            document.querySelectorAll('.table-node-wrap').forEach(el => el.classList.remove('selected'));
+            const activeNode = document.getElementById('table-node-' + maBan);
+            if (activeNode) activeNode.classList.add('selected');
+
+            document.getElementById('detailTenBan').textContent = ban.maNgan;
+            document.getElementById('deleteBanId').value = ban.maBan;
+            document.getElementById('refreshQrBanId').value = ban.maBan;
+
+            const badge = document.getElementById('detailBadgeTrangThai');
+            if (ban.trangThai === 'DangSuDung' || ban.trangThai === 'CoKhach') {
+                badge.textContent = 'Đang sử dụng';
+                badge.style.background = '#7A5236';
+                badge.style.color = '#FFFFFF';
+            } else if (ban.trangThai === 'ChoThanhToan') {
+                badge.textContent = 'Chờ thanh toán';
+                badge.style.background = '#FDF0E4';
+                badge.style.color = '#B8651B';
+            } else {
+                badge.textContent = 'Trống';
+                badge.style.background = '#E8F5E4';
+                badge.style.color = '#2D5A22';
+            }
+
+            const dsMonDiv = document.getElementById('detailDanhSachMon');
+            if (ban.hoaDon) {
+                document.getElementById('detailThoiGian').textContent =
+                    `${ban.khuVuc} (${ban.tenBan}) • Vào lúc ${ban.hoaDon.gioVao} (${ban.hoaDon.soPhut} phút)`;
+                document.getElementById('detailMaDon').textContent = `Đơn hàng #DH${String(ban.hoaDon.maHoaDon).padStart(4, '0')}`;
+                document.getElementById('detailTongTien').textContent = ban.hoaDon.tongTien.toLocaleString('vi-VN') + 'đ';
+
+                dsMonDiv.innerHTML = ban.hoaDon.monAn.map(m => `
+                    <div class="d-flex justify-content-between py-1">
+                        <span>${m.tenMon} <strong>x${m.soLuong}</strong></span>
+                        <span class="fw-semibold">${m.thanhTien.toLocaleString('vi-VN')}đ</span>
+                    </div>
+                `).join('');
+            } else {
+                document.getElementById('detailThoiGian').textContent = `${ban.khuVuc} • Sẵn sàng đón khách`;
+                document.getElementById('detailMaDon').textContent = 'Chưa có đơn hàng';
+                document.getElementById('detailTongTien').textContent = '0đ';
+                dsMonDiv.innerHTML = '<div class="text-muted fst-italic">Bàn hiện đang trống.</div>';
+            }
+
+            const orderUrl = `${baseUrl}/DatMon?maBan=${ban.maBan}&token=${ban.token}`;
+            const qrContainer = document.getElementById('qrcodeCanvas');
+            qrContainer.innerHTML = '';
+            new QRCode(qrContainer, {
+                text: orderUrl,
+                width: 130,
+                height: 130,
+                colorDark: "#2C1A10",
+                colorLight: "#FFFFFF",
+                correctLevel: QRCode.CorrectLevel.H
+            });
+
+            document.getElementById('qrCaption').textContent = `Mã QR bàn ${ban.maNgan} (${ban.khuVuc})`;
+            document.getElementById('qrDirectLink').href = orderUrl;
+        }
+
+        function moModalThemBan() {
+            document.getElementById('modalBanTitle').textContent = 'Thêm bàn mới';
+            document.getElementById('formMaBan').value = 0;
+            document.getElementById('formTenBan').value = '';
+            document.getElementById('formTrangThai').value = 'Trong';
+            new bootstrap.Modal(document.getElementById('modalBan')).show();
+        }
+
+        function moModalSuaBan() {
+            if (!currentSelectedTable) return;
+            document.getElementById('modalBanTitle').textContent = 'Chỉnh sửa ' + currentSelectedTable.maNgan;
+            document.getElementById('formMaBan').value = currentSelectedTable.maBan;
+            document.getElementById('formTenBan').value = currentSelectedTable.tenBan;
+            document.getElementById('formKhuVuc').value = currentSelectedTable.khuVuc;
+            document.getElementById('formTrangThai').value = currentSelectedTable.trangThai === 'CoKhach' ? 'DangSuDung' : currentSelectedTable.trangThai;
+            new bootstrap.Modal(document.getElementById('modalBan')).show();
+        }
+
+        function inTheQR() {
+            if (!currentSelectedTable) return;
+            const qrImg = document.querySelector('#qrcodeCanvas img');
+            if (!qrImg) return;
+
+            const printWin = window.open('', '_blank', 'width=420,height=560');
+            printWin.document.write(`
+                <html>
+                <head><title>In Mã QR - ${currentSelectedTable.maNgan}</title></head>
+                <body style="font-family: sans-serif; text-align: center; padding: 30px; border: 3px solid #6F4E37; border-radius: 20px; margin: 20px;">
+                    <h2 style="color: #2C1A10; margin-bottom: 4px;">COFFEEHUB</h2>
+                    <p style="color: #856D5D; margin-top: 0;">Quét mã QR để gọi món & trò chuyện cùng trợ lý AI</p>
+                    <div style="margin: 20px auto; display: inline-block; padding: 14px; border: 2px dashed #C07A3E; border-radius: 16px;">
+                        <img src="${qrImg.src}" style="width: 220px; height: 220px;" />
+                    </div>
+                    <h1 style="color: #6F4E37; margin: 10px 0;">BÀN ${currentSelectedTable.maNgan}</h1>
+                    <p style="font-size: 13px; color: #555;">${currentSelectedTable.khuVuc}</p>
+                    <script>window.onload = function() { window.print(); window.close(); }<\/script>
+                </body>
+                </html>
+            `);
+            printWin.document.close();
+        }
+
+        if (tablesData.length > 0) {
+            chonBan(tablesData[0].maBan);
+        }
+
+        const connection = new signalR.HubConnectionBuilder().withUrl("/cafeHub").build();
+        connection.on("CapNhatTrangThaiBan", () => location.reload());
+        connection.on("NhanDonMoi", () => location.reload());
+        connection.on("NhanYeuCauHoTro", () => location.reload());
+        connection.on("CapNhatPhaChe", () => location.reload());
+        connection.start().catch(err => console.error(err));
+    </script>
+}

@@ -1,0 +1,477 @@
+@model IEnumerable<CoffeeAgent.Models.SanPham>
+@{
+    ViewData["Title"] = "Quản lý Thực đơn";
+    var danhMucs = ViewBag.DanhMucs as List<CoffeeAgent.Models.DanhMuc> ?? new List<CoffeeAgent.Models.DanhMuc>();
+    int? maDanhMucChon = ViewBag.MaDanhMucChon;
+    int tongTatCa = ViewBag.TongTatCa ?? Model.Count();
+    var soLuongDm = ViewBag.SoLuongTheoDanhMuc as Dictionary<int, int> ?? new Dictionary<int, int>();
+
+    int soDangBan = Model.Count(m => m.DangBan);
+    int soHetHang = Model.Count(m => !m.DangBan);
+    string anhMacDinh = "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400&q=80";
+}
+
+<style>
+    .menu-shell {
+        background: #FFFFFF;
+        border-radius: 22px;
+        border: 1px solid #EADFD5;
+        box-shadow: 0 8px 24px rgba(74, 46, 27, 0.05);
+    }
+    .cat-pill {
+        border-radius: 14px;
+        padding: 8px 16px;
+        font-size: 0.85rem;
+        font-weight: 600;
+        border: 1px solid #E5D7CA;
+        background: #FAF5F0;
+        color: #4A2E1B;
+        text-decoration: none;
+        transition: all 0.2s ease;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .cat-pill:hover {
+        border-color: #B87333;
+        color: #2C1A10;
+    }
+    .cat-pill.active {
+        background: #6F4E37;
+        color: #FFFFFF;
+        border-color: #6F4E37;
+        box-shadow: 0 4px 12px rgba(111, 78, 55, 0.25);
+    }
+    .drink-card {
+        background: #FFFDFB;
+        border: 1.5px solid #EFE4DA;
+        border-radius: 18px;
+        padding: 12px;
+        transition: all 0.22s ease;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+    }
+    .drink-card:hover {
+        border-color: #C07A3E;
+        transform: translateY(-3px);
+        box-shadow: 0 10px 20px rgba(74, 46, 27, 0.08);
+    }
+    .drink-img-wrap {
+        position: relative;
+        border-radius: 14px;
+        overflow: hidden;
+        aspect-ratio: 1 / 1;
+        background: #F4EAE0;
+        margin-bottom: 10px;
+    }
+    .drink-img-wrap img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+    }
+    .status-tag {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        font-size: 0.7rem;
+        font-weight: 700;
+        padding: 4px 10px;
+        border-radius: 999px;
+        cursor: pointer;
+        border: none;
+    }
+    .status-tag.in-stock {
+        background: #68A357;
+        color: #FFFFFF;
+    }
+    .status-tag.out-stock {
+        background: #D9534F;
+        color: #FFFFFF;
+    }
+    .upload-dropzone {
+        border: 2px dashed #D7C4B4;
+        border-radius: 16px;
+        background: #FAF5F0;
+        height: 125px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: all 0.2s ease;
+        text-align: center;
+        padding: 10px;
+    }
+    .upload-dropzone:hover {
+        border-color: #6F4E37;
+        background: #F4E9DF;
+    }
+    .form-switch .form-check-input {
+        width: 2.6em;
+        height: 1.35em;
+        cursor: pointer;
+    }
+    .form-switch .form-check-input:checked {
+        background-color: #68A357;
+        border-color: #68A357;
+    }
+</style>
+
+<div class="container-fluid px-0">
+    <!-- Header trang -->
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+        <div>
+            <h4 class="fw-bold mb-0" style="color: #2C1A10;">
+                <i class="bi bi-cup-hot-fill me-2" style="color: #6F4E37;"></i>Quản lý thực đơn
+            </h4>
+            <small class="text-muted">Thêm, chỉnh sửa và quản lý các món đồ uống, bánh ngọt của quán</small>
+        </div>
+        <div class="d-flex gap-2">
+            <button type="button" class="btn bg-white border rounded-3 px-3 fw-semibold" style="color: #4A2E1B;"
+                    data-bs-toggle="modal" data-bs-target="#modalDanhMuc">
+                <i class="bi bi-folder-plus me-1"></i> Thêm danh mục
+            </button>
+            <button type="button" onclick="resetFormThemMoi()" class="btn rounded-3 px-4 fw-semibold text-white" style="background: #6F4E37;">
+                <i class="bi bi-plus-lg me-1"></i> Thêm món mới
+            </button>
+        </div>
+    </div>
+
+    <!-- Thanh lọc danh mục dạng viên thuốc -->
+    <div class="d-flex flex-wrap gap-2 mb-3">
+        <a href="/SanPham" class="cat-pill @(maDanhMucChon == null ? "active" : "")">
+            <i class="bi bi-grid-fill"></i> Tất cả (@tongTatCa)
+        </a>
+        @foreach (var dm in danhMucs)
+        {
+            int sl = soLuongDm.ContainsKey(dm.MaDanhMuc) ? soLuongDm[dm.MaDanhMuc] : 0;
+            <a href="/SanPham?maDanhMuc=@dm.MaDanhMuc" class="cat-pill @(maDanhMucChon == dm.MaDanhMuc ? "active" : "")">
+                <i class="bi bi-cup-straw"></i> @dm.TenDanhMuc (@sl)
+            </a>
+        }
+    </div>
+
+    <div class="row g-3">
+        <!-- CỘT TRÁI (8 CỘT): Lưới thẻ sản phẩm -->
+        <div class="col-lg-8">
+            <div class="menu-shell p-3 h-100 d-flex flex-column justify-content-between">
+                <div>
+                    <!-- Thanh tìm kiếm & bộ lọc -->
+                    <div class="row g-2 align-items-center mb-3">
+                        <div class="col-md-5">
+                            <div class="input-group input-group-sm">
+                                <span class="input-group-text bg-light border-end-0"><i class="bi bi-search text-muted"></i></span>
+                                <input type="text" id="searchInput" class="form-control bg-light border-start-0" placeholder="Nhập tên món...">
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <select id="statusFilter" class="form-select form-select-sm bg-light">
+                                <option value="all">Tất cả trạng thái</option>
+                                <option value="true">Còn hàng</option>
+                                <option value="false">Hết hàng</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <select id="sortFilter" class="form-select form-select-sm bg-light">
+                                <option value="default">Sắp xếp: Mặc định</option>
+                                <option value="price-asc">Giá: Thấp đến Cao</option>
+                                <option value="price-desc">Giá: Cao đến Thấp</option>
+                                <option value="name-asc">Tên: A - Z</option>
+                            </select>
+                        </div>
+                        <div class="col-md-1 text-end">
+                            <button type="button" id="toggleViewBtn" class="btn btn-sm btn-outline-secondary w-100" title="Đổi kiểu hiển thị">
+                                <i class="bi bi-list-ul"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Lưới thẻ món ăn (Grid View) -->
+                    <div class="row g-3" id="menuGridContainer" style="max-height: 540px; overflow-y: auto; padding-right: 4px;">
+                        @foreach (var item in Model)
+                        {
+                            string imgSrc = !string.IsNullOrEmpty(item.HinhAnh) ? item.HinhAnh : anhMacDinh;
+                            <div class="col-6 col-md-4 col-xl-3 menu-item-col"
+                                 data-name="@item.TenSanPham.ToLower()"
+                                 data-status="@item.DangBan.ToString().ToLower()"
+                                 data-price="@((int)item.DonGia)">
+                                <div class="drink-card">
+                                    <div>
+                                        <div class="drink-img-wrap">
+                                            <img src="@imgSrc" alt="@item.TenSanPham" />
+                                            <form asp-action="DoiTrangThai" method="post">
+                                                <input type="hidden" name="id" value="@item.MaSanPham" />
+                                                <input type="hidden" name="maDanhMucHienTai" value="@maDanhMucChon" />
+                                                <button type="submit" class="status-tag @(item.DangBan ? "in-stock" : "out-stock")" title="Bấm để đổi trạng thái">
+                                                    @(item.DangBan ? "Còn hàng" : "Hết hàng")
+                                                </button>
+                                            </form>
+                                        </div>
+                                        <div class="fw-bold text-truncate" style="color: #2C1A10; font-size: 0.92rem;" title="@item.TenSanPham">
+                                            @item.TenSanPham
+                                        </div>
+                                        <div class="fw-bold mt-1" style="color: #6F4E37; font-size: 0.95rem;">
+                                            @item.DonGia.ToString("N0")đ
+                                        </div>
+                                    </div>
+
+                                    <div class="d-flex justify-content-end gap-1 mt-2 pt-2 border-top" style="border-color: #F3E9E0 !important;">
+                                        <button type="button" class="btn btn-sm btn-light border px-2 py-1"
+                                                title="Chỉnh sửa món"
+                                                onclick="napDuLieuSua(@item.MaSanPham, '@Html.Raw(item.TenSanPham.Replace("'", "\\'"))', @item.MaDanhMuc, @((int)item.DonGia), '@Html.Raw((item.MoTa ?? "").Replace("'", "\\'").Replace("\r\n", " ").Replace("\n", " "))', @item.DangBan.ToString().ToLower(), '@imgSrc')">
+                                            <i class="bi bi-pencil" style="color: #4A2E1B;"></i>
+                                        </button>
+                                        <form asp-action="XoaMon" method="post" class="d-inline" onsubmit="return confirm('Xóa món @item.TenSanPham khỏi thực đơn?');">
+                                            <input type="hidden" name="id" value="@item.MaSanPham" />
+                                            <input type="hidden" name="maDanhMucHienTai" value="@maDanhMucChon" />
+                                            <button type="submit" class="btn btn-sm btn-light border px-2 py-1" title="Xóa món">
+                                                <i class="bi bi-trash text-danger"></i>
+                                            </button>
+                                        </form>
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <!-- Thanh thống kê chân trang -->
+                <div class="d-flex flex-wrap justify-content-between align-items-center pt-3 mt-3 border-top small" style="border-color: #EFE4DA !important;">
+                    <div class="d-flex flex-wrap gap-3">
+                        <span style="color: #4A2E1B;"><i class="bi bi-bar-chart-fill me-1"></i> Tổng số món: <strong>@Model.Count() món</strong></span>
+                        <span class="text-success"><i class="bi bi-check-circle-fill me-1"></i> Đang bán: <strong>@soDangBan món</strong></span>
+                        <span class="text-danger"><i class="bi bi-x-circle-fill me-1"></i> Hết hàng: <strong>@soHetHang món</strong></span>
+                    </div>
+                    <span class="text-muted">Bấm vào biểu tượng <i class="bi bi-pencil"></i> trên thẻ để sửa nhanh</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- CỘT PHẢI (4 CỘT): Khung Thêm / Chỉnh sửa món trực tiếp giống ảnh mẫu -->
+        <div class="col-lg-4">
+            <div class="menu-shell p-4 h-100">
+                <div class="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom" style="border-color: #EFE4DA !important;">
+                    <h5 class="fw-bold mb-0" id="formPanelTitle" style="color: #2C1A10;">
+                        <i class="bi bi-plus-square-fill me-2" style="color: #6F4E37;"></i>Thêm món mới
+                    </h5>
+                    <button type="button" onclick="resetFormThemMoi()" class="btn-close" title="Làm mới form"></button>
+                </div>
+
+                <form asp-action="LuuMon" method="post" enctype="multipart/form-data" id="formSanPham">
+                    <input type="hidden" name="MaSanPham" id="inputMaSanPham" value="0" />
+                    <input type="hidden" name="HinhAnhUrl" id="inputHinhAnhUrl" value="" />
+                    <input type="hidden" name="maDanhMucHienTai" value="@maDanhMucChon" />
+
+                    <!-- Xem trước ảnh & Khu vực tải ảnh lên -->
+                    <div class="row g-2 mb-3">
+                        <div class="col-6">
+                            <div class="rounded-4 overflow-hidden border" style="height: 125px; background: #F4EAE0;">
+                                <img id="imgPreview" src="@anhMacDinh" style="width: 100%; height: 100%; object-fit: cover;" alt="Xem trước" />
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <label for="fileAnhInput" class="upload-dropzone mb-0">
+                                <i class="bi bi-cloud-arrow-up fs-3" style="color: #6F4E37;"></i>
+                                <span class="fw-semibold small mt-1" style="color: #2C1A10;">Tải ảnh lên</span>
+                                <small class="text-muted" style="font-size: 0.7rem;">(JPG, PNG)</small>
+                            </label>
+                            <input type="file" name="FileAnh" id="fileAnhInput" accept="image/*" class="d-none" onchange="xemTruocAnh(this)" />
+                        </div>
+                    </div>
+
+                    <!-- Tên món & Danh mục -->
+                    <div class="row g-2 mb-3">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold" style="color: #2C1A10;">Tên món <span class="text-danger">*</span></label>
+                            <input type="text" name="TenSanPham" id="inputTenSanPham" class="form-control rounded-3" placeholder="VD: Socola đá xay" required />
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-bold" style="color: #2C1A10;">Danh mục <span class="text-danger">*</span></label>
+                            <select name="MaDanhMuc" id="inputMaDanhMuc" class="form-select rounded-3">
+                                @foreach (var dm in danhMucs)
+                                {
+                                    <option value="@dm.MaDanhMuc" selected="@(maDanhMucChon == dm.MaDanhMuc)">@dm.TenDanhMuc</option>
+                                }
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- Giá bán & Trạng thái Switch -->
+                    <div class="row g-2 align-items-center mb-3">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold" style="color: #2C1A10;">Giá bán (VNĐ) <span class="text-danger">*</span></label>
+                            <input type="number" name="DonGia" id="inputDonGia" class="form-control rounded-3" placeholder="45000" required />
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-bold d-block" style="color: #2C1A10;">Trạng thái</label>
+                            <div class="form-check form-switch d-flex align-items-center gap-2 mt-1">
+                                <input class="form-check-input" type="checkbox" name="DangBan" value="true" id="inputDangBan" checked onchange="capNhatNhanTrangThai()">
+                                <label class="form-check-label fw-semibold small text-success" for="inputDangBan" id="labelDangBan">Còn hàng</label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Mô tả -->
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold" style="color: #2C1A10;">Mô tả hương vị</label>
+                        <textarea name="MoTa" id="inputMoTa" class="form-control rounded-3" rows="2" placeholder="Thức uống mát lạnh, vị socola thơm béo..."></textarea>
+                    </div>
+
+                    <!-- Tùy chọn nhanh chèn vào mô tả -->
+                    <div class="mb-4">
+                        <label class="form-label small fw-bold text-muted mb-1">Tùy chọn phục vụ (gắn nhanh)</label>
+                        <div class="d-flex flex-column gap-1 small">
+                            <label class="d-flex align-items-center gap-2" style="cursor: pointer;">
+                                <input type="checkbox" class="form-check-input opt-preset" value="Size (S, M, L)" onchange="chenTuyChon()">
+                                <span>Size (S, M, L)</span>
+                            </label>
+                            <label class="d-flex align-items-center gap-2" style="cursor: pointer;">
+                                <input type="checkbox" class="form-check-input opt-preset" value="Đường (0%, 30%, 50%, 100%)" onchange="chenTuyChon()">
+                                <span>Đường (0%, 30%, 50%, 100%)</span>
+                            </label>
+                            <label class="d-flex align-items-center gap-2" style="cursor: pointer;">
+                                <input type="checkbox" class="form-check-input opt-preset" value="Đá (Ít, Thường, Nhiều)" onchange="chenTuyChon()">
+                                <span>Đá (Ít, Thường, Nhiều)</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Nút Hủy bỏ & Lưu -->
+                    <div class="row g-2">
+                        <div class="col-5">
+                            <button type="button" onclick="resetFormThemMoi()" class="btn w-100 py-2 rounded-3 fw-semibold" style="background: #FAF5F0; border: 1px solid #EADFD5; color: #4A2E1B;">
+                                Hủy bỏ
+                            </button>
+                        </div>
+                        <div class="col-7">
+                            <button type="submit" id="btnSubmitMon" class="btn w-100 py-2 rounded-3 fw-semibold text-white" style="background: #6F4E37;">
+                                Thêm món
+                            </button>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Thêm danh mục -->
+<div class="modal fade" id="modalDanhMuc" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-sm modal-dialog-centered">
+        <form asp-action="ThemDanhMuc" method="post" class="modal-content bg-white rounded-4 border-0 shadow-lg">
+            <div class="modal-header" style="background: #FAF5F0;">
+                <h6 class="modal-title fw-bold" style="color: #2C1A10;">Thêm danh mục mới</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-3">
+                <input type="text" name="tenDanhMuc" class="form-control" placeholder="VD: Đồ uống nóng..." required />
+            </div>
+            <div class="modal-footer border-top-0 pt-0">
+                <button type="submit" class="btn w-100 rounded-3 text-white fw-semibold" style="background: #6F4E37;">Lưu danh mục</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        const defaultImg = '@anhMacDinh';
+        const currentCategoryId = @(maDanhMucChon ?? 0);
+
+        // Xem trước ảnh khi tải lên từ máy
+        function xemTruocAnh(input) {
+            if (input.files && input.files[0]) {
+                const reader = new FileReader();
+                reader.onload = e => document.getElementById('imgPreview').src = e.target.result;
+                reader.readAsDataURL(input.files[0]);
+            }
+        }
+
+        // Cập nhật nhãn Còn hàng / Hết hàng bên cạnh nút gạt
+        function capNhatNhanTrangThai() {
+            const cb = document.getElementById('inputDangBan');
+            const lbl = document.getElementById('labelDangBan');
+            if (cb.checked) {
+                lbl.textContent = 'Còn hàng';
+                lbl.className = 'form-check-label fw-semibold small text-success';
+            } else {
+                lbl.textContent = 'Hết hàng';
+                lbl.className = 'form-check-label fw-semibold small text-danger';
+            }
+        }
+
+        // Nạp dữ liệu món vào khung bên phải khi bấm nút Sửa
+        function napDuLieuSua(id, ten, maDm, gia, moTa, dangBan, imgUrl) {
+            document.getElementById('formPanelTitle').innerHTML = '<i class="bi bi-pencil-square me-2" style="color: #6F4E37;"></i>Chỉnh sửa món';
+            document.getElementById('btnSubmitMon').textContent = 'Lưu thay đổi';
+            document.getElementById('inputMaSanPham').value = id;
+            document.getElementById('inputTenSanPham').value = ten;
+            document.getElementById('inputMaDanhMuc').value = maDm;
+            document.getElementById('inputDonGia').value = gia;
+            document.getElementById('inputMoTa').value = moTa;
+            document.getElementById('inputDangBan').checked = dangBan;
+            document.getElementById('imgPreview').src = imgUrl || defaultImg;
+            document.getElementById('inputHinhAnhUrl').value = imgUrl || '';
+            capNhatNhanTrangThai();
+        }
+
+        // Đưa form bên phải về chế độ Thêm món mới
+        function resetFormThemMoi() {
+            document.getElementById('formSanPham').reset();
+            document.getElementById('formPanelTitle').innerHTML = '<i class="bi bi-plus-square-fill me-2" style="color: #6F4E37;"></i>Thêm món mới';
+            document.getElementById('btnSubmitMon').textContent = 'Thêm món';
+            document.getElementById('inputMaSanPham').value = 0;
+            document.getElementById('inputHinhAnhUrl').value = '';
+            document.getElementById('imgPreview').src = defaultImg;
+            document.getElementById('inputDangBan').checked = true;
+            if (currentCategoryId > 0) {
+                document.getElementById('inputMaDanhMuc').value = currentCategoryId;
+            }
+            capNhatNhanTrangThai();
+        }
+
+        // Chèn nhanh tùy chọn Size/Đường/Đá vào ô mô tả
+        function chenTuyChon() {
+            const checked = Array.from(document.querySelectorAll('.opt-preset:checked')).map(c => c.value);
+            const moTaBox = document.getElementById('inputMoTa');
+            let baseText = moTaBox.value.split(' | Tùy chọn:')[0].trim();
+            if (checked.length > 0) {
+                moTaBox.value = (baseText ? baseText + ' | ' : '') + 'Tùy chọn: ' + checked.join(', ');
+            } else {
+                moTaBox.value = baseText;
+            }
+        }
+
+        // Lọc theo tên & trạng thái realtime
+        function filterMenu() {
+            const kw = document.getElementById('searchInput').value.toLowerCase().trim();
+            const st = document.getElementById('statusFilter').value;
+            document.querySelectorAll('.menu-item-col').forEach(col => {
+                const matchName = col.getAttribute('data-name').includes(kw);
+                const matchStatus = (st === 'all') || (col.getAttribute('data-status') === st);
+                col.style.display = (matchName && matchStatus) ? '' : 'none';
+            });
+        }
+
+        document.getElementById('searchInput').addEventListener('input', filterMenu);
+        document.getElementById('statusFilter').addEventListener('change', filterMenu);
+
+        // Sắp xếp món theo giá hoặc tên
+        document.getElementById('sortFilter').addEventListener('change', function () {
+            const container = document.getElementById('menuGridContainer');
+            const items = Array.from(container.querySelectorAll('.menu-item-col'));
+            const mode = this.value;
+
+            items.sort((a, b) => {
+                if (mode === 'price-asc') return parseInt(a.dataset.price) - parseInt(b.dataset.price);
+                if (mode === 'price-desc') return parseInt(b.dataset.price) - parseInt(a.dataset.price);
+                if (mode === 'name-asc') return a.dataset.name.localeCompare(b.dataset.name);
+                return 0;
+            });
+
+            items.forEach(item => container.appendChild(item));
+        });
+    </script>
+}

@@ -1,0 +1,1592 @@
+@model IEnumerable<CoffeeAgent.Models.SanPham>
+@using System.Text.RegularExpressions
+@{
+    Layout = null;
+    var ban = ViewBag.Ban as CoffeeAgent.Models.Ban ?? new CoffeeAgent.Models.Ban { MaBan = 1, TenBan = "Bàn 01" };
+    var danhMucs = ViewBag.DanhMucs as List<CoffeeAgent.Models.DanhMuc> ?? new List<CoffeeAgent.Models.DanhMuc>();
+    var hoaDonHienTai = ViewBag.HoaDonHienTai as CoffeeAgent.Models.HoaDon;
+
+    string maBanHienThi = Regex.Match(ban.TenBan, @"\d+").Success
+        ? "Bàn số " + Regex.Match(ban.TenBan, @"\d+").Value.PadLeft(2, '0')
+        : ban.TenBan;
+
+    string ResolveProductImage(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400";
+
+        string clean = rawPath.Trim().Replace("\\", "/");
+        if (clean.StartsWith("http://") || clean.StartsWith("https://"))
+            return clean;
+
+        if (clean.StartsWith("wwwroot/"))
+            clean = clean.Substring("wwwroot".Length);
+
+        if (!clean.StartsWith("/") && !clean.StartsWith("~"))
+        {
+            if (!clean.Contains("/"))
+                clean = "/images/sanpham/" + clean;
+            else
+                clean = "/" + clean;
+        }
+        return Url.Content(clean.StartsWith("~") ? clean : "~" + clean);
+    }
+}
+
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>CoffeeHub Smart Cafe - @maBanHienThi</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet" />
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+    <style>
+        :root {
+            --espresso-dark: #2C1A10;
+            --espresso: #4A2E1B;
+            --coffee-primary: #6F4E37;
+            --terracotta: #C07A3E;
+            --latte-bg: #FAF5F0;
+            --cream-card: #FFFFFF;
+            --border-soft: #EADFD5;
+        }
+
+        body {
+            font-family: 'Be Vietnam Pro', sans-serif;
+            background: #E8DDD2;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            min-height: 100vh;
+        }
+
+        .mobile-shell {
+            width: 100%;
+            max-width: 430px;
+            background: var(--latte-bg);
+            min-height: 100vh;
+            position: relative;
+            box-shadow: 0 16px 48px rgba(44, 26, 16, 0.22);
+            display: flex;
+            flex-direction: column;
+            overflow-x: hidden;
+        }
+
+        .screen-view {
+            display: none;
+            flex: 1;
+            flex-direction: column;
+            padding-bottom: 86px;
+            animation: fadeIn 0.22s ease;
+        }
+        .screen-view.active {
+            display: flex;
+        }
+
+        @@keyframes fadeIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* 1. MÀN HÌNH CHÀO MỪNG */
+        .welcome-hero {
+            background: radial-gradient(circle at 82% 24%, rgba(192, 122, 62, 0.35) 0%, rgba(62, 37, 23, 0.96) 45%, #2C1A10 100%);
+            min-height: 100vh;
+            padding: 20px 22px 26px !important;
+            flex-direction: column;
+            justify-content: space-between;
+            color: #FFFFFF;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .welcome-wave-bg {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            height: 49%;
+            background: var(--latte-bg);
+            z-index: 0;
+        }
+        .welcome-wave-svg {
+            position: absolute;
+            left: 0;
+            bottom: 100%;
+            width: 100%;
+            height: 68px;
+            display: block;
+        }
+
+        .welcome-content-layer {
+            position: relative;
+            z-index: 2;
+        }
+
+        .table-pill {
+            background: #F5E6D3;
+            color: var(--espresso-dark);
+            font-weight: 700;
+            font-size: 0.85rem;
+            padding: 6px 15px;
+            border-radius: 20px;
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15);
+        }
+
+        .hello-title {
+            font-size: 2.2rem;
+            font-weight: 800;
+            letter-spacing: -0.5px;
+            display: inline-block;
+            transform: rotate(-2deg);
+        }
+
+        /* CHUYỂN ĐỘNG BIỂU CẢM ROBOT BARISTA */
+        .robot-mascot-float {
+            animation: floatBot 3.2s ease-in-out infinite;
+            filter: drop-shadow(0 16px 22px rgba(44, 26, 16, 0.24));
+        }
+        @@keyframes floatBot {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-6px); }
+        }
+
+        .welcome-waving-arm {
+            transform-origin: 68px 154px;
+            animation: waveHello 1.4s ease-in-out infinite;
+        }
+        @@keyframes waveHello {
+            0%, 100% { transform: rotate(0deg); }
+            25% { transform: rotate(-16deg); }
+            50% { transform: rotate(6deg); }
+            75% { transform: rotate(-14deg); }
+        }
+
+        .welcome-heart-bubble {
+            transform-origin: 192px 92px;
+            animation: pulseHeart 2.2s ease-in-out infinite;
+        }
+        @@keyframes pulseHeart {
+            0%, 100% { transform: scale(1) translateY(0); }
+            50% { transform: scale(1.08) translateY(-4px); }
+        }
+
+        /* Sân khấu tương tác trực tiếp với Robot */
+        .robot-interactive-stage {
+            background: linear-gradient(170deg, #3A2214 0%, #583520 100%);
+            border-radius: 26px;
+            padding: 16px 16px 14px;
+            margin: 0 16px 12px;
+            color: #FFFFFF;
+            text-align: center;
+            position: relative;
+            box-shadow: 0 12px 28px rgba(44, 26, 16, 0.2);
+        }
+
+        .speech-bubble {
+            background: #FFFFFF;
+            color: var(--espresso-dark);
+            border-radius: 18px;
+            padding: 11px 14px;
+            font-size: 0.86rem;
+            font-weight: 500;
+            box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+            margin-bottom: 8px;
+            text-align: left;
+            position: relative;
+            line-height: 1.45;
+        }
+        .speech-bubble::after {
+            content: "";
+            position: absolute;
+            bottom: -7px;
+            left: 50%;
+            transform: translateX(-50%);
+            border-width: 8px 8px 0;
+            border-style: solid;
+            border-color: #FFFFFF transparent transparent;
+        }
+
+        /* Vùng bấm trực tiếp vào Robot để nói */
+        .robot-touch-zone {
+            position: relative;
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            padding: 6px 18px;
+            border-radius: 24px;
+            transition: transform 0.18s ease;
+            user-select: none;
+        }
+        .robot-touch-zone:active {
+            transform: scale(0.96);
+        }
+
+        /* Vòng sóng âm quanh Robot khi lắng nghe */
+        .sound-ripple {
+            position: absolute;
+            width: 156px;
+            height: 156px;
+            border-radius: 50%;
+            border: 2.5px solid rgba(92, 225, 230, 0.65);
+            opacity: 0;
+            pointer-events: none;
+        }
+        .robot-touch-zone.state-listening .sound-ripple {
+            animation: rippleWave 1.5s infinite ease-out;
+        }
+        .robot-touch-zone.state-listening .sound-ripple.delay-1 {
+            animation-delay: 0.5s;
+        }
+        @@keyframes rippleWave {
+            0% { transform: scale(0.82); opacity: 0.85; }
+            100% { transform: scale(1.38); opacity: 0; }
+        }
+
+        /* Animation từng bộ phận của Robot SVG */
+        #botHeadGroup {
+            transform-origin: 120px 135px;
+            transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+        #botLeftArmGroup {
+            transform-origin: 64px 152px;
+            transition: transform 0.35s ease;
+        }
+        #botRightArmGroup {
+            transform-origin: 176px 152px;
+            transition: transform 0.35s ease;
+        }
+
+        /* 1. Trạng thái Lắng nghe */
+        .state-listening #botHeadGroup {
+            transform: rotate(-9deg) translateY(-2px);
+        }
+        .state-listening #botRightArmGroup {
+            transform: rotate(-58deg) translate(-8px, -14px);
+        }
+        .state-listening #botEarGlowLeft,
+        .state-listening #botEarGlowRight {
+            fill: #5CE1E6;
+            filter: drop-shadow(0 0 6px #5CE1E6);
+        }
+
+        /* 2. Trạng thái Suy nghĩ */
+        .state-thinking #botHeadGroup {
+            transform: rotate(7deg) translateY(-3px);
+        }
+        .state-thinking #botLeftArmGroup {
+            transform: rotate(48deg) translate(12px, -12px);
+        }
+
+        /* 3. Trạng thái Trả lời */
+        .state-speaking #botHeadGroup {
+            animation: headNod 0.55s ease-in-out infinite alternate;
+        }
+        .state-speaking #botLeftArmGroup {
+            transform: rotate(-22deg);
+        }
+        .state-speaking #botMouthTalk {
+            animation: mouthTalk 0.24s ease-in-out infinite alternate;
+            transform-origin: 120px 109px;
+        }
+        @@keyframes headNod {
+            from { transform: rotate(-2deg) translateY(0px); }
+            to { transform: rotate(3deg) translateY(3px); }
+        }
+        @@keyframes mouthTalk {
+            from { transform: scaleY(0.5); }
+            to { transform: scaleY(1.35); }
+        }
+
+        /* Thanh sóng âm nhảy múa dưới chân Robot khi nghe */
+        .voice-equalizer {
+            display: none;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            height: 20px;
+            margin-top: 2px;
+        }
+        .state-listening .voice-equalizer {
+            display: flex;
+        }
+        .eq-bar {
+            width: 4px;
+            height: 6px;
+            background: #5CE1E6;
+            border-radius: 4px;
+            animation: eqBounce 0.6s ease-in-out infinite alternate;
+        }
+        .eq-bar:nth-child(2) { animation-delay: 0.15s; }
+        .eq-bar:nth-child(3) { animation-delay: 0.3s; }
+        .eq-bar:nth-child(4) { animation-delay: 0.1s; }
+        .eq-bar:nth-child(5) { animation-delay: 0.25s; }
+        @@keyframes eqBounce {
+            from { height: 5px; }
+            to { height: 18px; }
+        }
+
+        .robot-status-pill {
+            background: rgba(255, 255, 255, 0.14);
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            color: #FFF7EE;
+            font-size: 0.75rem;
+            font-weight: 600;
+            padding: 5px 14px;
+            border-radius: 20px;
+            margin-top: 4px;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .state-listening .robot-status-pill {
+            background: rgba(92, 225, 230, 0.22);
+            border-color: #5CE1E6;
+            color: #5CE1E6;
+        }
+
+        /* Header chung */
+        .app-topbar {
+            background: var(--latte-bg);
+            padding: 14px 18px 8px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            position: sticky;
+            top: 0;
+            z-index: 20;
+        }
+        .btn-back-circle {
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            background: #FFFFFF;
+            border: 1px solid var(--border-soft);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--espresso-dark);
+        }
+
+        /* 2. THỰC ĐƠN */
+        .cat-scroll {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding: 4px 18px 12px;
+            scrollbar-width: none;
+        }
+        .cat-scroll::-webkit-scrollbar { display: none; }
+        .cat-chip {
+            padding: 7px 16px;
+            border-radius: 20px;
+            background: #FFFFFF;
+            border: 1px solid var(--border-soft);
+            color: var(--espresso);
+            font-size: 0.84rem;
+            font-weight: 600;
+            white-space: nowrap;
+            cursor: pointer;
+        }
+        .cat-chip.active {
+            background: var(--espresso-dark);
+            color: #FFFFFF;
+            border-color: var(--espresso-dark);
+        }
+        .drink-card {
+            background: #FFFFFF;
+            border: 1px solid var(--border-soft);
+            border-radius: 18px;
+            padding: 10px;
+            box-shadow: 0 4px 12px rgba(74, 46, 27, 0.05);
+            transition: transform 0.15s ease;
+            cursor: pointer;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+        .drink-card:active { transform: scale(0.98); }
+        .drink-img {
+            width: 100%;
+            height: 118px;
+            object-fit: cover;
+            border-radius: 14px;
+            background: #F4EAE0;
+        }
+        .btn-add-mini {
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            background: var(--espresso-dark);
+            color: #FFFFFF;
+            border: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1rem;
+        }
+
+        /* 3. BOTTOM SHEET CHI TIẾT MÓN */
+        .sheet-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(25, 14, 8, 0.55);
+            z-index: 100;
+            display: none;
+            justify-content: center;
+            align-items: flex-end;
+        }
+        .sheet-backdrop.show { display: flex; }
+        .sheet-panel {
+            width: 100%;
+            max-width: 430px;
+            background: #FFFFFF;
+            border-radius: 26px 26px 0 0;
+            padding: 20px;
+            max-height: 90vh;
+            overflow-y: auto;
+            animation: slideUp 0.25s ease;
+        }
+        @@keyframes slideUp {
+            from { transform: translateY(100%); }
+            to { transform: translateY(0); }
+        }
+        .opt-pill {
+            padding: 7px 14px;
+            border-radius: 12px;
+            border: 1.5px solid var(--border-soft);
+            background: #FAF5F0;
+            color: var(--espresso-dark);
+            font-size: 0.83rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .opt-pill.active {
+            background: var(--espresso-dark);
+            color: #FFFFFF;
+            border-color: var(--espresso-dark);
+        }
+
+        /* 6. THEO DÕI ĐƠN HÀNG */
+        .step-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 14px;
+            position: relative;
+            padding-bottom: 22px;
+        }
+        .step-row:not(:last-child)::before {
+            content: "";
+            position: absolute;
+            left: 17px;
+            top: 36px;
+            bottom: 0;
+            width: 2px;
+            background: #DFD1C5;
+        }
+        .step-icon {
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1rem;
+            flex-shrink: 0;
+            z-index: 2;
+        }
+
+        /* BOTTOM NAVIGATION BAR */
+        .bottom-nav {
+            position: fixed;
+            bottom: 0;
+            width: 100%;
+            max-width: 430px;
+            background: #FFFFFF;
+            border-top: 1px solid var(--border-soft);
+            display: flex;
+            justify-content: space-around;
+            align-items: center;
+            padding: 8px 6px 10px;
+            z-index: 50;
+        }
+        .nav-tab {
+            border: none;
+            background: transparent;
+            color: #9A8475;
+            font-size: 0.72rem;
+            font-weight: 600;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 2px;
+            position: relative;
+        }
+        .nav-tab i { font-size: 1.25rem; }
+        .nav-tab.active { color: var(--espresso-dark); }
+        .nav-robot-fab {
+            width: 52px;
+            height: 52px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, var(--terracotta) 0%, var(--espresso-dark) 100%);
+            color: #FFFFFF;
+            border: 3px solid #FAF5F0;
+            margin-top: -24px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.45rem;
+            box-shadow: 0 6px 16px rgba(44, 26, 16, 0.28);
+        }
+        .cart-badge {
+            position: absolute;
+            top: -3px;
+            right: -6px;
+            background: var(--terracotta);
+            color: #FFFFFF;
+            font-size: 0.65rem;
+            min-width: 17px;
+            height: 17px;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0 4px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="mobile-shell">
+
+    <!-- =========================================================
+         MÀN HÌNH 1: TRANG CHÀO MỪNG / QUÉT QR
+         ========================================================= -->
+    <div id="screen-welcome" class="screen-view active welcome-hero">
+        <!-- Nền sóng kem uốn lượn phía dưới -->
+        <div class="welcome-wave-bg">
+            <svg class="welcome-wave-svg" viewBox="0 0 430 70" preserveAspectRatio="none">
+                <path d="M0,25 C95,62 195,-10 315,28 C365,44 405,36 430,24 L430,70 L0,70 Z" fill="#8B5E3C" fill-opacity="0.35"/>
+                <path d="M0,38 C110,72 215,6 335,40 C380,52 410,44 430,36 L430,70 L0,70 Z" fill="#FAF5F0"/>
+            </svg>
+        </div>
+
+        <!-- Header trên cùng -->
+        <div class="d-flex justify-content-between align-items-center welcome-content-layer">
+            <div class="d-flex align-items-center gap-2">
+                <div class="rounded-circle d-flex align-items-center justify-content-center" style="width: 40px; height: 40px; background: rgba(255,255,255,0.14);">
+                    <i class="bi bi-cup-hot-fill fs-5 text-warning"></i>
+                </div>
+                <div>
+                    <div class="fw-bold lh-1" style="font-size: 1.05rem;">CoffeeHub</div>
+                    <small style="font-size: 0.74rem; opacity: 0.8;">Smart Cafe</small>
+                </div>
+            </div>
+            <span class="table-pill">@maBanHienThi</span>
+        </div>
+
+        <!-- Lời chào ấm áp -->
+        <div class="mt-2 welcome-content-layer">
+            <div class="d-flex align-items-center gap-1 mb-1">
+                <h1 class="hello-title mb-0">Xin chào!</h1>
+                <svg width="28" height="28" viewBox="0 0 30 30" fill="none" style="margin-top: -14px;">
+                    <path d="M6 12 L12 4 M12 16 L22 10 M14 22 L24 21" stroke="#F6B951" stroke-width="3" stroke-linecap="round"/>
+                </svg>
+            </div>
+            <div class="fw-bold mb-1" style="font-size: 0.96rem; color: #FFF8F0;">
+                Rất vui được gặp bạn tại CoffeeHub ☕
+            </div>
+            <p class="small mb-2" style="opacity: 0.86; max-width: 310px; line-height: 1.45;">
+                Thưởng thức trải nghiệm đặt món thông minh cùng robot nhân viên ảo nhé!
+            </p>
+            <svg width="115" height="12" viewBox="0 0 115 12" fill="none">
+                <path d="M2 9 Q55 1 112 5" stroke="#C07A3E" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+        </div>
+
+        <!-- MASCOT ROBOT BARISTA 3D VẪY TAY CHÀO -->
+        <div class="text-center my-0 welcome-content-layer robot-mascot-float">
+            <svg width="245" height="235" viewBox="0 0 260 250" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                    <radialGradient id="wBodyGrad" cx="35%" cy="25%" r="75%">
+                        <stop offset="0%" stop-color="#FFFFFF"/>
+                        <stop offset="70%" stop-color="#F3EBE3"/>
+                        <stop offset="100%" stop-color="#D7C5B4"/>
+                    </radialGradient>
+                    <linearGradient id="wVisorGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#1E293B"/>
+                        <stop offset="100%" stop-color="#0B1120"/>
+                    </linearGradient>
+                    <linearGradient id="wApronGrad" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stop-color="#7C4D2B"/>
+                        <stop offset="100%" stop-color="#452715"/>
+                    </linearGradient>
+                    <radialGradient id="wHatGrad" cx="40%" cy="25%" r="75%">
+                        <stop offset="0%" stop-color="#FFFFFF"/>
+                        <stop offset="100%" stop-color="#E5DBD0"/>
+                    </radialGradient>
+                </defs>
+
+                <ellipse cx="130" cy="228" rx="68" ry="12" fill="#DFCBB8" fill-opacity="0.7"/>
+                <path d="M56 105 L44 98 M52 117 L38 116 M55 129 L43 135" stroke="#F6B951" stroke-width="3.2" stroke-linecap="round"/>
+
+                <g class="welcome-heart-bubble">
+                    <path d="M192 72 C192 62 202 55 214 55 C226 55 236 62 236 72 C236 82 226 89 214 89 C209 89 204 88 200 86 L191 91 L194 82 C192 79 192 75 192 72 Z" fill="#F5E8DC"/>
+                    <path d="M214 79 C214 79 205 73 205 67.5 C205 64.5 207.5 62.5 210 62.5 C212 62.5 213.5 63.5 214 65 C214.5 63.5 216 62.5 218 62.5 C220.5 62.5 223 64.5 223 67.5 C223 73 214 79 214 79 Z" fill="#6F4E37"/>
+                </g>
+
+                <g class="welcome-waving-arm">
+                    <path d="M74 152 Q56 144 48 128" stroke="url(#wBodyGrad)" stroke-width="18" stroke-linecap="round"/>
+                    <path d="M74 152 Q56 144 48 128" stroke="#CBB9A8" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+                    <g transform="translate(32, 102) rotate(-18)">
+                        <rect x="6" y="12" width="22" height="19" rx="9" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.5"/>
+                        <rect x="4" y="4" width="5" height="12" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2" transform="rotate(-15 4 4)"/>
+                        <rect x="10" y="1" width="5" height="13" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2"/>
+                        <rect x="16" y="1" width="5" height="13" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2"/>
+                        <rect x="22" y="4" width="5" height="11" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2" transform="rotate(14 22 4)"/>
+                        <rect x="25" y="15" width="9" height="5" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2" transform="rotate(-20 25 15)"/>
+                    </g>
+                </g>
+
+                <g>
+                    <path d="M184 152 Q202 162 200 182" stroke="url(#wBodyGrad)" stroke-width="18" stroke-linecap="round"/>
+                    <circle cx="198" cy="186" r="11" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.5"/>
+                </g>
+
+                <rect x="78" y="142" width="104" height="84" rx="40" fill="url(#wBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
+                <path d="M93 154 H167 L173 214 C173 221 167 226 159 226 H101 C93 226 87 221 87 214 L93 154 Z" fill="url(#wApronGrad)"/>
+                <path d="M98 142 L102 156 M162 142 L158 156" stroke="#5C3820" stroke-width="4" stroke-linecap="round"/>
+                <path d="M122 184 H138 L136 196 H124 L122 184 Z" fill="#FFF8F0"/>
+                <path d="M119 198 H141" stroke="#FFF8F0" stroke-width="2" stroke-linecap="round"/>
+                <path d="M126 179 C126 176 128 176 128 179 M130 178 C130 175 132 175 132 178 M134 179 C134 176 136 176 136 179" stroke="#FFF8F0" stroke-width="1.6" stroke-linecap="round"/>
+
+                <g transform="rotate(-3 130 100)">
+                    <rect x="52" y="84" width="15" height="36" rx="7.5" fill="#8B5E3C" stroke="#5C3820" stroke-width="1.5"/>
+                    <rect x="193" y="84" width="15" height="36" rx="7.5" fill="#8B5E3C" stroke="#5C3820" stroke-width="1.5"/>
+                    <rect x="64" y="56" width="132" height="90" rx="44" fill="url(#wBodyGrad)" stroke="#CBB9A8" stroke-width="2.2"/>
+                    <path d="M88 60 C74 58 72 36 89 32 C95 16 122 14 130 24 C138 14 165 16 171 32 C188 36 186 58 172 60 Z" fill="url(#wHatGrad)" stroke="#D5C7B8" stroke-width="1.8"/>
+                    <rect x="90" y="52" width="80" height="9" rx="4.5" fill="#C07A3E"/>
+                    <rect x="78" y="70" width="104" height="62" rx="31" fill="url(#wVisorGrad)"/>
+                    <path d="M94 78 Q130 73 164 78" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round"/>
+                    <path d="M97 99 Q106 87 115 99" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                    <path d="M145 99 Q154 87 163 99" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                    <ellipse cx="94" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
+                    <ellipse cx="166" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
+                    <path d="M123 109 Q130 116 137 109" stroke="#5CE1E6" stroke-width="3.6" stroke-linecap="round" fill="none"/>
+                </g>
+            </svg>
+        </div>
+
+        <!-- 2 Nút hành động chính phía dưới -->
+        <div class="welcome-content-layer">
+            <button onclick="switchScreen('menu')" class="btn w-100 py-3 rounded-4 fw-bold text-white shadow mb-3" style="background: var(--espresso-dark); font-size: 1rem;">
+                <i class="bi bi-cup-hot me-2"></i>Bắt đầu đặt món &rarr;
+            </button>
+
+            <div onclick="switchScreen('robot')" class="p-3 rounded-4 bg-white border d-flex align-items-center justify-content-between shadow-sm" style="border-color: var(--border-soft) !important; cursor: pointer;">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="rounded-circle d-flex align-items-center justify-content-center text-white" style="width: 44px; height: 44px; background: var(--coffee-primary);">
+                        <i class="bi bi-robot fs-5"></i>
+                    </div>
+                    <div style="color: var(--espresso-dark);">
+                        <div class="fw-bold small">Trò chuyện cùng Robot</div>
+                        <small class="text-muted" style="font-size: 0.75rem;">Chạm vào Robot để gọi món bằng giọng nói</small>
+                    </div>
+                </div>
+                <i class="bi bi-arrow-right text-muted"></i>
+            </div>
+        </div>
+    </div>
+
+    <!-- =========================================================
+         MÀN HÌNH 2: TRANG THỰC ĐƠN
+         ========================================================= -->
+    <div id="screen-menu" class="screen-view">
+        <div class="app-topbar">
+            <button onclick="switchScreen('welcome')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
+            <div class="text-center">
+                <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Thực đơn</h6>
+                <small class="text-muted" style="font-size: 0.72rem;">@maBanHienThi</small>
+            </div>
+            <button onclick="switchScreen('payment')" class="btn-back-circle" title="Hỗ trợ & Thanh toán">
+                <i class="bi bi-bell"></i>
+            </button>
+        </div>
+
+        <div class="px-3 mb-2">
+            <div class="input-group bg-white rounded-4 border px-2 py-1" style="border-color: var(--border-soft) !important;">
+                <span class="input-group-text bg-transparent border-0 text-muted"><i class="bi bi-search"></i></span>
+                <input type="text" id="searchDrinkInput" onkeyup="filterMenu()" class="form-control border-0 shadow-none small" placeholder="Tìm tên đồ uống, bánh ngọt..." />
+            </div>
+        </div>
+
+        <div class="cat-scroll">
+            <div class="cat-chip active" onclick="selectCategory('all', this)">Tất cả</div>
+            @foreach (var dm in danhMucs)
+            {
+                <div class="cat-chip" onclick="selectCategory('@dm.MaDanhMuc', this)">@dm.TenDanhMuc</div>
+            }
+        </div>
+
+        <div class="px-3">
+            <div class="row g-2" id="menuGrid">
+                @foreach (var sp in Model)
+                {
+                    string imgUrl = ResolveProductImage(sp.HinhAnh);
+                    string tenDm = sp.DanhMuc?.TenDanhMuc ?? "";
+                    <div class="col-6 menu-item-col" data-cat="@sp.MaDanhMuc" data-name="@sp.TenSanPham.ToLower()">
+                        <div class="drink-card" onclick="openCustomizeSheet(this, @sp.MaSanPham, '@Html.Raw(sp.TenSanPham.Replace("'", "\\'"))', @sp.DonGia, '@Html.Raw(tenDm.Replace("'", "\\'"))')">
+                            <div>
+                                <img src="@imgUrl" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="drink-img mb-2" alt="@sp.TenSanPham" />
+                                <div class="fw-bold small text-truncate" style="color: var(--espresso-dark);">@sp.TenSanPham</div>
+                            </div>
+                            <div class="d-flex justify-content-between align-items-center mt-2">
+                                <span class="fw-bold small" style="color: var(--coffee-primary);">@sp.DonGia.ToString("N0")đ</span>
+                                <button type="button" class="btn-add-mini"><i class="bi bi-plus"></i></button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <!-- =========================================================
+         MÀN HÌNH 4: ROBOT NHÂN VIÊN ẢO TƯƠNG TÁC TRỰC TIẾP
+         ========================================================= -->
+    <div id="screen-robot" class="screen-view">
+        <div class="app-topbar">
+            <button onclick="switchScreen('menu')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
+            <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Trợ lý Robot Barista</h6>
+            <span class="badge rounded-pill" style="background: #E8F5E4; color: #2D5A22;">@maBanHienThi</span>
+        </div>
+
+        <div class="robot-interactive-stage">
+            <div class="speech-bubble" id="robotSpeechText">
+                Chào bạn! Hãy <strong>chạm trực tiếp vào mình</strong> và nói tên đồ uống bạn muốn gọi nhé!
+            </div>
+
+            <div id="robotTouchActor" class="robot-touch-zone" onclick="toggleVoiceRecognition()">
+                <div class="sound-ripple"></div>
+                <div class="sound-ripple delay-1"></div>
+
+                <svg width="168" height="174" viewBox="0 0 240 250" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                        <radialGradient id="rBodyGrad" cx="35%" cy="25%" r="75%">
+                            <stop offset="0%" stop-color="#FFFFFF"/>
+                            <stop offset="70%" stop-color="#F2EAE2"/>
+                            <stop offset="100%" stop-color="#D9C8B8"/>
+                        </radialGradient>
+                        <linearGradient id="rVisorGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#1E293B"/>
+                            <stop offset="100%" stop-color="#0F172A"/>
+                        </linearGradient>
+                        <linearGradient id="rApronGrad" x1="0" y1="0" x2="1" y2="1">
+                            <stop offset="0%" stop-color="#8B5E3C"/>
+                            <stop offset="100%" stop-color="#4A2E1B"/>
+                        </linearGradient>
+                    </defs>
+
+                    <g id="botLeftArmGroup">
+                        <rect x="26" y="142" width="38" height="20" rx="10" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
+                        <circle cx="24" cy="152" r="11" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="2"/>
+                    </g>
+
+                    <g id="botRightArmGroup">
+                        <rect x="176" y="142" width="38" height="20" rx="10" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
+                        <circle cx="216" cy="152" r="11" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="2"/>
+                    </g>
+
+                    <rect x="68" y="138" width="104" height="86" rx="42" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
+                    <path d="M84 152 H156 L162 212 C162 219 156 224 148 224 H92 C84 224 78 219 78 212 L84 152 Z" fill="url(#rApronGrad)"/>
+                    <circle cx="120" cy="186" r="14" fill="#FAF5F0" fill-opacity="0.18"/>
+                    <path d="M113 182 H127 L125 194 H115 L113 182 Z" fill="#F5E6D3"/>
+
+                    <g id="botHeadGroup">
+                        <rect id="botEarGlowLeft" x="43" y="80" width="15" height="38" rx="7.5" fill="#C07A3E"/>
+                        <rect id="botEarGlowRight" x="182" y="80" width="15" height="38" rx="7.5" fill="#C07A3E"/>
+                        <rect x="54" y="54" width="132" height="90" rx="44" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2.5"/>
+                        <path d="M78 58 C65 56 62 36 78 32 C84 16 112 14 120 24 C128 14 156 16 162 32 C178 36 175 56 162 58 Z" fill="#FFFFFF" stroke="#D5C7B8" stroke-width="2"/>
+                        <rect x="80" y="50" width="80" height="10" rx="5" fill="#C07A3E"/>
+                        <rect x="68" y="68" width="104" height="62" rx="31" fill="url(#rVisorGrad)"/>
+                        <path d="M84 76 Q120 71 154 76" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round"/>
+
+                        <g id="botEyesNormal">
+                            <path d="M87 98 Q96 86 105 98" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                            <path d="M135 98 Q144 86 153 98" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                        </g>
+
+                        <g id="botEyesListening" style="display: none;">
+                            <circle cx="96" cy="95" r="9.5" fill="#5CE1E6"/>
+                            <circle cx="99" cy="92" r="3" fill="#FFFFFF"/>
+                            <circle cx="144" cy="95" r="9.5" fill="#5CE1E6"/>
+                            <circle cx="147" cy="92" r="3" fill="#FFFFFF"/>
+                        </g>
+
+                        <ellipse cx="83" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
+                        <ellipse cx="157" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
+                        <path id="botMouthTalk" d="M113 108 Q120 116 127 108" stroke="#5CE1E6" stroke-width="3.8" stroke-linecap="round" fill="none"/>
+                    </g>
+                </svg>
+
+                <div class="voice-equalizer">
+                    <span class="eq-bar"></span>
+                    <span class="eq-bar"></span>
+                    <span class="eq-bar"></span>
+                    <span class="eq-bar"></span>
+                    <span class="eq-bar"></span>
+                </div>
+
+                <div class="robot-status-pill" id="robotStatusPill">
+                    <i class="bi bi-mic-fill"></i>
+                    <span id="voiceStatusLabel">Chạm vào Robot để nói</span>
+                </div>
+            </div>
+        </div>
+
+        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: 165px; overflow-y: auto;"></div>
+
+        <div class="px-3 mb-2">
+            <div class="row g-2 text-center">
+                <div class="col-4">
+                    <button onclick="sendToRobot('Gợi ý món ngon hôm nay')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
+                        <i class="bi bi-stars text-warning d-block fs-5 mb-1"></i>Gợi ý món
+                    </button>
+                </div>
+                <div class="col-4">
+                    <button onclick="switchScreen('payment')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
+                        <i class="bi bi-person-raised-hand text-primary d-block fs-5 mb-1"></i>Gọi nhân viên
+                    </button>
+                </div>
+                <div class="col-4">
+                    <button onclick="switchScreen('payment')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
+                        <i class="bi bi-receipt text-success d-block fs-5 mb-1"></i>Thanh toán
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="px-3 mt-auto">
+            <div class="input-group bg-white rounded-4 border p-1 shadow-sm" style="border-color: var(--border-soft) !important;">
+                <input type="text" id="robotChatInput" class="form-control border-0 shadow-none small" placeholder="Hoặc nhập tin nhắn cho robot..." onkeypress="if(event.key==='Enter') sendChatInput()" />
+                <button onclick="sendChatInput()" class="btn rounded-3 text-white px-3" style="background: var(--espresso-dark);">
+                    <i class="bi bi-send-fill"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- =========================================================
+         MÀN HÌNH 5: GIỎ HÀNG VÀ XÁC NHẬN ĐƠN
+         ========================================================= -->
+    <div id="screen-cart" class="screen-view">
+        <div class="app-topbar">
+            <button onclick="switchScreen('menu')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
+            <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Giỏ hàng (@maBanHienThi)</h6>
+            <button onclick="clearCart()" class="btn-back-circle text-danger" title="Xóa giỏ hàng"><i class="bi bi-trash"></i></button>
+        </div>
+
+        <div class="px-3 flex-grow-1" id="cartItemsContainer"></div>
+
+        <div class="p-3 bg-white border-top mt-auto" style="border-color: var(--border-soft) !important;">
+            <div class="d-flex justify-content-between align-items-center mb-3">
+                <span class="fw-bold text-muted">Tổng tiền tạm tính</span>
+                <span class="fw-bold fs-4" id="cartTotalText" style="color: var(--espresso-dark);">0đ</span>
+            </div>
+            <button onclick="submitOrderToKitchen()" id="btnSubmitOrder" class="btn w-100 py-3 rounded-4 fw-bold text-white" style="background: var(--espresso-dark);">
+                Xác nhận đặt món &rarr;
+            </button>
+        </div>
+    </div>
+
+    <!-- =========================================================
+         MÀN HÌNH 6: THEO DÕI ĐƠN HÀNG REAL-TIME
+         ========================================================= -->
+    <div id="screen-tracking" class="screen-view">
+        <div class="app-topbar">
+            <button onclick="switchScreen('menu')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
+            <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Theo dõi đơn hàng</h6>
+            <button onclick="loadOrderStatus()" class="btn-back-circle"><i class="bi bi-arrow-clockwise"></i></button>
+        </div>
+
+        <div class="px-3">
+            <div class="bg-white rounded-4 p-3 border mb-3" style="border-color: var(--border-soft) !important;">
+                <div class="step-row">
+                    <div class="step-icon text-white" id="step1Icon" style="background: #68A357;"><i class="bi bi-check-lg"></i></div>
+                    <div>
+                        <div class="fw-bold small" style="color: var(--espresso-dark);">Đã tiếp nhận</div>
+                        <small class="text-muted" id="step1Time">Đang chờ bạn gửi đơn</small>
+                    </div>
+                </div>
+                <div class="step-row">
+                    <div class="step-icon text-white" id="step2Icon" style="background: #E08A3C;"><i class="bi bi-cup-hot"></i></div>
+                    <div>
+                        <div class="fw-bold small" style="color: var(--espresso-dark);">Đang pha chế</div>
+                        <small class="text-muted">Barista đang chuẩn bị món cho @maBanHienThi</small>
+                    </div>
+                </div>
+                <div class="step-row pb-0">
+                    <div class="step-icon bg-light text-muted border" id="step3Icon"><i class="bi bi-emoji-smile"></i></div>
+                    <div>
+                        <div class="fw-bold small" style="color: var(--espresso-dark);">Đã hoàn thành</div>
+                        <small class="text-muted">Sẵn sàng phục vụ tại bàn</small>
+                    </div>
+                </div>
+            </div>
+
+            <h6 class="fw-bold small mb-2" style="color: var(--espresso-dark);">Chi tiết các món đã gọi</h6>
+            <div id="trackingItemsList" class="bg-white rounded-4 p-3 border" style="border-color: var(--border-soft) !important;">
+                <div class="text-muted small fst-italic text-center py-3">Chưa có món nào được gửi xuống quầy.</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- =========================================================
+         MÀN HÌNH 7: GỌI NHÂN VIÊN VÀ THANH TOÁN
+         ========================================================= -->
+    <div id="screen-payment" class="screen-view">
+        <div class="app-topbar">
+            <button onclick="switchScreen('menu')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
+            <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Hỗ trợ & Thanh toán</h6>
+            <div style="width: 36px;"></div>
+        </div>
+
+        <div class="px-3">
+            <div class="bg-white rounded-4 p-3 border mb-3 d-flex justify-content-between align-items-center" style="border-color: var(--border-soft) !important;">
+                <div>
+                    <small class="text-muted d-block">Tổng hóa đơn @maBanHienThi</small>
+                    <h3 class="fw-bold mb-0" id="paymentTotalAmount" style="color: var(--espresso-dark);">0đ</h3>
+                </div>
+                <button onclick="switchScreen('tracking')" class="btn btn-sm rounded-3 px-3 py-2 fw-semibold" style="background: var(--latte-bg); color: var(--espresso-dark);">
+                    <i class="bi bi-receipt me-1"></i> Xem hóa đơn
+                </button>
+            </div>
+
+            <div class="row g-2 mb-3 text-center">
+                <div class="col-4">
+                    <button onclick="sendServiceRequest('GoiNhanVien', 'Khách bàn @ban.TenBan cần gặp nhân viên phục vụ')" class="btn bg-white border w-100 py-3 rounded-4 h-100" style="border-color: var(--border-soft) !important;">
+                        <i class="bi bi-person-badge fs-4 d-block mb-1" style="color: var(--coffee-primary);"></i>
+                        <span class="fw-bold d-block" style="font-size: 0.76rem; color: var(--espresso-dark);">Gọi nhân viên</span>
+                    </button>
+                </div>
+                <div class="col-4">
+                    <button onclick="sendServiceRequest('XinThemDo', 'Khách bàn @ban.TenBan xin thêm nước lọc / khăn giấy')" class="btn bg-white border w-100 py-3 rounded-4 h-100" style="border-color: var(--border-soft) !important;">
+                        <i class="bi bi-droplet-half fs-4 d-block mb-1 text-info"></i>
+                        <span class="fw-bold d-block" style="font-size: 0.76rem; color: var(--espresso-dark);">Thêm nước, dụng cụ</span>
+                    </button>
+                </div>
+                <div class="col-4">
+                    <button onclick="sendServiceRequest('ThanhToan', 'Khách bàn @ban.TenBan yêu cầu thanh toán hóa đơn')" class="btn bg-white border w-100 py-3 rounded-4 h-100" style="border-color: #E08A3C !important;">
+                        <i class="bi bi-cash-coin fs-4 d-block mb-1" style="color: #E08A3C;"></i>
+                        <span class="fw-bold d-block" style="font-size: 0.76rem; color: var(--espresso-dark);">Yêu cầu thanh toán</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="serviceSuccessCard" class="bg-white rounded-4 p-4 border text-center" style="border-color: var(--border-soft) !important; display: none;">
+                <div class="rounded-circle bg-success text-white d-inline-flex align-items-center justify-content-center mb-2" style="width: 48px; height: 48px;">
+                    <i class="bi bi-check-lg fs-4"></i>
+                </div>
+                <h6 class="fw-bold mb-1" id="serviceSuccessTitle" style="color: var(--espresso-dark);">Đã gửi yêu cầu thành công!</h6>
+                <p class="small text-muted mb-0" id="serviceSuccessDesc">Nhân viên CoffeeHub đã nhận được tín hiệu và sẽ hỗ trợ bạn ngay.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- =========================================================
+         MÀN HÌNH 3: BOTTOM SHEET CHI TIẾT MÓN & TÙY CHỌN
+         ========================================================= -->
+    <div id="customizeSheet" class="sheet-backdrop" onclick="if(event.target===this) closeCustomizeSheet()">
+        <div class="sheet-panel">
+            <div class="d-flex justify-content-between align-items-start mb-3">
+                <div class="d-flex gap-3 align-items-center">
+                    <img id="sheetImg" src="" class="rounded-4" style="width: 76px; height: 76px; object-fit: cover; border: 1px solid var(--border-soft);" />
+                    <div>
+                        <h5 class="fw-bold mb-1" id="sheetTitle" style="color: var(--espresso-dark);">Tên món</h5>
+                        <div class="fw-bold" id="sheetPrice" style="color: var(--coffee-primary);">0đ</div>
+                    </div>
+                </div>
+                <button onclick="closeCustomizeSheet()" class="btn-back-circle"><i class="bi bi-x-lg"></i></button>
+            </div>
+
+            <div id="drinkOptionsArea">
+                <div class="mb-3">
+                    <label class="fw-bold small d-block mb-2">Size</label>
+                    <div class="d-flex gap-2" id="optSizeGroup">
+                        <div class="opt-pill" data-val="S" data-extra="0" onclick="selectOpt('optSizeGroup', this)">S</div>
+                        <div class="opt-pill active" data-val="M" data-extra="0" onclick="selectOpt('optSizeGroup', this)">M</div>
+                        <div class="opt-pill" data-val="L" data-extra="10000" onclick="selectOpt('optSizeGroup', this)">L (+10k)</div>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <label class="fw-bold small d-block mb-2">Đường</label>
+                    <div class="d-flex gap-2" id="optSugarGroup">
+                        <div class="opt-pill" data-val="Ít đường" onclick="selectOpt('optSugarGroup', this)">Ít đường</div>
+                        <div class="opt-pill active" data-val="Đường thường" onclick="selectOpt('optSugarGroup', this)">Thường</div>
+                        <div class="opt-pill" data-val="Nhiều đường" onclick="selectOpt('optSugarGroup', this)">Nhiều đường</div>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <label class="fw-bold small d-block mb-2">Đá</label>
+                    <div class="d-flex gap-2" id="optIceGroup">
+                        <div class="opt-pill" data-val="Ít đá" onclick="selectOpt('optIceGroup', this)">Ít đá</div>
+                        <div class="opt-pill active" data-val="Đá thường" onclick="selectOpt('optIceGroup', this)">Thường</div>
+                        <div class="opt-pill" data-val="Không đá" onclick="selectOpt('optIceGroup', this)">Không đá</div>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <label class="fw-bold small d-block mb-2">Topping (tuỳ chọn)</label>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="chkToppingPearl" value="10000" onchange="updateSheetTotal()">
+                        <label class="form-check-label small fw-semibold d-flex justify-content-between" for="chkToppingPearl">
+                            <span>Trân châu trắng / đen</span>
+                            <span class="text-muted">+10.000đ</span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <div id="foodOptionsArea" style="display: none;">
+                <div class="mb-3">
+                    <label class="fw-bold small d-block mb-2">Tùy chọn phục vụ</label>
+                    <div class="d-flex flex-wrap gap-2" id="optFoodServeGroup">
+                        <div class="opt-pill active" data-val="Phục vụ ngay" onclick="selectOpt('optFoodServeGroup', this)">Phục vụ ngay</div>
+                        <div class="opt-pill" data-val="Hâm nóng" onclick="selectOpt('optFoodServeGroup', this)">Hâm nóng</div>
+                        <div class="opt-pill" data-val="Thêm dĩa & nĩa" onclick="selectOpt('optFoodServeGroup', this)">Thêm dĩa & nĩa</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="mb-3">
+                <label class="fw-bold small d-block mb-1">Ghi chú thêm (tuỳ chọn)</label>
+                <input type="text" id="sheetCustomNote" class="form-control form-control-sm rounded-3" placeholder="VD: Mang ra cùng đồ uống..." />
+            </div>
+
+            <div class="d-flex align-items-center gap-3 pt-2 border-top">
+                <div class="d-flex align-items-center gap-2 bg-light rounded-4 px-2 py-1 border">
+                    <button type="button" onclick="changeSheetQty(-1)" class="btn btn-sm fw-bold">-</button>
+                    <span id="sheetQty" class="fw-bold px-2">1</span>
+                    <button type="button" onclick="changeSheetQty(1)" class="btn btn-sm fw-bold">+</button>
+                </div>
+                <button type="button" onclick="confirmAddToCart()" class="btn flex-grow-1 py-3 rounded-4 fw-bold text-white" style="background: var(--espresso-dark);">
+                    Thêm vào giỏ • <span id="sheetBtnTotal">0đ</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- =========================================================
+         THANH ĐIỀU HƯỚNG ĐÁY (BOTTOM NAVIGATION)
+         ========================================================= -->
+    <div class="bottom-nav" id="bottomNavBar" style="display: none;">
+        <button class="nav-tab" id="nav-welcome" onclick="switchScreen('welcome')">
+            <i class="bi bi-house-door"></i><span>Trang chủ</span>
+        </button>
+        <button class="nav-tab active" id="nav-menu" onclick="switchScreen('menu')">
+            <i class="bi bi-cup-hot"></i><span>Thực đơn</span>
+        </button>
+        <button class="nav-robot-fab" onclick="switchScreen('robot')" title="Trợ lý Robot AI">
+            <i class="bi bi-robot"></i>
+        </button>
+        <button class="nav-tab" id="nav-cart" onclick="switchScreen('cart')">
+            <i class="bi bi-bag"></i>
+            <span class="cart-badge" id="navCartBadge" style="display: none;">0</span>
+            <span>Giỏ hàng</span>
+        </button>
+        <button class="nav-tab" id="nav-tracking" onclick="switchScreen('tracking')">
+            <i class="bi bi-receipt-cutoff"></i><span>Đơn hàng</span>
+        </button>
+    </div>
+
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+<script>
+    const maBanHienTai = @ban.MaBan;
+    let cart = [];
+    let currentItem = null;
+    let sheetQty = 1;
+
+    function isFoodName(name) {
+        const check = (name || '').toLowerCase();
+        return check.includes('bánh') || check.includes('đồ ăn') || check.includes('snack') ||
+               check.includes('croissant') || check.includes('tiramisu') || check.includes('cheesecake');
+    }
+
+    function switchScreen(screenName) {
+        document.querySelectorAll('.screen-view').forEach(s => s.classList.remove('active'));
+        document.getElementById('screen-' + screenName).classList.add('active');
+        window.scrollTo(0, 0);
+
+        const bottomBar = document.getElementById('bottomNavBar');
+        bottomBar.style.display = (screenName === 'welcome') ? 'none' : 'flex';
+
+        document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+        const navBtn = document.getElementById('nav-' + screenName);
+        if (navBtn) navBtn.classList.add('active');
+
+        if (screenName === 'cart') renderCart();
+        if (screenName === 'tracking' || screenName === 'payment') loadOrderStatus();
+    }
+
+    let selectedCat = 'all';
+    function selectCategory(catId, el) {
+        selectedCat = catId;
+        document.querySelectorAll('.cat-chip').forEach(c => c.classList.remove('active'));
+        el.classList.add('active');
+        filterMenu();
+    }
+    function filterMenu() {
+        const kw = document.getElementById('searchDrinkInput').value.toLowerCase().trim();
+        document.querySelectorAll('.menu-item-col').forEach(col => {
+            const matchCat = selectedCat === 'all' || col.dataset.cat === selectedCat;
+            const matchKw = col.dataset.name.includes(kw);
+            col.style.display = (matchCat && matchKw) ? 'block' : 'none';
+        });
+    }
+
+    function openCustomizeSheet(cardEl, id, name, price, categoryName = '') {
+        const realImgSrc = cardEl.querySelector('img').src;
+        const isFood = isFoodName(name + ' ' + categoryName);
+
+        currentItem = { id, name, basePrice: price, img: realImgSrc, isFood };
+        sheetQty = 1;
+
+        document.getElementById('sheetImg').src = realImgSrc;
+        document.getElementById('sheetTitle').textContent = name;
+        document.getElementById('sheetPrice').textContent = price.toLocaleString('vi-VN') + 'đ';
+        document.getElementById('sheetQty').textContent = '1';
+        document.getElementById('sheetCustomNote').value = '';
+        document.getElementById('chkToppingPearl').checked = false;
+
+        document.getElementById('drinkOptionsArea').style.display = isFood ? 'none' : 'block';
+        document.getElementById('foodOptionsArea').style.display = isFood ? 'block' : 'none';
+
+        updateSheetTotal();
+        document.getElementById('customizeSheet').classList.add('show');
+    }
+
+    function closeCustomizeSheet() {
+        document.getElementById('customizeSheet').classList.remove('show');
+    }
+
+    function selectOpt(groupId, el) {
+        document.querySelectorAll(`#${groupId} .opt-pill`).forEach(p => p.classList.remove('active'));
+        el.classList.add('active');
+        updateSheetTotal();
+    }
+
+    function changeSheetQty(delta) {
+        sheetQty = Math.max(1, sheetQty + delta);
+        document.getElementById('sheetQty').textContent = sheetQty;
+        updateSheetTotal();
+    }
+
+    function getSheetUnitPrice() {
+        if (currentItem.isFood) return currentItem.basePrice;
+        const sizeEl = document.querySelector('#optSizeGroup .opt-pill.active');
+        const extraSize = sizeEl ? parseInt(sizeEl.dataset.extra || '0') : 0;
+        const extraTopping = document.getElementById('chkToppingPearl').checked ? 10000 : 0;
+        return currentItem.basePrice + extraSize + extraTopping;
+    }
+
+    function updateSheetTotal() {
+        const total = getSheetUnitPrice() * sheetQty;
+        document.getElementById('sheetBtnTotal').textContent = total.toLocaleString('vi-VN') + 'đ';
+    }
+
+    function confirmAddToCart() {
+        const extraNote = document.getElementById('sheetCustomNote').value.trim();
+
+        if (currentItem.isFood) {
+            const serveOpt = document.querySelector('#optFoodServeGroup .opt-pill.active').dataset.val;
+            let noteParts = [serveOpt];
+            if (extraNote) noteParts.push(extraNote);
+
+            cart.push({
+                maSanPham: currentItem.id,
+                tenSanPham: currentItem.name,
+                img: currentItem.img,
+                soLuong: sheetQty,
+                donGia: currentItem.basePrice,
+                ghiChu: noteParts.join(', ')
+            });
+        } else {
+            const size = document.querySelector('#optSizeGroup .opt-pill.active').dataset.val;
+            const sugar = document.querySelector('#optSugarGroup .opt-pill.active').dataset.val;
+            const ice = document.querySelector('#optIceGroup .opt-pill.active').dataset.val;
+            const hasPearl = document.getElementById('chkToppingPearl').checked;
+
+            let noteParts = [`Size ${size}`, sugar, ice];
+            if (hasPearl) noteParts.push('Trân châu');
+            if (extraNote) noteParts.push(extraNote);
+
+            cart.push({
+                maSanPham: currentItem.id,
+                tenSanPham: `${currentItem.name} (${size})`,
+                img: currentItem.img,
+                soLuong: sheetQty,
+                donGia: getSheetUnitPrice(),
+                ghiChu: noteParts.join(', ')
+            });
+        }
+
+        updateCartBadge();
+        closeCustomizeSheet();
+    }
+
+    let recognition = null;
+    let isListening = false;
+
+    function setRobotPose(state) {
+        const actor = document.getElementById('robotTouchActor');
+        const eyesNormal = document.getElementById('botEyesNormal');
+        const eyesListen = document.getElementById('botEyesListening');
+        const statusLabel = document.getElementById('voiceStatusLabel');
+
+        actor.classList.remove('state-listening', 'state-thinking', 'state-speaking');
+
+        if (state === 'listening') {
+            actor.classList.add('state-listening');
+            eyesNormal.style.display = 'none';
+            eyesListen.style.display = 'block';
+            statusLabel.textContent = 'Mình đang lắng nghe bạn nói...';
+        } else if (state === 'thinking') {
+            actor.classList.add('state-thinking');
+            eyesNormal.style.display = 'block';
+            eyesListen.style.display = 'none';
+            statusLabel.textContent = 'Để mình kiểm tra thực đơn nhé...';
+        } else if (state === 'speaking') {
+            actor.classList.add('state-speaking');
+            eyesNormal.style.display = 'block';
+            eyesListen.style.display = 'none';
+            statusLabel.textContent = 'Chạm vào Robot để nói tiếp';
+        } else {
+            eyesNormal.style.display = 'block';
+            eyesListen.style.display = 'none';
+            statusLabel.textContent = 'Chạm vào Robot để nói';
+        }
+    }
+
+    function toggleVoiceRecognition() {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+            document.getElementById('robotSpeechText').innerHTML =
+                'Trình duyệt này chưa hỗ trợ Micro giọng nói. Bạn hãy mở bằng <strong>Google Chrome</strong> hoặc nhập tin nhắn bên dưới nhé!';
+            return;
+        }
+
+        const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+        if (location.protocol !== 'https:' && !isLocalhost) {
+            document.getElementById('robotSpeechText').innerHTML =
+                'Trình duyệt chặn Micro khi chạy qua IP HTTP. Hãy mở bằng <strong>localhost</strong> hoặc <strong>HTTPS</strong> nhé!';
+            return;
+        }
+
+        if (isListening && recognition) {
+            recognition.stop();
+            return;
+        }
+
+        if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+        }
+
+        recognition = new SpeechRecognition();
+        recognition.lang = 'vi-VN';
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+
+        let finalTranscript = '';
+        let hasError = false;
+
+        recognition.onstart = () => {
+            isListening = true;
+            hasError = false;
+            setRobotPose('listening');
+            document.getElementById('robotSpeechText').innerHTML =
+                '<span class="text-primary fw-semibold"><i class="bi bi-mic-fill me-1"></i>Đang nghe... Bạn hãy nói tên món muốn gọi nhé!</span>';
+        };
+
+        recognition.onresult = (event) => {
+            let interimTranscript = '';
+            for (let i = event.resultIndex; i < event.results.length; ++i) {
+                if (event.results[i].isFinal) {
+                    finalTranscript += event.results[i][0].transcript;
+                } else {
+                    interimTranscript += event.results[i][0].transcript;
+                }
+            }
+            const liveText = finalTranscript || interimTranscript;
+            if (liveText) {
+                document.getElementById('robotSpeechText').innerHTML =
+                    `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn đang nói:</small><strong>"${liveText}"</strong>`;
+            }
+        };
+
+        recognition.onerror = (event) => {
+            isListening = false;
+            hasError = true;
+            setRobotPose('idle');
+
+            let msg = 'Mình chưa nghe rõ lắm, bạn chạm vào mình và nói lại nhé!';
+            if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                msg = 'Bạn chưa cấp quyền <strong>Micro</strong> cho trình duyệt. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ và chọn <strong>Cho phép Micro</strong> nhé!';
+            } else if (event.error === 'no-speech') {
+                msg = 'Mình chưa thấy âm thanh nào từ Micro. Bạn kiểm tra lại Micro máy tính/điện thoại rồi chạm vào mình nói lại nhé!';
+            } else if (event.error === 'audio-capture') {
+                msg = 'Không tìm thấy thiết bị Micro nào đang kết nối với máy của bạn!';
+            } else if (event.error === 'network') {
+                msg = 'Lỗi kết nối dịch vụ nhận diện giọng nói. Nếu dùng Cốc Cốc, bạn hãy thử mở bằng <strong>Google Chrome</strong> hoặc gõ tin nhắn bên dưới nhé!';
+            }
+            document.getElementById('robotSpeechText').innerHTML = msg;
+        };
+
+        recognition.onend = () => {
+            isListening = false;
+            if (hasError) return;
+
+            if (finalTranscript.trim()) {
+                sendToRobot(finalTranscript.trim());
+            } else {
+                setRobotPose('idle');
+                document.getElementById('robotSpeechText').textContent =
+                    'Mình chưa nghe kịp câu của bạn, chạm vào mình để nói lại nhé!';
+            }
+        };
+
+        try {
+            recognition.start();
+        } catch (err) {
+            console.error('Speech start error:', err);
+            isListening = false;
+            setRobotPose('idle');
+        }
+    }
+
+    function sendChatInput() {
+        const input = document.getElementById('robotChatInput');
+        if (!input.value.trim()) return;
+        sendToRobot(input.value.trim());
+        input.value = '';
+    }
+
+    async function sendToRobot(text) {
+        setRobotPose('thinking');
+        document.getElementById('robotSpeechText').innerHTML =
+            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${text}"</small><span>Để mình tìm món phù hợp cho bạn nhé...</span>`;
+
+        const res = await fetch('/DatMon/TuVanRobot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ maBan: maBanHienTai, tinNhan: text })
+        });
+        const data = await res.json();
+
+        setRobotPose('speaking');
+        document.getElementById('robotSpeechText').textContent = data.reply;
+
+        if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(data.reply);
+            utter.lang = 'vi-VN';
+            utter.onend = () => setRobotPose('idle');
+            utter.onerror = () => setRobotPose('idle');
+            window.speechSynthesis.speak(utter);
+        } else {
+            setTimeout(() => setRobotPose('idle'), 3000);
+        }
+
+        if (data.action === 'OPEN_PAYMENT') {
+            setTimeout(() => switchScreen('payment'), 1200);
+            return;
+        }
+        if (data.action === 'ORDER_ADDED') {
+            loadOrderStatus();
+        }
+
+        const box = document.getElementById('robotSuggestedBox');
+        if (data.suggestedItems && data.suggestedItems.length > 0) {
+            box.innerHTML = data.suggestedItems.map(item => {
+                const isFood = isFoodName(item.tenSanPham);
+                const displaySize = (!isFood && item.size) ? ` (${item.size})` : '';
+                const displayNote = isFood ? 'Phục vụ ngay' : (item.ghiChu || 'Đường thường, Đá thường');
+
+                return `
+                <div class="bg-white rounded-4 p-2 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
+                    <div class="d-flex align-items-center gap-2">
+                        <img src="${item.hinhAnh}" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="rounded-3" style="width: 46px; height: 46px; object-fit: cover;" />
+                        <div>
+                            <div class="fw-bold small" style="color: var(--espresso-dark);">${item.tenSanPham}${displaySize}</div>
+                            <small class="text-muted">${(item.giaBan || 0).toLocaleString('vi-VN')}đ • ${displayNote}</small>
+                        </div>
+                    </div>
+                    <button onclick="quickAddFromRobot(${item.maSanPham}, '${item.tenSanPham.replace(/'/g, "\\'")}', ${item.giaBan || 0}, '${item.hinhAnh}', '${isFood ? '' : (item.size || 'M')}', '${displayNote}')"
+                            class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background: var(--espresso-dark); font-size: 0.75rem;">
+                        + Thêm
+                    </button>
+                </div>
+            `}).join('');
+        } else {
+            box.innerHTML = '';
+        }
+    }
+
+    function quickAddFromRobot(id, name, price, img, size, note) {
+        const isFood = isFoodName(name);
+        cart.push({
+            maSanPham: id,
+            tenSanPham: isFood ? name : `${name} (${size || 'M'})`,
+            img: img,
+            soLuong: 1,
+            donGia: price,
+            ghiChu: isFood ? 'Phục vụ ngay' : `Size ${size || 'M'}, ${note}`
+        });
+        updateCartBadge();
+        setRobotPose('speaking');
+        document.getElementById('robotSpeechText').textContent = `Dạ vâng! Mình đã thêm ${name} vào giỏ hàng giúp bạn rồi nhé!`;
+        setTimeout(() => setRobotPose('idle'), 2200);
+    }
+
+    function updateCartBadge() {
+        const totalQty = cart.reduce((sum, i) => sum + i.soLuong, 0);
+        const badge = document.getElementById('navCartBadge');
+        badge.textContent = totalQty;
+        badge.style.display = totalQty > 0 ? 'flex' : 'none';
+    }
+
+    function renderCart() {
+        const container = document.getElementById('cartItemsContainer');
+        if (cart.length === 0) {
+            container.innerHTML = `<div class="text-center text-muted py-5"><i class="bi bi-bag-x fs-1 d-block mb-2"></i>Giỏ hàng của bạn đang trống</div>`;
+            document.getElementById('cartTotalText').textContent = '0đ';
+            return;
+        }
+
+        let total = 0;
+        container.innerHTML = cart.map((item, idx) => {
+            total += item.donGia * item.soLuong;
+            return `
+                <div class="bg-white rounded-4 p-3 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
+                    <div class="d-flex align-items-center gap-2">
+                        <img src="${item.img}" class="rounded-3" style="width: 54px; height: 54px; object-fit: cover;" />
+                        <div>
+                            <div class="fw-bold small" style="color: var(--espresso-dark);">${item.tenSanPham}</div>
+                            <small class="text-muted d-block" style="font-size: 0.72rem;">${item.ghiChu}</small>
+                            <span class="fw-bold small" style="color: var(--coffee-primary);">${(item.donGia * item.soLuong).toLocaleString('vi-VN')}đ</span>
+                        </div>
+                    </div>
+                    <div class="d-flex align-items-center gap-1">
+                        <button onclick="updateCartQty(${idx}, -1)" class="btn btn-sm btn-light border px-2">-</button>
+                        <span class="fw-bold px-1 small">${item.soLuong}</span>
+                        <button onclick="updateCartQty(${idx}, 1)" class="btn btn-sm btn-light border px-2">+</button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+        document.getElementById('cartTotalText').textContent = total.toLocaleString('vi-VN') + 'đ';
+    }
+
+    function updateCartQty(index, delta) {
+        cart[index].soLuong += delta;
+        if (cart[index].soLuong <= 0) cart.splice(index, 1);
+        updateCartBadge();
+        renderCart();
+    }
+
+    function clearCart() {
+        cart = [];
+        updateCartBadge();
+        renderCart();
+    }
+
+    async function submitOrderToKitchen() {
+        if (cart.length === 0) return;
+        const btn = document.getElementById('btnSubmitOrder');
+        btn.disabled = true;
+        btn.textContent = 'Đang gửi đơn...';
+
+        const res = await fetch('/DatMon/XacNhanDatMon', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ maBan: maBanHienTai, items: cart })
+        });
+        const data = await res.json();
+        btn.disabled = false;
+        btn.innerHTML = 'Xác nhận đặt món &rarr;';
+
+        if (data.success) {
+            cart = [];
+            updateCartBadge();
+            switchScreen('tracking');
+        } else {
+            alert(data.message || 'Có lỗi xảy ra khi gửi đơn.');
+        }
+    }
+
+    async function loadOrderStatus() {
+        const res = await fetch(`/DatMon/LayTrangThaiDon?maBan=${maBanHienTai}`);
+        const data = await res.json();
+
+        document.getElementById('paymentTotalAmount').textContent = (data.tongTien || 0).toLocaleString('vi-VN') + 'đ';
+
+        const listDiv = document.getElementById('trackingItemsList');
+        if (!data.hasOrder || !data.items.length) {
+            listDiv.innerHTML = `<div class="text-muted small fst-italic text-center py-3">Chưa có món nào được gửi xuống quầy.</div>`;
+            return;
+        }
+
+        document.getElementById('step1Time').textContent = `Đã tiếp nhận lúc ${data.gioTao}`;
+        const allDone = data.items.every(i => i.trangThaiMon === 'DaLenMon');
+        if (allDone) {
+            document.getElementById('step3Icon').style.background = '#68A357';
+            document.getElementById('step3Icon').classList.remove('bg-light', 'text-muted');
+            document.getElementById('step3Icon').classList.add('text-white');
+        }
+
+        listDiv.innerHTML = data.items.map(i => `
+            <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
+                <div>
+                    <div class="fw-bold small" style="color: var(--espresso-dark);">${i.tenSanPham} x${i.soLuong}</div>
+                    <small class="text-muted" style="font-size: 0.72rem;">${i.ghiChu || ''}</small>
+                </div>
+                <div class="text-end">
+                    <span class="badge rounded-pill ${i.trangThaiMon === 'DaLenMon' ? 'bg-success' : 'bg-warning text-dark'}" style="font-size: 0.68rem;">
+                        ${i.trangThaiMon === 'DaLenMon' ? 'Đã lên món' : 'Đang pha chế'}
+                    </span>
+                    <div class="fw-bold small mt-1">${i.thanhTien.toLocaleString('vi-VN')}đ</div>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    async function sendServiceRequest(loai, noiDung) {
+        const res = await fetch('/DatMon/GuiYeuCauHoTro', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ maBan: maBanHienTai, loaiYeuCau: loai, noiDung: noiDung })
+        });
+        if (res.ok) {
+            document.getElementById('serviceSuccessCard').style.display = 'block';
+            document.getElementById('serviceSuccessTitle').textContent =
+                loai === 'ThanhToan' ? 'Đã gửi yêu cầu thanh toán!' : 'Đã gửi yêu cầu hỗ trợ!';
+        }
+    }
+
+    const connection = new signalR.HubConnectionBuilder().withUrl("/cafeHub").build();
+    connection.on("CapNhatPhaChe", () => loadOrderStatus());
+    connection.start().catch(err => console.error(err));
+</script>
+</body>
+</html>

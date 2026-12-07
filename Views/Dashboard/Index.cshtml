@@ -1,0 +1,323 @@
+@using System.Text.Json
+@{
+    ViewData["Title"] = "Tổng quan hệ thống";
+    int tongDonHang = ViewBag.TongDonHang ?? 0;
+    int donHomNay = ViewBag.DonHomNay ?? 0;
+    decimal tongDoanhThu = ViewBag.TongDoanhThu ?? 0m;
+    decimal doanhThuHomNay = ViewBag.DoanhThuHomNay ?? 0m;
+    int tongSoBan = ViewBag.TongSoBan ?? 45;
+    int banDangPhucVu = ViewBag.BanDangPhucVu ?? 0;
+    int banTrong = ViewBag.BanTrong ?? 45;
+
+    int tyLeBan = tongSoBan > 0 ? (int)Math.Round((double)banDangPhucVu / tongSoBan * 100) : 0;
+    var labelsJson = JsonSerializer.Serialize(ViewBag.KhungGioLabels);
+    var valuesJson = JsonSerializer.Serialize(ViewBag.DoanhThuTheoGio);
+    var topMon = ViewBag.TopMonBanChay as IEnumerable<dynamic> ?? Enumerable.Empty<dynamic>();
+    var donGanDay = ViewBag.DonGanDay as List<CoffeeAgent.Models.HoaDon> ?? new List<CoffeeAgent.Models.HoaDon>();
+}
+
+<style>
+    .latte-card {
+        background: #FFFFFF;
+        border-radius: 20px;
+        border: none;
+        box-shadow: 0 8px 24px rgba(168, 110, 88, 0.06);
+        transition: transform 0.2s ease;
+    }
+    .latte-card:hover {
+        transform: translateY(-2px);
+    }
+    .latte-icon-box {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+        background-color: #F8EFEA;
+        color: #A86E58;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.2rem;
+    }
+    .latte-progress {
+        height: 6px;
+        border-radius: 999px;
+        background-color: #EFE3DC;
+        overflow: hidden;
+    }
+    .latte-progress-bar {
+        height: 100%;
+        border-radius: 999px;
+        background-color: #A86E58;
+    }
+    .text-terracotta {
+        color: #A86E58 !important;
+    }
+    .table-latte th {
+        color: #8C7A72;
+        font-weight: 600;
+        font-size: 0.82rem;
+        border-bottom: 1px solid #F2E8E2;
+        padding-bottom: 12px;
+    }
+    .table-latte td {
+        padding: 14px 8px;
+        border-bottom: 1px solid #F7F0EC;
+        vertical-align: middle;
+        color: #2C221E;
+        font-size: 0.9rem;
+    }
+</style>
+
+<div class="container-fluid px-0">
+    <!-- 3 Thẻ chỉ số (KPI Cards) giống ảnh mẫu -->
+    <div class="row g-4 mb-4">
+        <!-- Card 1: Đơn hàng -->
+        <div class="col-lg-4 col-md-6">
+            <div class="latte-card p-4 h-100">
+                <div class="d-flex align-items-center gap-3 mb-3">
+                    <div class="latte-icon-box">
+                        <i class="bi bi-bag-check"></i>
+                    </div>
+                    <div>
+                        <div class="fw-semibold text-dark" style="font-size: 0.95rem;">Tổng đơn hàng</div>
+                        <small class="fw-semibold" style="color: #D16B47;">+@donHomNay đơn hôm nay</small>
+                    </div>
+                </div>
+                <div class="d-flex align-items-center gap-3">
+                    <h3 class="fw-bold mb-0" style="color: #2C221E;">@tongDonHang.ToString("N0")</h3>
+                    <div class="latte-progress flex-grow-1">
+                        <div class="latte-progress-bar" style="width: 68%;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Card 2: Tình trạng bàn -->
+        <div class="col-lg-4 col-md-6">
+            <div class="latte-card p-4 h-100">
+                <div class="d-flex align-items-center gap-3 mb-3">
+                    <div class="latte-icon-box">
+                        <i class="bi bi-grid-1x2"></i>
+                    </div>
+                    <div>
+                        <div class="fw-semibold text-dark" style="font-size: 0.95rem;">Tình trạng bàn</div>
+                        <small class="fw-semibold text-success">@banTrong bàn trống • @banDangPhucVu có khách</small>
+                    </div>
+                </div>
+                <div class="d-flex align-items-center gap-3">
+                    <h3 class="fw-bold mb-0" style="color: #2C221E;">@banDangPhucVu<span class="fs-6 text-muted fw-normal">/@tongSoBan</span></h3>
+                    <div class="latte-progress flex-grow-1">
+                        <div class="latte-progress-bar" style="width: @(Math.Max(12, tyLeBan))%;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Card 3: Tổng doanh thu -->
+        <div class="col-lg-4 col-md-12">
+            <div class="latte-card p-4 h-100">
+                <div class="d-flex align-items-center gap-3 mb-3">
+                    <div class="latte-icon-box">
+                        <i class="bi bi-wallet2"></i>
+                    </div>
+                    <div>
+                        <div class="fw-semibold text-dark" style="font-size: 0.95rem;">Tổng doanh thu</div>
+                        <small class="fw-semibold text-success">+@doanhThuHomNay.ToString("N0")đ hôm nay</small>
+                    </div>
+                </div>
+                <div class="d-flex align-items-center gap-3">
+                    <h3 class="fw-bold mb-0" style="color: #2C221E;">@tongDoanhThu.ToString("N0")đ</h3>
+                    <div class="latte-progress flex-grow-1">
+                        <div class="latte-progress-bar" style="width: 78%;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Hàng giữa: Biểu đồ Sales Analytics + Trending Coffee -->
+    <div class="row g-4 mb-4">
+        <!-- Biểu đồ đường cong Sales Analytics -->
+        <div class="col-lg-8">
+            <div class="latte-card p-4 h-100">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h6 class="fw-bold mb-0" style="color: #2C221E; font-size: 1.05rem;">Phân tích doanh thu theo giờ</h6>
+                    <a asp-controller="ThuNgan" asp-action="Index" class="text-decoration-none small fw-semibold text-terracotta">Xem quầy POS</a>
+                </div>
+                <div style="height: 270px; position: relative;">
+                    <canvas id="salesChart"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- Top Món bán chạy (Trending Coffee) -->
+        <div class="col-lg-4">
+            <div class="latte-card p-4 h-100">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h6 class="fw-bold mb-0" style="color: #2C221E; font-size: 1.05rem;">Món bán chạy</h6>
+                    <a asp-controller="SanPham" asp-action="Index" class="text-decoration-none small fw-semibold text-terracotta">Xem tất cả</a>
+                </div>
+
+                <div class="d-flex flex-column gap-3">
+                    @foreach (var item in topMon)
+                    {
+                        string imgUrl = !string.IsNullOrEmpty(item.HinhAnh)
+                            ? item.HinhAnh
+                            : "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=120&q=80";
+
+                        <div class="d-flex align-items-center justify-content-between">
+                            <div class="d-flex align-items-center gap-3">
+                                <img src="@imgUrl" alt="@item.TenSanPham"
+                                     style="width: 44px; height: 44px; object-fit: cover; border-radius: 12px; background: #F8EFEA;" />
+                                <div>
+                                    <div class="fw-semibold text-dark" style="font-size: 0.9rem;">@item.TenSanPham</div>
+                                    <small class="text-muted">@(((decimal)item.DonGia).ToString("N0"))đ</small>
+                                </div>
+                            </div>
+                            <span class="fw-bold text-dark" style="font-size: 0.95rem;">@item.TongBan</span>
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Hàng dưới: Đơn hàng gần đây (Recent Order) -->
+    <div class="latte-card p-4">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h6 class="fw-bold mb-0" style="color: #2C221E; font-size: 1.05rem;">Đơn hàng gần đây</h6>
+            <a asp-controller="ThuNgan" asp-action="Index" class="text-decoration-none small fw-semibold text-terracotta">Xem tất cả</a>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-borderless table-latte mb-0">
+                <thead>
+                    <tr>
+                        <th>Mã đơn</th>
+                        <th>Món đã đặt</th>
+                        <th>Thời gian</th>
+                        <th>Số bàn</th>
+                        <th>Tổng tiền</th>
+                        <th>Trạng thái</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (!donGanDay.Any())
+                    {
+                        <tr>
+                            <td colspan="6" class="text-center text-muted py-4">Chưa có đơn hàng nào trong hệ thống.</td>
+                        </tr>
+                    }
+                    else
+                    {
+                        foreach (var hd in donGanDay)
+                        {
+                            var monDau = hd.ChiTietHoaDons?.FirstOrDefault()?.SanPham?.TenSanPham ?? "Đơn gọi món tại bàn";
+                            int soMonKhac = (hd.ChiTietHoaDons?.Count ?? 1) - 1;
+                            decimal thanhTien = hd.TongTien > 0
+                                ? hd.TongTien
+                                : (hd.ChiTietHoaDons?.Sum(c => c.SoLuong * c.DonGiaLucDat) ?? 0);
+                            bool daThanhToan = hd.TrangThai == "DaThanhToan";
+
+                            <tr>
+                                <td class="fw-semibold text-muted">#@hd.MaHoaDon</td>
+                                <td>
+                                    <div class="fw-semibold text-dark">
+                                        @monDau
+                                        @if (soMonKhac > 0)
+                                        {
+                                            <span class="badge rounded-pill ms-1" style="background: #F4EBE6; color: #A86E58; font-weight: 500;">+@soMonKhac món</span>
+                                        }
+                                    </div>
+                                </td>
+                                <td class="text-muted">@hd.NgayTao.ToString("dd/MM/yyyy, HH:mm")</td>
+                                <td class="fw-semibold">@(hd.Ban?.TenBan ?? $"Bàn {hd.MaBan}")</td>
+                                <td class="fw-bold">@thanhTien.ToString("N0")đ</td>
+                                <td>
+                                    @if (daThanhToan)
+                                    {
+                                        <span class="badge rounded-pill px-3 py-2" style="background: #E6F4EA; color: #1E7E34;">Đã thanh toán</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge rounded-pill px-3 py-2" style="background: #FCEEE9; color: #D16B47;">Đang phục vụ</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script>
+        const ctx = document.getElementById('salesChart').getContext('2d');
+        const gradient = ctx.createLinearGradient(0, 0, 0, 260);
+        gradient.addColorStop(0, 'rgba(209, 107, 71, 0.28)');
+        gradient.addColorStop(1, 'rgba(209, 107, 71, 0.0)');
+
+        new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: @Html.Raw(labelsJson),
+                datasets: [{
+                    label: 'Doanh thu (VNĐ)',
+                    data: @Html.Raw(valuesJson),
+                    borderColor: '#D16B47',
+                    borderWidth: 2.5,
+                    backgroundColor: gradient,
+                    fill: true,
+                    tension: 0.45,
+                    pointRadius: 3,
+                    pointHoverRadius: 6,
+                    pointBackgroundColor: '#D16B47',
+                    pointBorderColor: '#FFFFFF',
+                    pointBorderWidth: 2
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        backgroundColor: '#E5D1C7',
+                        titleColor: '#2C221E',
+                        bodyColor: '#2C221E',
+                        padding: 10,
+                        cornerRadius: 10,
+                        displayColors: false,
+                        callbacks: {
+                            label: function (context) {
+                                return context.parsed.y.toLocaleString('vi-VN') + ' đ';
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        grid: { display: false },
+                        ticks: { color: '#8C7A72', font: { size: 12 } }
+                    },
+                    y: {
+                        border: { display: false, dash: [4, 4] },
+                        grid: { color: '#F0E5DF' },
+                        ticks: {
+                            color: '#8C7A72',
+                            font: { size: 12 },
+                            callback: function (value) {
+                                if (value >= 1000000) return (value / 1000000) + 'tr';
+                                if (value >= 1000) return (value / 1000) + 'k';
+                                return value;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    </script>
+}

@@ -1,0 +1,316 @@
+﻿<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@ViewData["Title"] - CoffeeHub Admin</title>
+
+    <!-- Bootstrap 5 & Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet" />
+
+    <!-- Google Fonts: Plus Jakarta Sans -->
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+    <style>
+        :root {
+            --coffee-dark: #2C1A10;       /* Nâu Espresso đậm cho Sidebar */
+            --coffee-medium: #4A2E1B;     /* Nâu rang xay */
+            --caramel: #C07A3E;           /* Điểm nhấn Caramel ấm */
+            --caramel-hover: #A6652E;
+            --cream-bg: #FAF5F0;          /* Nền chính Kem sữa ấm */
+            --cream-card: #FFFFFF;        /* Nền thẻ trắng kem */
+            --cream-border: #EADFD5;      /* Viền nâu kem nhẹ */
+            --text-coffee: #2E1D12;       /* Chữ nâu đậm dễ đọc */
+            --text-muted-coffee: #856D5D; /* Chữ phụ nâu xám */
+        }
+
+        body {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background-color: var(--cream-bg);
+            color: var(--text-coffee);
+            margin: 0;
+            overflow-x: auto;
+        }
+
+        /* Layout khung quản trị luôn giữ nguyên tỷ lệ toàn màn hình */
+        .admin-wrapper {
+            display: flex;
+            min-height: 100vh;
+            min-width: 1150px;
+        }
+
+        /* Sidebar Nâu Cà Phê cố định bên trái */
+        .coffee-sidebar {
+            width: 250px;
+            height: 100vh;
+            position: fixed;
+            top: 0;
+            left: 0;
+            background: linear-gradient(180deg, #2C1A10 0%, #3E2517 100%);
+            color: #F5EBE1;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 4px 0 20px rgba(44, 26, 16, 0.12);
+            z-index: 1000;
+            overflow-y: auto;
+        }
+
+        .brand-box {
+            padding: 24px 22px;
+            border-bottom: 1px solid rgba(245, 235, 225, 0.1);
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .brand-logo {
+            width: 42px;
+            height: 42px;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #D48C4E, #A8642B);
+            color: #FFFFFF;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.35rem;
+            box-shadow: 0 4px 12px rgba(212, 140, 78, 0.35);
+            flex-shrink: 0;
+        }
+
+        .brand-title {
+            font-weight: 700;
+            font-size: 1.25rem;
+            letter-spacing: -0.3px;
+            color: #FFF9F3;
+            line-height: 1.1;
+        }
+
+        .brand-sub {
+            font-size: 0.72rem;
+            color: #CBB6A4;
+            letter-spacing: 0.4px;
+        }
+
+        .sidebar-menu {
+            padding: 18px 14px;
+            flex-grow: 1;
+        }
+
+        .menu-label {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #A68E7A;
+            padding: 0 14px;
+            margin: 14px 0 8px;
+            font-weight: 600;
+        }
+
+        .coffee-sidebar .nav-link {
+            color: #E2D3C5;
+            padding: 11px 16px;
+            border-radius: 12px;
+            margin-bottom: 4px;
+            font-weight: 500;
+            font-size: 0.92rem;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            transition: all 0.2s ease;
+            white-space: nowrap;
+        }
+
+        .coffee-sidebar .nav-link i {
+            font-size: 1.1rem;
+            color: #D49A6A;
+            transition: color 0.2s ease;
+        }
+
+        .coffee-sidebar .nav-link:hover {
+            background-color: rgba(255, 245, 235, 0.08);
+            color: #FFFFFF;
+            transform: translateX(3px);
+        }
+
+        .coffee-sidebar .nav-link.active {
+            background: linear-gradient(90deg, #C07A3E 0%, #A8642B 100%);
+            color: #FFFFFF !important;
+            font-weight: 600;
+            box-shadow: 0 4px 14px rgba(192, 122, 62, 0.35);
+        }
+
+        .coffee-sidebar .nav-link.active i {
+            color: #FFFFFF;
+        }
+
+        /* Khu vực nội dung chính nền Kem */
+        .main-content {
+            margin-left: 250px;
+            width: calc(100% - 250px);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .topbar {
+            background-color: rgba(255, 255, 255, 0.85);
+            backdrop-filter: blur(10px);
+            border-bottom: 1px solid var(--cream-border);
+            padding: 14px 28px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            position: sticky;
+            top: 0;
+            z-index: 900;
+        }
+
+        .user-pill {
+            background-color: #F4EAE0;
+            border: 1px solid var(--cream-border);
+            padding: 6px 14px;
+            border-radius: 999px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .user-avatar {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background-color: var(--coffee-medium);
+            color: #FFF;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 0.85rem;
+        }
+
+        .page-body {
+            padding: 24px 28px;
+            flex-grow: 1;
+        }
+
+        /* Nút bấm & Card đồng bộ tông Nâu - Kem toàn hệ thống */
+        .btn-coffee {
+            background-color: var(--caramel);
+            border-color: var(--caramel);
+            color: #FFFFFF;
+            font-weight: 600;
+        }
+
+        .btn-coffee:hover {
+            background-color: var(--caramel-hover);
+            border-color: var(--caramel-hover);
+            color: #FFFFFF;
+        }
+
+        .card-modern {
+            border-radius: 18px;
+            border: 1px solid var(--cream-border);
+            box-shadow: 0 6px 20px rgba(74, 46, 27, 0.04);
+        }
+    </style>
+</head>
+<body>
+    @{
+        var controllerName = ViewContext.RouteData.Values["controller"]?.ToString();
+        bool isAuthenticated = User.Identity != null && User.Identity.IsAuthenticated;
+        string hoTen = User.FindFirst("HoTen")?.Value ?? "Nhân viên";
+        string vaiTro = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value ?? "";
+    }
+
+    @if (isAuthenticated && controllerName != "TaiKhoan" && controllerName != "DatMon")
+    {
+        <div class="admin-wrapper">
+            <!-- Sidebar Nâu Cà Phê -->
+            <aside class="coffee-sidebar">
+                <div class="brand-box">
+                    <div class="brand-logo">
+                        <i class="bi bi-cup-hot-fill"></i>
+                    </div>
+                    <div>
+                        <div class="brand-title">CoffeeHub</div>
+                        <div class="brand-sub">Smart Cafe System</div>
+                    </div>
+                </div>
+
+                <nav class="sidebar-menu nav flex-column">
+                    @if (User.IsInRole("Admin"))
+                    {
+                        <div class="menu-label">Quản trị hệ thống</div>
+                        <a class="nav-link @(controllerName == "Dashboard" ? "active" : "")"
+                           asp-controller="Dashboard" asp-action="Index">
+                            <i class="bi bi-house-door-fill"></i> Tổng quan
+                        </a>
+                        <a class="nav-link @(controllerName == "Ban" ? "active" : "")"
+                           asp-controller="Ban" asp-action="Index">
+                            <i class="bi bi-grid-1x2-fill"></i> Sơ đồ Bàn & QR
+                        </a>
+                        <a class="nav-link @(controllerName == "SanPham" ? "active" : "")"
+                           asp-controller="SanPham" asp-action="Index">
+                            <i class="bi bi-cup-straw"></i> Quản lý Thực đơn
+                        </a>
+                    }
+
+                    <div class="menu-label">Vận hành tại quầy</div>
+                    @if (User.IsInRole("Admin") || User.IsInRole("ThuNgan"))
+                    {
+                        <a class="nav-link @(controllerName == "ThuNgan" ? "active" : "")"
+                           asp-controller="ThuNgan" asp-action="Index">
+                            <i class="bi bi-display"></i> Quầy Thu ngân POS
+                        </a>
+                    }
+                    @if (User.IsInRole("Admin") || User.IsInRole("PhaChe"))
+                    {
+                        <a class="nav-link @(controllerName == "PhaChe" ? "active" : "")"
+                           asp-controller="PhaChe" asp-action="Index">
+                            <i class="bi bi-fire"></i> Quầy Pha chế KDS
+                        </a>
+                    }
+                </nav>
+
+                <div class="p-3 border-top" style="border-color: rgba(245, 235, 225, 0.1) !important;">
+                    <a class="nav-link text-warning" asp-controller="TaiKhoan" asp-action="DangXuat">
+                        <i class="bi bi-box-arrow-left text-warning"></i> Đăng xuất
+                    </a>
+                </div>
+            </aside>
+
+            <!-- Khu vực chính nền Kem -->
+            <div class="main-content">
+                <header class="topbar">
+                    <div>
+                        <h5 class="fw-bold mb-0" style="color: var(--coffee-dark);">@ViewData["Title"]</h5>
+                        <small style="color: var(--text-muted-coffee);">CoffeeHub • Quản lý thông minh</small>
+                    </div>
+
+                    <div class="user-pill">
+                        <div class="user-avatar">
+                            @(hoTen.Length > 0 ? hoTen.Substring(0, 1).ToUpper() : "C")
+                        </div>
+                        <div class="lh-1">
+                            <div class="fw-bold" style="font-size: 0.85rem; color: var(--coffee-dark);">@hoTen</div>
+                            <small style="font-size: 0.72rem; color: var(--caramel); font-weight: 600;">@vaiTro</small>
+                        </div>
+                    </div>
+                </header>
+
+                <main class="page-body">
+                    @RenderBody()
+                </main>
+            </div>
+        </div>
+    }
+    else
+    {
+        @RenderBody()
+    }
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    @await RenderSectionAsync("Scripts", required: false)
+</body>
+</html>
