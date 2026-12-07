@@ -570,7 +570,6 @@
          MÀN HÌNH 1: TRANG CHÀO MỪNG / QUÉT QR
          ========================================================= -->
     <div id="screen-welcome" class="screen-view active welcome-hero">
-        <!-- Nền sóng kem uốn lượn phía dưới -->
         <div class="welcome-wave-bg">
             <svg class="welcome-wave-svg" viewBox="0 0 430 70" preserveAspectRatio="none">
                 <path d="M0,25 C95,62 195,-10 315,28 C365,44 405,36 430,24 L430,70 L0,70 Z" fill="#8B5E3C" fill-opacity="0.35"/>
@@ -578,7 +577,6 @@
             </svg>
         </div>
 
-        <!-- Header trên cùng -->
         <div class="d-flex justify-content-between align-items-center welcome-content-layer">
             <div class="d-flex align-items-center gap-2">
                 <div class="rounded-circle d-flex align-items-center justify-content-center" style="width: 40px; height: 40px; background: rgba(255,255,255,0.14);">
@@ -592,7 +590,6 @@
             <span class="table-pill">@maBanHienThi</span>
         </div>
 
-        <!-- Lời chào ấm áp -->
         <div class="mt-2 welcome-content-layer">
             <div class="d-flex align-items-center gap-1 mb-1">
                 <h1 class="hello-title mb-0">Xin chào!</h1>
@@ -611,7 +608,6 @@
             </svg>
         </div>
 
-        <!-- MASCOT ROBOT BARISTA 3D VẪY TAY CHÀO -->
         <div class="text-center my-0 welcome-content-layer robot-mascot-float">
             <svg width="245" height="235" viewBox="0 0 260 250" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <defs>
@@ -684,7 +680,6 @@
             </svg>
         </div>
 
-        <!-- 2 Nút hành động chính phía dưới -->
         <div class="welcome-content-layer">
             <button onclick="switchScreen('menu')" class="btn w-100 py-3 rounded-4 fw-bold text-white shadow mb-3" style="background: var(--espresso-dark); font-size: 1rem;">
                 <i class="bi bi-cup-hot me-2"></i>Bắt đầu đặt món &rarr;
@@ -1245,8 +1240,14 @@
         closeCustomizeSheet();
     }
 
-    let recognition = null;
+    // =========================================================================
+    // THU ÂM GIỌNG NÓI TRỰC TIẾP VỚI ROBOT (TƯƠNG THÍCH 100% SAFARI IOS & CHROME)
+    // =========================================================================
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let activeStream = null;
     let isListening = false;
+    let autoStopTimer = null;
 
     function setRobotPose(state) {
         const actor = document.getElementById('robotTouchActor');
@@ -1260,7 +1261,7 @@
             actor.classList.add('state-listening');
             eyesNormal.style.display = 'none';
             eyesListen.style.display = 'block';
-            statusLabel.textContent = 'Mình đang lắng nghe bạn nói...';
+            statusLabel.textContent = 'Đang nghe... Chạm lại để gửi';
         } else if (state === 'thinking') {
             actor.classList.add('state-thinking');
             eyesNormal.style.display = 'block';
@@ -1278,129 +1279,91 @@
         }
     }
 
-    function toggleVoiceRecognition() {
-        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-                      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-
-        if (!SpeechRecognition) {
-            document.getElementById('robotSpeechText').innerHTML =
-                'Trình duyệt chưa hỗ trợ Micro trực tiếp. Bạn hãy chạm vào ô nhắn tin bên dưới và bấm <strong>biểu tượng Micro trên bàn phím</strong> để nói nhé!';
-            document.getElementById('robotChatInput').focus();
+    async function toggleVoiceRecognition() {
+        // Nếu đang thu âm -> dừng và gửi ngay cho Robot xử lý
+        if (isListening && mediaRecorder && mediaRecorder.state === 'recording') {
+            clearTimeout(autoStopTimer);
+            mediaRecorder.stop();
             return;
         }
 
         const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
         if (location.protocol !== 'https:' && !isLocalhost) {
             document.getElementById('robotSpeechText').innerHTML =
-                'Micro yêu cầu kết nối bảo mật <strong>HTTPS</strong>. Bạn hãy mở web qua link HTTPS nhé!';
+                'Trình duyệt chặn Micro khi chạy qua HTTP. Hãy mở bằng <strong>HTTPS</strong> nhé!';
             return;
         }
 
-        if (isListening && recognition) {
-            recognition.stop();
-            return;
-        }
-
-        recognition = new SpeechRecognition();
-        recognition.lang = 'vi-VN';
-        recognition.continuous = false;
-        recognition.interimResults = !isIOS;
-        recognition.maxAlternatives = 1;
-
-        let finalTranscript = '';
-        let hasError = false;
-
-        recognition.onstart = () => {
-            isListening = true;
-            hasError = false;
-            setRobotPose('listening');
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             document.getElementById('robotSpeechText').innerHTML =
-                '<span class="text-primary fw-semibold"><i class="bi bi-mic-fill me-1"></i>Đang nghe... Bạn hãy nói tên món muốn gọi nhé!</span>';
-        };
-
-        recognition.onresult = (event) => {
-            let interimTranscript = '';
-            for (let i = event.resultIndex; i < event.results.length; ++i) {
-                if (event.results[i].isFinal) {
-                    finalTranscript += event.results[i][0].transcript;
-                } else {
-                    interimTranscript += event.results[i][0].transcript;
-                }
-            }
-            const liveText = finalTranscript || interimTranscript;
-            if (liveText) {
-                document.getElementById('robotSpeechText').innerHTML =
-                    `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn đang nói:</small><strong>"${liveText}"</strong>`;
-            }
-        };
-
-        recognition.onerror = (event) => {
-            isListening = false;
-            hasError = true;
-            setRobotPose('idle');
-
-            let msg = 'Mình chưa nghe rõ lắm, bạn chạm vào mình và nói lại nhé!';
-            if (event.error === 'not-allowed') {
-                msg = 'Trình duyệt đang chặn quyền <strong>Micro</strong>. Bạn hãy cho phép Micro trong cài đặt trình duyệt hoặc bấm <strong>Micro trên bàn phím</strong> bên dưới để nói nhé!';
-            } else if (event.error === 'service-not-allowed') {
-                msg = 'iPhone đang tắt dịch vụ nhận diện giọng nói <strong>Siri</strong> cho Safari. Bạn hãy chạm vào ô nhắn tin bên dưới và bấm <strong>nút Micro ở góc phải bàn phím iPhone</strong> để nói cực chuẩn nhé!';
-                setTimeout(() => document.getElementById('robotChatInput').focus(), 300);
-            } else if (event.error === 'no-speech') {
-                msg = 'Mình chưa thấy âm thanh nào từ Micro. Bạn chạm lại vào mình và nói gần hơn nhé!';
-            } else if (event.error === 'audio-capture') {
-                msg = 'Không tìm thấy thiết bị Micro nào đang kết nối!';
-            } else if (event.error === 'network') {
-                msg = 'Lỗi kết nối dịch vụ giọng nói (' + event.error + '). Bạn có thể dùng <strong>nút Micro trên bàn phím</strong> bên dưới để gọi món nhanh nhé!';
-            } else {
-                msg = 'Không thể thu âm (' + event.error + '). Bạn dùng <strong>nút Micro trên bàn phím</strong> bên dưới để nhập giọng nói nhé!';
-            }
-            document.getElementById('robotSpeechText').innerHTML = msg;
-        };
-
-        recognition.onend = () => {
-            isListening = false;
-            if (hasError) return;
-
-            if (finalTranscript.trim()) {
-                sendToRobot(finalTranscript.trim());
-            } else {
-                setRobotPose('idle');
-                document.getElementById('robotSpeechText').textContent =
-                    'Mình chưa nghe kịp câu của bạn, chạm vào mình để nói lại nhé!';
-            }
-        };
+                'Trình duyệt này chưa hỗ trợ thu âm trực tiếp. Bạn hãy nhập tin nhắn bên dưới nhé!';
+            return;
+        }
 
         try {
-            recognition.start();
+            activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            audioChunks = [];
+
+            let options = {};
+            if (typeof MediaRecorder !== 'undefined') {
+                if (MediaRecorder.isTypeSupported('audio/webm')) {
+                    options = { mimeType: 'audio/webm' };
+                } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
+                    options = { mimeType: 'audio/mp4' };
+                }
+            }
+
+            mediaRecorder = new MediaRecorder(activeStream, options);
+
+            mediaRecorder.onstart = () => {
+                isListening = true;
+                setRobotPose('listening');
+                document.getElementById('robotSpeechText').innerHTML =
+                    '<span class="text-primary fw-semibold"><i class="bi bi-mic-fill me-1"></i>Mình đang nghe đây... Nói xong bạn chạm lại vào mình nhé!</span>';
+
+                // Tự động gửi sau tối đa 12 giây nếu khách quên chạm lần 2
+                autoStopTimer = setTimeout(() => {
+                    if (isListening && mediaRecorder && mediaRecorder.state === 'recording') {
+                        mediaRecorder.stop();
+                    }
+                }, 12000);
+            };
+
+            mediaRecorder.ondataavailable = (e) => {
+                if (e.data && e.data.size > 0) audioChunks.push(e.data);
+            };
+
+            mediaRecorder.onstop = async () => {
+                isListening = false;
+                clearTimeout(autoStopTimer);
+                if (activeStream) {
+                    activeStream.getTracks().forEach(t => t.stop());
+                }
+
+                const mimeType = mediaRecorder.mimeType || 'audio/mp4';
+                const ext = mimeType.includes('webm') ? 'webm' : 'm4a';
+                const audioBlob = new Blob(audioChunks, { type: mimeType });
+
+                if (audioBlob.size < 800) {
+                    setRobotPose('idle');
+                    document.getElementById('robotSpeechText').textContent =
+                        'Mình chưa nghe kịp câu của bạn, chạm vào mình để nói lại nhé!';
+                    return;
+                }
+
+                await sendAudioToRobot(audioBlob, ext);
+            };
+
+            mediaRecorder.start();
         } catch (err) {
-            console.error('Speech start error:', err);
             isListening = false;
             setRobotPose('idle');
             document.getElementById('robotSpeechText').innerHTML =
-                'Không mở được Micro trực tiếp (' + err.message + '). Bạn chạm vào ô bên dưới và dùng <strong>Micro bàn phím</strong> nhé!';
+                'Bạn chưa cấp quyền <strong>Micro</strong> cho trình duyệt. Hãy bấm biểu tượng thanh địa chỉ và chọn <strong>Cho phép Micrô</strong> nhé!';
         }
     }
 
-    function sendChatInput() {
-        const input = document.getElementById('robotChatInput');
-        if (!input.value.trim()) return;
-        sendToRobot(input.value.trim());
-        input.value = '';
-    }
-
-    async function sendToRobot(text) {
-        setRobotPose('thinking');
-        document.getElementById('robotSpeechText').innerHTML =
-            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${text}"</small><span>Để mình tìm món phù hợp cho bạn nhé...</span>`;
-
-        const res = await fetch('/DatMon/TuVanRobot', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ maBan: maBanHienTai, tinNhan: text })
-        });
-        const data = await res.json();
-
+    function handleRobotResponse(data) {
         setRobotPose('speaking');
         document.getElementById('robotSpeechText').textContent = data.reply;
 
@@ -1448,6 +1411,50 @@
         } else {
             box.innerHTML = '';
         }
+    }
+
+    async function sendAudioToRobot(audioBlob, ext) {
+        setRobotPose('thinking');
+        document.getElementById('robotSpeechText').innerHTML =
+            '<span>Mình đang nghe và kiểm tra thực đơn cho bạn nhé...</span>';
+
+        const formData = new FormData();
+        formData.append('audio', audioBlob, `voice.${ext}`);
+        formData.append('maBan', maBanHienTai);
+
+        try {
+            const res = await fetch('/DatMon/TuVanRobotGiongNoi', {
+                method: 'POST',
+                body: formData
+            });
+            const data = await res.json();
+            handleRobotResponse(data);
+        } catch (err) {
+            setRobotPose('idle');
+            document.getElementById('robotSpeechText').textContent =
+                'Kết nối hơi chậm một chút, bạn chạm lại vào mình và nói lại nhé!';
+        }
+    }
+
+    function sendChatInput() {
+        const input = document.getElementById('robotChatInput');
+        if (!input.value.trim()) return;
+        sendToRobot(input.value.trim());
+        input.value = '';
+    }
+
+    async function sendToRobot(text) {
+        setRobotPose('thinking');
+        document.getElementById('robotSpeechText').innerHTML =
+            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${text}"</small><span>Để mình tìm món phù hợp cho bạn nhé...</span>`;
+
+        const res = await fetch('/DatMon/TuVanRobot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ maBan: maBanHienTai, tinNhan: text })
+        });
+        const data = await res.json();
+        handleRobotResponse(data);
     }
 
     function quickAddFromRobot(id, name, price, img, size, note) {

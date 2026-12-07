@@ -108,7 +108,7 @@ namespace CoffeeAgent.Controllers
             return Ok(new { success = true, maHoaDon = hoaDon.MaHoaDon, tongTien = hoaDon.TongTien });
         }
 
-        // 3. API AI AGENT ROBOT BARISTA (Tích hợp Gemini API + Function Calling 4 Tools)
+        // 3. API AI AGENT ROBOT BARISTA (Tin nhắn văn bản)
         [HttpPost]
         public async Task<IActionResult> TuVanRobot([FromBody] RobotChatRequest req)
         {
@@ -140,6 +140,67 @@ namespace CoffeeAgent.Controllers
                 return await XuLyDuPhongKhongCoKey(msg, maBan, sanPhams);
             }
 
+            return await XuLyAiAgent(ban, maBan, sanPhams, apiKey, model, textInput: msg, audioBase64: null, audioMimeType: null);
+        }
+
+        // 3B. API AI AGENT ROBOT BARISTA (Giọng nói trực tiếp từ Mobile Safari / Chrome)
+        [HttpPost]
+        public async Task<IActionResult> TuVanRobotGiongNoi(IFormFile? audio, [FromForm] int maBan)
+        {
+            if (audio == null || audio.Length == 0)
+            {
+                return Ok(new
+                {
+                    transcript = "",
+                    reply = "Mình chưa thu được âm thanh, bạn chạm vào mình nói lại nhé!",
+                    action = "NONE",
+                    suggestedItems = Array.Empty<object>()
+                });
+            }
+
+            var ban = await _context.Bans.FindAsync(maBan)
+                      ?? await _context.Bans.OrderBy(b => b.MaBan).FirstOrDefaultAsync();
+            int resolvedMaBan = ban?.MaBan ?? 1;
+
+            var sanPhams = await _context.SanPhams
+                .Include(s => s.DanhMuc)
+                .Where(s => s.DangBan)
+                .ToListAsync();
+
+            string apiKey = _config["Gemini:ApiKey"] ?? "";
+            string model = _config["Gemini:Model"] ?? "gemini-2.5-flash";
+
+            if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Contains("DÁN_GEMINI"))
+            {
+                return Ok(new
+                {
+                    transcript = "",
+                    reply = "Hệ thống chưa cấu hình Gemini API Key để nghe giọng nói. Bạn gõ tin nhắn bên dưới giúp mình nhé!",
+                    action = "NONE",
+                    suggestedItems = Array.Empty<object>()
+                });
+            }
+
+            using var ms = new MemoryStream();
+            await audio.CopyToAsync(ms);
+            string base64Audio = Convert.ToBase64String(ms.ToArray());
+            string rawMime = string.IsNullOrWhiteSpace(audio.ContentType) ? "audio/mp4" : audio.ContentType.Split(';')[0].Trim();
+            if (rawMime == "video/mp4") rawMime = "audio/mp4";
+
+            return await XuLyAiAgent(ban, resolvedMaBan, sanPhams, apiKey, model, textInput: null, audioBase64: base64Audio, audioMimeType: rawMime);
+        }
+
+        // Lõi xử lý Gemini Function Calling chung cho cả văn bản & âm thanh
+        private async Task<IActionResult> XuLyAiAgent(
+            Ban? ban,
+            int maBan,
+            List<SanPham> sanPhams,
+            string apiKey,
+            string model,
+            string? textInput,
+            string? audioBase64,
+            string? audioMimeType)
+        {
             try
             {
                 var suggestedItems = new List<object>();
@@ -150,7 +211,7 @@ namespace CoffeeAgent.Controllers
 
                 string systemPrompt = $@"Bạn là Robot Barista nhân viên ảo thân thiện, lễ phép của quán cà phê CoffeeHub, đang phục vụ khách tại {ban?.TenBan ?? "Bàn 01"}.
 Nhiệm vụ của bạn:
-1. Tư vấn thực đơn, giải đáp đồ uống/bánh ngọt dựa ĐÚNG trên danh sách thực đơn đang bán bên dưới. Không bịa ra món ngoài thực đơn.
+1. Nghe hoặc đọc yêu cầu của khách. Tư vấn thực đơn, giải đáp đồ uống/bánh ngọt dựa ĐÚNG trên danh sách thực đơn đang bán bên dưới. Không bịa ra món ngoài thực đơn.
 2. Khi khách hỏi gợi ý món theo nhu cầu (tỉnh táo, ít ngọt, giải nhiệt, bán chạy...), hãy gọi công cụ `tim_mon` với từ khóa phù hợp.
 3. Khi khách chốt gọi/đặt món cụ thể (ví dụ: 'cho mình 1 bạc xỉu ít đá', 'đặt 2 trà đào size L', 'cho 1 bánh tiramisu'), hãy gọi công cụ `them_mon_vao_ban` để thêm trực tiếp vào hóa đơn của bàn, sau đó xác nhận lại rõ ràng tên món, số lượng và ghi chú với khách (lưu ý: món thuộc Loai='DoAn/Banh' không có size và không có đường/đá).
 4. Khi khách cần gặp phục vụ, xin thêm nước lọc, khăn giấy, đá..., hãy gọi công cụ `goi_nhan_vien`.
@@ -228,12 +289,33 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                     }
                 };
 
+                var userParts = new JsonArray();
+                if (!string.IsNullOrEmpty(audioBase64))
+                {
+                    userParts.Add(new JsonObject
+                    {
+                        ["inline_data"] = new JsonObject
+                        {
+                            ["mime_type"] = audioMimeType ?? "audio/mp4",
+                            ["data"] = audioBase64
+                        }
+                    });
+                    userParts.Add(new JsonObject
+                    {
+                        ["text"] = "Hãy nghe giọng nói tiếng Việt của khách trong đoạn ghi âm này và phản hồi hoặc thực hiện yêu cầu đặt món."
+                    });
+                }
+                else
+                {
+                    userParts.Add(new JsonObject { ["text"] = textInput ?? "" });
+                }
+
                 var contents = new JsonArray
                 {
                     new JsonObject
                     {
                         ["role"] = "user",
-                        ["parts"] = new JsonArray { new JsonObject { ["text"] = msg } }
+                        ["parts"] = userParts
                     }
                 };
 
@@ -261,7 +343,15 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                     if (!httpRes.IsSuccessStatusCode)
                     {
-                        return await XuLyDuPhongKhongCoKey(msg, maBan, sanPhams);
+                        if (!string.IsNullOrEmpty(textInput))
+                            return await XuLyDuPhongKhongCoKey(textInput, maBan, sanPhams);
+
+                        return Ok(new
+                        {
+                            reply = "Mình chưa nghe rõ đoạn ghi âm vừa rồi, bạn chạm lại vào mình và nói chậm rãi hơn nhé!",
+                            action = "NONE",
+                            suggestedItems = Array.Empty<object>()
+                        });
                     }
 
                     var doc = JsonNode.Parse(rawJson);
@@ -333,7 +423,15 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             }
             catch
             {
-                return await XuLyDuPhongKhongCoKey(msg, maBan, sanPhams);
+                if (!string.IsNullOrEmpty(textInput))
+                    return await XuLyDuPhongKhongCoKey(textInput, maBan, sanPhams);
+
+                return Ok(new
+                {
+                    reply = "Mình chưa nghe rõ lắm, bạn chạm vào mình và nói lại nhé!",
+                    action = "NONE",
+                    suggestedItems = Array.Empty<object>()
+                });
             }
         }
 
@@ -341,7 +439,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
         // 4 CÔNG CỤ (TOOLS) C# CHO AI AGENT THAO TÁC TRỰC TIẾP VỚI DATABASE
         // =========================================================================
 
-        // Tool 1: tim_mon
         private (object Result, string Action) ToolTimMon(JsonObject args, List<SanPham> sanPhams, List<object> suggestedItems)
         {
             string kw = (args["tu_khoa"]?.GetValue<string>() ?? "").ToLower().Trim();
@@ -376,7 +473,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             return (result, "SUGGEST_ITEMS");
         }
 
-        // Tool 2: them_mon_vao_ban
         private async Task<(object Result, string Action)> ToolThemMonVaoBan(JsonObject args, int maBan, List<SanPham> sanPhams)
         {
             int maSp = args["ma_san_pham"]?.GetValue<int>() ?? 0;
@@ -425,7 +521,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             return (result, "ORDER_ADDED");
         }
 
-        // Tool 3: goi_nhan_vien
         private async Task<(object Result, string Action)> ToolGoiNhanVien(JsonObject args, int maBan)
         {
             string noiDung = args["noi_dung"]?.GetValue<string>() ?? "Khách yêu cầu hỗ trợ tại bàn";
@@ -446,7 +541,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             return (new { success = true, ban = ban.TenBan, noiDung }, "STAFF_CALLED");
         }
 
-        // Tool 4: yeu_cau_thanh_toan
         private async Task<(object Result, string Action)> ToolYeuCauThanhToan(JsonObject args, int maBan)
         {
             string phuongThuc = args["phuong_thuc"]?.GetValue<string>() ?? "Tại bàn";
