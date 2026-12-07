@@ -1280,16 +1280,20 @@
 
     function toggleVoiceRecognition() {
         const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+                      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
         if (!SpeechRecognition) {
             document.getElementById('robotSpeechText').innerHTML =
-                'Trình duyệt này chưa hỗ trợ Micro giọng nói. Bạn hãy mở bằng <strong>Google Chrome</strong> hoặc nhập tin nhắn bên dưới nhé!';
+                'Trình duyệt chưa hỗ trợ Micro trực tiếp. Bạn hãy chạm vào ô nhắn tin bên dưới và bấm <strong>biểu tượng Micro trên bàn phím</strong> để nói nhé!';
+            document.getElementById('robotChatInput').focus();
             return;
         }
 
         const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
         if (location.protocol !== 'https:' && !isLocalhost) {
             document.getElementById('robotSpeechText').innerHTML =
-                'Trình duyệt chặn Micro khi chạy qua IP HTTP. Hãy mở bằng <strong>localhost</strong> hoặc <strong>HTTPS</strong> nhé!';
+                'Micro yêu cầu kết nối bảo mật <strong>HTTPS</strong>. Bạn hãy mở web qua link HTTPS nhé!';
             return;
         }
 
@@ -1298,14 +1302,10 @@
             return;
         }
 
-        if ('speechSynthesis' in window) {
-            window.speechSynthesis.cancel();
-        }
-
         recognition = new SpeechRecognition();
         recognition.lang = 'vi-VN';
         recognition.continuous = false;
-        recognition.interimResults = true;
+        recognition.interimResults = !isIOS;
         recognition.maxAlternatives = 1;
 
         let finalTranscript = '';
@@ -1341,14 +1341,19 @@
             setRobotPose('idle');
 
             let msg = 'Mình chưa nghe rõ lắm, bạn chạm vào mình và nói lại nhé!';
-            if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-                msg = 'Bạn chưa cấp quyền <strong>Micro</strong> cho trình duyệt. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ và chọn <strong>Cho phép Micro</strong> nhé!';
+            if (event.error === 'not-allowed') {
+                msg = 'Trình duyệt đang chặn quyền <strong>Micro</strong>. Bạn hãy cho phép Micro trong cài đặt trình duyệt hoặc bấm <strong>Micro trên bàn phím</strong> bên dưới để nói nhé!';
+            } else if (event.error === 'service-not-allowed') {
+                msg = 'iPhone đang tắt dịch vụ nhận diện giọng nói <strong>Siri</strong> cho Safari. Bạn hãy chạm vào ô nhắn tin bên dưới và bấm <strong>nút Micro ở góc phải bàn phím iPhone</strong> để nói cực chuẩn nhé!';
+                setTimeout(() => document.getElementById('robotChatInput').focus(), 300);
             } else if (event.error === 'no-speech') {
-                msg = 'Mình chưa thấy âm thanh nào từ Micro. Bạn kiểm tra lại Micro máy tính/điện thoại rồi chạm vào mình nói lại nhé!';
+                msg = 'Mình chưa thấy âm thanh nào từ Micro. Bạn chạm lại vào mình và nói gần hơn nhé!';
             } else if (event.error === 'audio-capture') {
-                msg = 'Không tìm thấy thiết bị Micro nào đang kết nối với máy của bạn!';
+                msg = 'Không tìm thấy thiết bị Micro nào đang kết nối!';
             } else if (event.error === 'network') {
-                msg = 'Lỗi kết nối dịch vụ nhận diện giọng nói. Nếu dùng Cốc Cốc, bạn hãy thử mở bằng <strong>Google Chrome</strong> hoặc gõ tin nhắn bên dưới nhé!';
+                msg = 'Lỗi kết nối dịch vụ giọng nói (' + event.error + '). Bạn có thể dùng <strong>nút Micro trên bàn phím</strong> bên dưới để gọi món nhanh nhé!';
+            } else {
+                msg = 'Không thể thu âm (' + event.error + '). Bạn dùng <strong>nút Micro trên bàn phím</strong> bên dưới để nhập giọng nói nhé!';
             }
             document.getElementById('robotSpeechText').innerHTML = msg;
         };
@@ -1372,6 +1377,8 @@
             console.error('Speech start error:', err);
             isListening = false;
             setRobotPose('idle');
+            document.getElementById('robotSpeechText').innerHTML =
+                'Không mở được Micro trực tiếp (' + err.message + '). Bạn chạm vào ô bên dưới và dùng <strong>Micro bàn phím</strong> nhé!';
         }
     }
 
