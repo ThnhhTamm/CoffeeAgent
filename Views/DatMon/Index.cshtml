@@ -1359,7 +1359,7 @@
     }
 
     // =========================================================================
-    // THU ÂM WAV CHUẨN 16KHZ + MỞ KHÓA LOA IPHONE SAFARI
+    // THU ÂM WAV CHUẨN 16KHZ + AUTO-GAIN + MỞ KHÓA LOA IPHONE SAFARI
     // =========================================================================
     let audioCtx = null;
     let micStream = null;
@@ -1376,9 +1376,9 @@
     let recordingStartedAt = 0;
     let speechStopScheduled = false;
 
-    const VOICE_RMS_MIN = 0.0035;
-    const VOICE_PEAK_MIN = 0.010;
-    const SILENCE_TO_STOP_MS = 1900;
+    const VOICE_RMS_MIN = 0.0015;
+    const VOICE_PEAK_MIN = 0.004;
+    const SILENCE_TO_STOP_MS = 2200;
     const MAX_RECORDING_MS = 20000;
 
     function unlockiOSSpeech() {
@@ -1651,7 +1651,13 @@
             }
         }
 
+        const rms = sampleCount > 0 ? Math.sqrt(sumSquares / sampleCount) : 0;
         const duration = sampleRate > 0 ? sampleCount / sampleRate : 0;
+        console.log('[VOICE DEBUG]', {
+            durationSeconds: Number(duration.toFixed(2)),
+            peak: Number(peak.toFixed(6)),
+            rms: Number(rms.toFixed(6))
+        });
 
         if (sampleCount === 0 || duration < 0.25 || peak < 0.0005) {
             pcmChunks = [];
@@ -1697,6 +1703,7 @@
         if (newLen <= 0) return null;
 
         const downsampled = new Float32Array(newLen);
+        let maxPeak = 0;
         for (let i = 0; i < newLen; i++) {
             const start = Math.floor(i * ratio);
             const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
@@ -1708,8 +1715,14 @@
                 count++;
             }
 
-            downsampled[i] = count > 0 ? sum / count : 0;
+            const sample = count > 0 ? sum / count : 0;
+            downsampled[i] = sample;
+            const abs = Math.abs(sample);
+            if (abs > maxPeak) maxPeak = abs;
         }
+
+        // Tự động khuếch đại âm lượng (Auto-Gain) nếu mic laptop thu quá nhỏ
+        const gain = (maxPeak > 0.0005 && maxPeak < 0.75) ? Math.min(25, 0.85 / maxPeak) : 1.0;
 
         const buffer = new ArrayBuffer(44 + downsampled.length * 2);
         const view = new DataView(buffer);
@@ -1735,8 +1748,8 @@
         view.setUint32(40, downsampled.length * 2, true);
 
         let dataOffset = 44;
-        for (const sample of downsampled) {
-            const value = Math.max(-1, Math.min(1, sample));
+        for (const rawSample of downsampled) {
+            const value = Math.max(-1, Math.min(1, rawSample * gain));
             view.setInt16(
                 dataOffset,
                 value < 0 ? value * 0x8000 : value * 0x7FFF,
@@ -1935,6 +1948,8 @@
             }
 
             const data = await res.json();
+            console.log('[VOICE SERVER RESPONSE]', data);
+
             if (!data || typeof data.reply !== 'string') {
                 throw new Error('Phản hồi từ máy chủ không đúng định dạng.');
             }

@@ -94,7 +94,7 @@ namespace CoffeeAgent.Controllers
             string apiKey)
         {
             // Gemini Transcribe 1's documented REST flow is:
-            // Files API resumable upload -> Interactions API -> steps[].content[].text.
+            // Files API resumable upload -> Interactions API -> outputs[] / steps[].
             string uploadStartUrl =
                 "https://generativelanguage.googleapis.com/upload/v1beta/files?key=" +
                 Uri.EscapeDataString(apiKey);
@@ -253,10 +253,24 @@ namespace CoffeeAgent.Controllers
             }
 
             string status = interactionDoc?["status"]?.GetValue<string>() ?? "";
-            var steps = interactionDoc?["steps"] as JsonArray;
             var transcriptParts = new List<string>();
 
-            if (steps != null)
+            // 1. Đọc từ mảng outputs (chuẩn Interactions API)
+            if (interactionDoc?["outputs"] is JsonArray outputs)
+            {
+                foreach (var output in outputs)
+                {
+                    if (string.Equals(output?["type"]?.GetValue<string>(), "text", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? text = output?["text"]?.GetValue<string>();
+                        if (!string.IsNullOrWhiteSpace(text))
+                            transcriptParts.Add(text.Trim());
+                    }
+                }
+            }
+
+            // 2. Đọc thêm từ mảng steps nếu có
+            if (transcriptParts.Count == 0 && interactionDoc?["steps"] is JsonArray steps)
             {
                 foreach (var step in steps)
                 {
@@ -291,17 +305,63 @@ namespace CoffeeAgent.Controllers
                 @"\s+",
                 " ").Trim();
 
+            // 3. Dự phòng: Nếu gemini-transcribe-1 trả 0 token (do mic quá nhỏ/nhiễu), nhờ AgentModel nghe trực tiếp inline_data
             if (string.IsNullOrWhiteSpace(transcript))
             {
                 _logger.LogWarning(
-                    "Gemini Transcribe 1 returned no text. Status={Status}, Response={Response}",
+                    "Gemini Transcribe 1 returned no text. Falling back to multimodal model. Status={Status}, Response={Response}",
                     status,
                     interactionRaw);
+
+                string fallbackModel = GetGeminiModel();
+                string fallbackUrl = $"https://generativelanguage.googleapis.com/v1beta/models/{fallbackModel}:generateContent?key={Uri.EscapeDataString(apiKey)}";
+                string menuWords = string.Join(", ", BuildCafeVocabulary(sanPhams));
+
+                var fallbackPayload = new JsonObject
+                {
+                    ["contents"] = new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["role"] = "user",
+                            ["parts"] = new JsonArray
+                            {
+                                new JsonObject
+                                {
+                                    ["inline_data"] = new JsonObject
+                                    {
+                                        ["mime_type"] = "audio/wav",
+                                        ["data"] = Convert.ToBase64String(audioBytes)
+                                    }
+                                },
+                                new JsonObject
+                                {
+                                    ["text"] = $"Chép lại chính xác câu tiếng Việt khách nói trong âm thanh này (từ vựng quán cà phê: {menuWords}). Chỉ trả về đúng câu nói, không giải thích. Nếu chỉ có tiếng ồn/im lặng thì trả về rỗng."
+                                }
+                            }
+                        }
+                    },
+                    ["generationConfig"] = new JsonObject { ["temperature"] = 0.0 }
+                };
+
+                using var fbRes = await _httpClient.PostAsync(fallbackUrl, new StringContent(fallbackPayload.ToJsonString(), Encoding.UTF8, "application/json"));
+                string fbRaw = await fbRes.Content.ReadAsStringAsync();
+
+                if (fbRes.IsSuccessStatusCode)
+                {
+                    var fbDoc = JsonNode.Parse(fbRaw);
+                    transcript = (fbDoc?["candidates"]?[0]?["content"]?["parts"]?[0]?["text"]?.GetValue<string>() ?? "").Trim();
+                }
+                else
+                {
+                    _logger.LogWarning("Fallback multimodal STT failed. HTTP={StatusCode}, Response={Response}", (int)fbRes.StatusCode, fbRaw);
+                }
             }
-            else
+
+            if (!string.IsNullOrWhiteSpace(transcript))
             {
                 _logger.LogInformation(
-                    "Gemini Transcribe 1 transcript received. Length={TranscriptLength}, Transcript={Transcript}",
+                    "Voice transcript received. Length={TranscriptLength}, Transcript={Transcript}",
                     transcript.Length,
                     transcript);
             }
@@ -641,7 +701,7 @@ namespace CoffeeAgent.Controllers
                     VoiceTranscriptionModel,
                     model);
 
-                // Bước 1: Gemini Flash-Lite nhận dạng tiếng Việt với danh sách tên món lấy từ thực đơn.
+                // Bước 1: Nhận dạng tiếng Việt với danh sách tên món lấy từ thực đơn.
                 string transcript = await TranscribeVietnameseAudioAsync(audioBytes, sanPhams, apiKey);
 
                 _logger.LogInformation(
@@ -661,7 +721,6 @@ namespace CoffeeAgent.Controllers
                 }
 
                 // Bước 2: đưa bản chép lời nguyên văn cho AI Agent xử lý nghiệp vụ.
-                // Không gửi lại audio vào Flash để tránh model tự nghe và đổi tên món lần thứ hai.
                 return await XuLyAiAgent(
                     ban,
                     resolvedMaBan,
@@ -814,7 +873,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 };
 
                 var initialParts = new JsonArray();
-
                 initialParts.Add(new JsonObject { ["text"] = textInput });
 
                 var contents = new JsonArray
@@ -845,7 +903,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         ["tools"] = JsonNode.Parse(toolsDeclaration.ToJsonString()),
                         ["generationConfig"] = new JsonObject
                         {
-                            // LOW giảm thời gian suy luận cho các tác vụ gọi món đơn giản.
                             ["thinkingConfig"] = new JsonObject
                             {
                                 ["thinkingLevel"] = "LOW"
@@ -907,7 +964,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                     if (!functionCalls.Any())
                     {
                         finalReply = string.Join(" ", parts.Select(p => p?["text"]?.GetValue<string>() ?? "")).Trim();
-
                         break;
                     }
 
@@ -957,7 +1013,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                             ["response"] = JsonNode.Parse(JsonSerializer.Serialize(exec.Result))
                         };
 
-                        // Gemini 3.8 Flash yêu cầu FunctionResponse khớp ID của FunctionCall khi ID được trả về.
                         string? functionCallId = fc["id"]?.GetValue<string>();
                         if (!string.IsNullOrWhiteSpace(functionCallId))
                         {
@@ -970,8 +1025,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         });
                     }
 
-                    // Với thoại và tool nghiệp vụ đã chạy thành công, trả lời ngay bằng mẫu ngắn.
-                    // Không gọi Gemini lượt thứ hai chỉ để viết lại kết quả tool.
                     if (!string.IsNullOrWhiteSpace(voiceToolReply) &&
                         (isVoiceInput || clientAction == "ORDER_CONFIRMATION_REQUIRED"))
                     {
@@ -1082,8 +1135,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             return (result, "SUGGEST_ITEMS");
         }
 
-        // Chuẩn hóa văn bản tiếng Việt để so khớp tên món, bỏ dấu và dấu câu.
-        // Ví dụ: "Bạc xỉu" và "bac xiu" được đưa về cùng một dạng.
         private static string NormalizeProductText(string? value)
         {
             if (string.IsNullOrWhiteSpace(value))
@@ -1108,9 +1159,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             return Regex.Replace(builder.ToString(), @"\s+", " ").Trim();
         }
 
-        // Chỉ chấp nhận món được nêu rõ trong transcript.
-        // Nếu transcript không gọi tên sản phẩm hoặc có nhiều tên món cạnh tranh,
-        // từ chối tạo bản nháp để tránh AI tự thay món.
         private static bool TranscriptClearlyNamesProduct(
             string transcript,
             SanPham selectedProduct,
@@ -1167,8 +1215,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             if (sp == null)
                 return (new { success = false, message = "Mình chưa tìm thấy đúng món đó trong thực đơn đang bán. Bạn nói lại tên món giúp mình nhé!" }, "NONE");
 
-            // Với đơn bằng giọng nói, tên sản phẩm do AI chọn phải xuất hiện rõ trong bản chép lời.
-            // Không cho phép model đoán hoặc thay một món gần giống bằng món khác.
             if (isVoiceInput && !TranscriptClearlyNamesProduct(transcript, sp, sanPhams))
             {
                 return (
