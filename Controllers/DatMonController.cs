@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -60,6 +61,173 @@ namespace CoffeeAgent.Controllers
             return data.Length >= 44 &&
                    Encoding.ASCII.GetString(data, 0, 4) == "RIFF" &&
                    Encoding.ASCII.GetString(data, 8, 4) == "WAVE";
+        }
+
+        // Dùng model chuyên biệt cho Speech-to-Text thay vì yêu cầu Flash vừa nghe vừa suy luận.
+        private const string VoiceTranscriptionModel = "gemini-3.5-transcribe";
+
+        private static List<string> BuildCafeVocabulary(List<SanPham> sanPhams)
+        {
+            // Tên món thực tế trong cơ sở dữ liệu được ưu tiên cao nhất.
+            var terms = sanPhams
+                .Select(s => (s.TenSanPham ?? "").Trim())
+                .Where(s => s.Length >= 2)
+                .Concat(sanPhams
+                    .Select(s => (s.DanhMuc?.TenDanhMuc ?? "").Trim())
+                    .Where(s => s.Length >= 2))
+                .Concat(new[]
+                {
+                    "bạc xỉu", "cà phê sữa", "cà phê đen", "espresso", "americano",
+                    "latte", "cappuccino", "matcha", "trà đào", "trà sữa",
+                    "trân châu", "kem cheese"
+                })
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(100)
+                .ToList();
+
+            return terms;
+        }
+
+        private static string NormalizeVietnameseForMatch(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "";
+
+            string decomposed = value
+                .ToLowerInvariant()
+                .Replace('đ', 'd')
+                .Normalize(NormalizationForm.FormD);
+
+            var builder = new StringBuilder(decomposed.Length);
+            foreach (char ch in decomposed)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
+                    builder.Append(ch);
+            }
+
+            return Regex.Replace(builder.ToString(), @"[^a-z0-9]+", " ").Trim();
+        }
+
+        private static bool TranscriptClearlyNamesProduct(
+            string transcript,
+            SanPham selectedProduct,
+            List<SanPham> sanPhams)
+        {
+            string normalizedTranscript = " " + NormalizeVietnameseForMatch(transcript) + " ";
+            if (normalizedTranscript.Trim().Length == 0) return false;
+
+            var mentionedProducts = sanPhams
+                .Select(product => new
+                {
+                    Product = product,
+                    NormalizedName = NormalizeVietnameseForMatch(product.TenSanPham)
+                })
+                .Where(x => x.NormalizedName.Length >= 3 &&
+                            normalizedTranscript.Contains(" " + x.NormalizedName + " ", StringComparison.Ordinal))
+                .ToList();
+
+            if (mentionedProducts.Count == 0) return false;
+
+            // Nếu tên món này là tiền tố của tên món khác thì ưu tiên tên đầy đủ, cụ thể nhất.
+            int longestName = mentionedProducts.Max(x => x.NormalizedName.Length);
+            var mostSpecific = mentionedProducts
+                .Where(x => x.NormalizedName.Length == longestName)
+                .ToList();
+
+            return mostSpecific.Count == 1 &&
+                   mostSpecific[0].Product.MaSanPham == selectedProduct.MaSanPham;
+        }
+
+        private async Task<string> TranscribeVietnameseAudioAsync(
+            byte[] audioBytes,
+            List<SanPham> sanPhams,
+            string apiKey)
+        {
+            var vocabulary = new JsonArray();
+            foreach (string term in BuildCafeVocabulary(sanPhams))
+                vocabulary.Add(term);
+
+            string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{VoiceTranscriptionModel}:generateContent?key={apiKey}";
+
+            var payload = new JsonObject
+            {
+                ["contents"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["role"] = "user",
+                        ["parts"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["inline_data"] = new JsonObject
+                                {
+                                    ["mime_type"] = "audio/wav",
+                                    ["data"] = Convert.ToBase64String(audioBytes)
+                                }
+                            },
+                            new JsonObject
+                            {
+                                ["text"] = "Chép lại CHÍNH XÁC toàn bộ lời nói trong audio bằng tiếng Việt. Đây là hội thoại đặt món tại quán cà phê. Giữ nguyên tên món, số lượng, size và ghi chú như người nói; không tự đổi sang món khác, không suy đoán, không tư vấn và không thêm từ. Chỉ trả về lời nói đã nghe được."
+                            }
+                        }
+                    }
+                },
+                ["generationConfig"] = new JsonObject
+                {
+                    ["temperature"] = 0.0,
+                    ["maxOutputTokens"] = 256,
+                    ["audioTranscriptionConfig"] = new JsonObject
+                    {
+                        ["languageCodes"] = new JsonArray { "vi-VN" },
+                        ["customVocabulary"] = vocabulary,
+                        ["mode"] = "VERBATIM"
+                    }
+                }
+            };
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
+            };
+
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            using var response = await _httpClient.SendAsync(request);
+            string raw = await response.Content.ReadAsStringAsync();
+            timer.Stop();
+
+            _logger.LogInformation(
+                "Gemini transcription completed. Model={Model}, DurationMs={DurationMs}, HTTP={StatusCode}, VocabularyCount={VocabularyCount}",
+                VoiceTranscriptionModel,
+                timer.ElapsedMilliseconds,
+                (int)response.StatusCode,
+                vocabulary.Count);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning(
+                    "Gemini transcription failed. HTTP={StatusCode}. Response={Response}",
+                    (int)response.StatusCode,
+                    raw);
+                throw new HttpRequestException($"Gemini Transcribe trả HTTP {(int)response.StatusCode}: {raw}");
+            }
+
+            JsonNode? doc = JsonNode.Parse(raw);
+            var parts = doc?["candidates"]?[0]?["content"]?["parts"] as JsonArray;
+            if (parts == null || parts.Count == 0) return "";
+
+            // Gemini Transcribe trả audioTranscription.text; vẫn đọc text để tương thích response dạng cũ.
+            var transcriptParts = new List<string>();
+            foreach (var part in parts)
+            {
+                string? transcriptPart =
+                    part?["audioTranscription"]?["text"]?.GetValue<string>() ??
+                    part?["text"]?.GetValue<string>();
+
+                if (!string.IsNullOrWhiteSpace(transcriptPart))
+                    transcriptParts.Add(transcriptPart.Trim());
+            }
+
+            return Regex.Replace(string.Join(" ", transcriptParts), @"\s+", " ").Trim();
         }
 
         // Tạo phản hồi ngắn ngay trên server sau khi công cụ nghiệp vụ đã chạy.
@@ -332,7 +500,7 @@ namespace CoffeeAgent.Controllers
                 return BadRequest(new
                 {
                     transcript = "",
-                    reply = "Đoạn ghi âm hơi dài. Bạn nói ngắn gọn hơn và thử lại nhé!",
+                    reply = "Đoạn ghi âm hơi dài. Bạn nói ngắn gọn hơn nhé!",
                     action = "NONE",
                     suggestedItems = Array.Empty<object>()
                 });
@@ -356,7 +524,7 @@ namespace CoffeeAgent.Controllers
                 return Ok(new
                 {
                     transcript = "",
-                    reply = "Hệ thống chưa được cấu hình Gemini API Key. Bạn có thể nhập tin nhắn bên dưới nhé!",
+                    reply = "Hệ thống chưa được cấu hình Gemini API Key. Bạn nhập tin nhắn bên dưới giúp mình nhé!",
                     action = "NONE",
                     suggestedItems = Array.Empty<object>()
                 });
@@ -388,29 +556,60 @@ namespace CoffeeAgent.Controllers
                 }
 
                 _logger.LogInformation(
-                    "Voice request received. Table={TableId}, AudioSize={AudioSize}, Model={Model}",
+                    "Voice request received. Table={TableId}, AudioSize={AudioSize}, TranscribeModel={TranscribeModel}, AgentModel={AgentModel}",
                     resolvedMaBan,
                     audioBytes.Length,
+                    VoiceTranscriptionModel,
                     model);
 
-                // Gemini nghe trực tiếp audio và xử lý yêu cầu bằng cùng một lượt gọi đầu tiên.
-                // Phần Function Calling vẫn được xử lý trong XuLyAiAgent.
+                // Bước 1: model Transcribe chuyên biệt nhận dạng tiếng Việt, được gợi ý tên món từ thực đơn thực tế.
+                string transcript = await TranscribeVietnameseAudioAsync(audioBytes, sanPhams, apiKey);
+
+                _logger.LogInformation(
+                    "Voice transcript received. Table={TableId}, TranscriptLength={TranscriptLength}",
+                    resolvedMaBan,
+                    transcript.Length);
+
+                if (string.IsNullOrWhiteSpace(transcript))
+                {
+                    return Ok(new
+                    {
+                        transcript = "",
+                        reply = "Mình chưa nghe rõ lời bạn. Bạn nói gần micro hơn và thử lại nhé!",
+                        action = "NONE",
+                        suggestedItems = Array.Empty<object>()
+                    });
+                }
+
+                // Bước 2: đưa bản chép lời nguyên văn cho AI Agent xử lý nghiệp vụ.
+                // Không gửi lại audio vào Flash để tránh model tự nghe và đổi tên món lần thứ hai.
                 return await XuLyAiAgent(
                     ban,
                     resolvedMaBan,
                     sanPhams,
                     apiKey,
                     model,
-                    textInput: "Khách hàng vừa gửi yêu cầu bằng giọng nói tiếng Việt trong tệp âm thanh đính kèm. Hãy nghe nội dung, hiểu ý định và thực hiện đúng nghiệp vụ của Robot Barista. Không yêu cầu khách nhập lại nội dung.",
-                    audioBytes: audioBytes);
+                    textInput: transcript,
+                    isVoiceInput: true);
             }
             catch (TaskCanceledException ex)
             {
-                _logger.LogError(ex, "Gemini audio request timed out.");
+                _logger.LogError(ex, "Gemini transcription or agent request timed out.");
                 return Ok(new
                 {
                     transcript = "",
-                    reply = "Hệ thống xử lý giọng nói hơi lâu. Bạn thử nói câu ngắn hơn nhé!",
+                    reply = "Nhận diện giọng nói đang mất nhiều thời gian. Bạn thử nói câu ngắn hơn nhé!",
+                    action = "NONE",
+                    suggestedItems = Array.Empty<object>()
+                });
+            }
+            catch (HttpRequestException ex)
+            {
+                _logger.LogError(ex, "Gemini transcription request failed.");
+                return Ok(new
+                {
+                    transcript = "",
+                    reply = "Mình chưa kết nối được dịch vụ nhận diện giọng nói. Bạn thử lại sau nhé!",
                     action = "NONE",
                     suggestedItems = Array.Empty<object>()
                 });
@@ -421,7 +620,7 @@ namespace CoffeeAgent.Controllers
                 return Ok(new
                 {
                     transcript = "",
-                    reply = "Có lỗi khi xử lý âm thanh. Bạn thử lại hoặc nhập tin nhắn bên dưới nhé!",
+                    reply = "Có lỗi khi nhận diện âm thanh. Bạn thử lại hoặc nhập tin nhắn bên dưới nhé!",
                     action = "NONE",
                     suggestedItems = Array.Empty<object>()
                 });
@@ -436,7 +635,7 @@ namespace CoffeeAgent.Controllers
             string apiKey,
             string model,
             string textInput,
-            byte[]? audioBytes = null)
+            bool isVoiceInput = false)
         {
             try
             {
@@ -446,13 +645,12 @@ namespace CoffeeAgent.Controllers
                 string menuContext = string.Join("\n", sanPhams.Select(s =>
                     $"- MaSanPham={s.MaSanPham} | Ten='{s.TenSanPham}' | DanhMuc='{s.DanhMuc?.TenDanhMuc}' | Loai='{(LaMonAn(s) ? "DoAn/Banh" : "DoUong")}' | Gia={s.DonGia:0}đ"));
 
-                string voiceRules = audioBytes != null
-                    ? @"7. Khách đang giao tiếp bằng giọng nói. Hãy nghe TOÀN BỘ câu nói trước khi xác định ý định; không đoán từ một vài từ đầu câu.
-8. Nếu âm thanh bị cắt, câu nói chưa hoàn chỉnh, hoặc không xác định chắc chắn tên món/số lượng/ghi chú, KHÔNG gọi bất kỳ công cụ nào. Hãy hỏi lại đúng phần chưa rõ bằng một câu ngắn.
+                string voiceRules = isVoiceInput
+                    ? @"7. Nội dung người dùng gửi đã được chuyển thành văn bản bởi mô hình nhận diện giọng nói chuyên biệt. Hãy coi chính văn bản người dùng là nguồn sự thật; không tự diễn giải lại thành tên món khác.
+8. Nếu văn bản không có tên món rõ ràng, hoặc không khớp chắc chắn với thực đơn, KHÔNG gọi công cụ đặt món. Hãy hỏi khách nói lại tên món ngắn gọn.
 9. Chỉ gọi `tim_mon` khi khách thực sự yêu cầu tư vấn hoặc gợi ý món. Nếu khách yêu cầu đặt món, chỉ tạo bản nháp bằng `them_mon_vao_ban`; công cụ này KHÔNG ghi món vào hóa đơn.
-10. Tuyệt đối không tự thay món khách yêu cầu bằng món khác. Chỉ chọn sản phẩm nếu tên món khớp rõ ràng với thực đơn. Nếu có nhiều món gần giống hoặc không chắc chắn, không gọi công cụ; hãy hỏi khách nói lại tên món.
-11. Sau khi tạo bản nháp, phải đọc lại đúng tên món, số lượng, size và ghi chú, yêu cầu khách nhấn nút xác nhận trên giao diện. Không được nói đã thêm vào hóa đơn trước khi khách xác nhận.
-12. Với đầu vào âm thanh, nếu có thể nhận diện lời nói, hãy phát ra một dòng văn bản theo mẫu `VOICE_TRANSCRIPT: nội dung khách vừa nói` trước phần trả lời hoặc gọi công cụ. Không tự thêm từ vào bản chép."
+10. Tuyệt đối không tự thay món khách yêu cầu bằng món khác. Chỉ chọn sản phẩm có tên xuất hiện rõ trong lời khách; phía máy chủ còn kiểm tra lại trước khi tạo bản nháp.
+11. Sau khi tạo bản nháp, phải đọc lại đúng tên món, số lượng, size và ghi chú, yêu cầu khách nhấn nút xác nhận trên giao diện. Không được nói đã thêm vào hóa đơn trước khi khách xác nhận."
                     : "";
 
                 string systemPrompt = $@"Bạn là Robot Barista nhân viên ảo thân thiện, lễ phép của quán cà phê CoffeeHub, đang phục vụ khách tại {ban?.TenBan ?? "Bàn 01"}.
@@ -538,18 +736,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                 var initialParts = new JsonArray();
 
-                if (audioBytes != null && audioBytes.Length > 0)
-                {
-                    initialParts.Add(new JsonObject
-                    {
-                        ["inline_data"] = new JsonObject
-                        {
-                            ["mime_type"] = "audio/wav",
-                            ["data"] = Convert.ToBase64String(audioBytes)
-                        }
-                    });
-                }
-
                 initialParts.Add(new JsonObject { ["text"] = textInput });
 
                 var contents = new JsonArray
@@ -565,7 +751,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                 string finalReply = "";
                 string voiceToolReply = "";
-                string voiceTranscript = "";
+                string voiceTranscript = isVoiceInput ? textInput : "";
                 JsonNode? pendingOrder = null;
 
                 for (int turn = 0; turn < 3; turn++)
@@ -594,11 +780,11 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                     requestTimer.Stop();
 
                     _logger.LogInformation(
-                        "Gemini request completed. Turn={Turn}, DurationMs={DurationMs}, HTTP={StatusCode}, HasAudio={HasAudio}",
+                        "Gemini agent request completed. Turn={Turn}, DurationMs={DurationMs}, HTTP={StatusCode}, IsVoiceInput={IsVoiceInput}",
                         turn + 1,
                         requestTimer.ElapsedMilliseconds,
                         (int)httpRes.StatusCode,
-                        audioBytes != null);
+                        isVoiceInput);
 
                     if (!httpRes.IsSuccessStatusCode)
                     {
@@ -607,11 +793,11 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                             (int)httpRes.StatusCode,
                             rawJson);
 
-                        if (audioBytes != null)
+                        if (isVoiceInput)
                         {
                             string message = (int)httpRes.StatusCode switch
                             {
-                                400 => "Gemini không xử lý được âm thanh trong yêu cầu này. Hãy thử nói lại câu ngắn hơn.",
+                                400 => "Gemini không xử lý được yêu cầu vừa rồi. Bạn thử diễn đạt ngắn gọn hơn nhé!",
                                 401 or 403 => "Gemini API Key không hợp lệ hoặc chưa có quyền sử dụng model.",
                                 404 => "Không tìm thấy model Gemini. Hãy kiểm tra Gemini:Model trên Render.",
                                 429 => "Gemini đang quá tải hoặc vượt giới hạn sử dụng. Bạn thử lại sau nhé!",
@@ -638,36 +824,10 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                     contents.Add(JsonNode.Parse(candidateContent!.ToJsonString()));
 
-                    // Nếu model phát dòng VOICE_TRANSCRIPT, lấy lại để hiển thị cho khách
-                    // và kiểm tra model đã nghe được đúng câu nói hay chưa.
-                    if (audioBytes != null && string.IsNullOrWhiteSpace(voiceTranscript))
-                    {
-                        string modelText = string.Join("\n",
-                            parts.Select(p => p?["text"]?.GetValue<string>() ?? "")
-                                 .Where(t => !string.IsNullOrWhiteSpace(t)));
-
-                        var transcriptMatch = Regex.Match(
-                            modelText,
-                            @"(?im)^\s*VOICE_TRANSCRIPT:\s*(.+?)\s*$");
-
-                        if (transcriptMatch.Success)
-                        {
-                            voiceTranscript = transcriptMatch.Groups[1].Value.Trim();
-                        }
-                    }
-
                     var functionCalls = parts.Where(p => p?["functionCall"] != null).ToList();
                     if (!functionCalls.Any())
                     {
                         finalReply = string.Join(" ", parts.Select(p => p?["text"]?.GetValue<string>() ?? "")).Trim();
-
-                        if (audioBytes != null)
-                        {
-                            finalReply = Regex.Replace(
-                                finalReply,
-                                @"(?im)^\s*VOICE_TRANSCRIPT:\s*.+(?:\r?\n)?",
-                                "").Trim();
-                        }
 
                         break;
                     }
@@ -682,7 +842,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         (object Result, string Action) exec = fnName switch
                         {
                             "tim_mon" => ToolTimMon(args, sanPhams, suggestedItems),
-                            "them_mon_vao_ban" => ToolTaoDonChoXacNhan(args, maBan, sanPhams),
+                            "them_mon_vao_ban" => ToolTaoDonChoXacNhan(args, maBan, sanPhams, textInput, isVoiceInput),
                             "goi_nhan_vien" => await ToolGoiNhanVien(args, maBan),
                             "yeu_cau_thanh_toan" => await ToolYeuCauThanhToan(args, maBan),
                             _ => (new { status = "error", message = "Hàm không tồn tại" }, clientAction)
@@ -699,15 +859,15 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                             voiceToolReply = BuildVoiceToolReply(exec.Action, exec.Result);
                         }
 
-                        if (audioBytes != null && fnName == "them_mon_vao_ban")
+                        if (isVoiceInput && fnName == "them_mon_vao_ban")
                         {
                             voiceToolReply = BuildVoiceToolReply(exec.Action, exec.Result);
                         }
-                        else if (audioBytes != null && !string.IsNullOrEmpty(exec.Action) && exec.Action != "NONE")
+                        else if (isVoiceInput && !string.IsNullOrEmpty(exec.Action) && exec.Action != "NONE")
                         {
                             voiceToolReply = BuildVoiceToolReply(exec.Action, exec.Result);
                         }
-                        else if (audioBytes != null && fnName == "tim_mon")
+                        else if (isVoiceInput && fnName == "tim_mon")
                         {
                             voiceToolReply = "Dạ, mình chưa tìm thấy món khớp chính xác với yêu cầu. Bạn nói rõ tên món hoặc cho mình biết bạn muốn uống nhóm cà phê hay trà nhé!";
                         }
@@ -734,7 +894,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                     // Với thoại và tool nghiệp vụ đã chạy thành công, trả lời ngay bằng mẫu ngắn.
                     // Không gọi Gemini lượt thứ hai chỉ để viết lại kết quả tool.
                     if (!string.IsNullOrWhiteSpace(voiceToolReply) &&
-                        (audioBytes != null || clientAction == "ORDER_CONFIRMATION_REQUIRED"))
+                        (isVoiceInput || clientAction == "ORDER_CONFIRMATION_REQUIRED"))
                     {
                         return Ok(new
                         {
@@ -762,7 +922,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                 return Ok(new
                 {
-                    transcript = audioBytes == null ? textInput : voiceTranscript,
+                    transcript = isVoiceInput ? voiceTranscript : textInput,
                     reply = finalReply,
                     action = clientAction,
                     suggestedItems = suggestedItems,
@@ -773,7 +933,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             {
                 _logger.LogError(ex, "Unexpected error inside Gemini AI Agent.");
 
-                if (audioBytes != null)
+                if (isVoiceInput)
                 {
                     string voiceError = ex switch
                     {
@@ -843,7 +1003,12 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             return (result, "SUGGEST_ITEMS");
         }
 
-        private (object Result, string Action) ToolTaoDonChoXacNhan(JsonObject args, int maBan, List<SanPham> sanPhams)
+        private (object Result, string Action) ToolTaoDonChoXacNhan(
+            JsonObject args,
+            int maBan,
+            List<SanPham> sanPhams,
+            string transcript,
+            bool isVoiceInput)
         {
             int maSp = args["ma_san_pham"]?.GetValue<int>() ?? 0;
             int soLuong = args["so_luong"]?.GetValue<int>() ?? 1;
@@ -854,6 +1019,19 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             var sp = sanPhams.FirstOrDefault(s => s.MaSanPham == maSp);
             if (sp == null)
                 return (new { success = false, message = "Mình chưa tìm thấy đúng món đó trong thực đơn đang bán. Bạn nói lại tên món giúp mình nhé!" }, "NONE");
+
+            // Với đơn bằng giọng nói, tên sản phẩm do AI chọn phải xuất hiện rõ trong bản chép lời.
+            // Không cho phép model đoán hoặc thay một món gần giống bằng món khác.
+            if (isVoiceInput && !TranscriptClearlyNamesProduct(transcript, sp, sanPhams))
+            {
+                return (
+                    new
+                    {
+                        success = false,
+                        message = $"Mình nghe được câu: \"{transcript}\" nhưng chưa khớp chắc chắn với món {sp.TenSanPham} trong thực đơn. Bạn nói lại chính xác tên món nhé!"
+                    },
+                    "NONE");
+            }
 
             bool isFood = LaMonAn(sp);
             string size = isFood ? "" : (args["size"]?.GetValue<string>() ?? "M").Trim().ToUpperInvariant();

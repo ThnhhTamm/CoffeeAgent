@@ -1262,8 +1262,8 @@
     // Ngưỡng thấp hơn để không bỏ sót giọng nói nhỏ trên điện thoại.
     const VOICE_RMS_MIN = 0.0035;
     const VOICE_PEAK_MIN = 0.010;
-    // Giữ khoảng nghỉ tự nhiên trong câu; 950 ms trước đây dễ cắt câu quá sớm.
-    const SILENCE_TO_STOP_MS = 1600;
+    // Giữ 1,9 giây khoảng nghỉ để tránh cắt câu khi khách ngập ngừng giữa lời nói.
+    const SILENCE_TO_STOP_MS = 1900;
     const MAX_RECORDING_MS = 20000;
 
     function unlockiOSSpeech() {
