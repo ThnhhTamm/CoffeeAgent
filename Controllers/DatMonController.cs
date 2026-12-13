@@ -56,6 +56,51 @@ namespace CoffeeAgent.Controllers
                    Encoding.ASCII.GetString(data, 8, 4) == "WAVE";
         }
 
+        // Tạo phản hồi ngắn ngay trên server sau khi công cụ nghiệp vụ đã chạy.
+        // Với yêu cầu thoại, cách này tránh phải gọi Gemini thêm một lượt chỉ để diễn đạt lại kết quả.
+        private static string BuildVoiceToolReply(string action, object result)
+        {
+            JsonNode? node = null;
+
+            try
+            {
+                node = JsonNode.Parse(JsonSerializer.Serialize(result));
+            }
+            catch
+            {
+                // Dùng câu trả lời mặc định nếu không đọc được kết quả tool.
+            }
+
+            bool success = node?["success"]?.GetValue<bool>() ?? true;
+            string message = node?["message"]?.GetValue<string>() ?? "";
+
+            if (!success)
+            {
+                return string.IsNullOrWhiteSpace(message)
+                    ? "Dạ, mình chưa thực hiện được yêu cầu này. Bạn thử nói lại giúp mình nhé!"
+                    : "Dạ, " + message;
+            }
+
+            return action switch
+            {
+                "ORDER_ADDED" => BuildOrderAddedReply(node),
+                "STAFF_CALLED" => "Dạ, mình đã gửi yêu cầu gọi nhân viên đến bàn của bạn rồi ạ!",
+                "OPEN_PAYMENT" => "Dạ, mình đã gửi yêu cầu thanh toán đến thu ngân rồi ạ. Bạn chờ nhân viên hỗ trợ nhé!",
+                "SUGGEST_ITEMS" => "Dạ, mình đã tìm một số món phù hợp. Bạn xem các gợi ý bên dưới và chọn món mình thích nhé!",
+                _ => "Dạ, mình đã tiếp nhận yêu cầu của bạn. Bạn cần mình hỗ trợ thêm gì không ạ?"
+            };
+        }
+
+        private static string BuildOrderAddedReply(JsonNode? node)
+        {
+            string name = node?["tenSanPham"]?.GetValue<string>() ?? "món bạn chọn";
+            int quantity = node?["soLuong"]?.GetValue<int>() ?? 1;
+            string size = node?["size"]?.GetValue<string>() ?? "";
+            string sizeText = string.IsNullOrWhiteSpace(size) ? "" : $" size {size}";
+
+            return $"Dạ, mình đã thêm {quantity} {name}{sizeText} vào hóa đơn bàn rồi ạ. Bạn cần gọi thêm món gì không?";
+        }
+
         // 1. Mở trang đặt món từ QR: /DatMon?maBan=1&token=...
         public async Task<IActionResult> Index(int? maBan, string? token)
         {
@@ -418,6 +463,8 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
 
                 string finalReply = "";
+                string voiceToolReply = "";
+
                 for (int turn = 0; turn < 3; turn++)
                 {
                     var payload = new JsonObject
@@ -430,12 +477,25 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         ["tools"] = JsonNode.Parse(toolsDeclaration.ToJsonString()),
                         ["generationConfig"] = new JsonObject
                         {
-                            ["temperature"] = 0.4
+                            // LOW giảm thời gian suy luận cho các tác vụ gọi món đơn giản.
+                            ["thinkingConfig"] = new JsonObject
+                            {
+                                ["thinkingLevel"] = "LOW"
+                            }
                         }
                     };
 
+                    var requestTimer = System.Diagnostics.Stopwatch.StartNew();
                     var httpRes = await _httpClient.PostAsync(endpoint, new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"));
                     string rawJson = await httpRes.Content.ReadAsStringAsync();
+                    requestTimer.Stop();
+
+                    _logger.LogInformation(
+                        "Gemini request completed. Turn={Turn}, DurationMs={DurationMs}, HTTP={StatusCode}, HasAudio={HasAudio}",
+                        turn + 1,
+                        requestTimer.ElapsedMilliseconds,
+                        (int)httpRes.StatusCode,
+                        audioBytes != null);
 
                     if (!httpRes.IsSuccessStatusCode)
                     {
@@ -503,13 +563,40 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                             clientAction = exec.Action;
                         }
 
+                        if (audioBytes != null && !string.IsNullOrEmpty(exec.Action) && exec.Action != "NONE")
+                        {
+                            voiceToolReply = BuildVoiceToolReply(exec.Action, exec.Result);
+                        }
+
+                        var functionResponse = new JsonObject
+                        {
+                            ["name"] = fnName,
+                            ["response"] = JsonNode.Parse(JsonSerializer.Serialize(exec.Result))
+                        };
+
+                        // Gemini 3.8 Flash yêu cầu FunctionResponse khớp ID của FunctionCall khi ID được trả về.
+                        string? functionCallId = fc["id"]?.GetValue<string>();
+                        if (!string.IsNullOrWhiteSpace(functionCallId))
+                        {
+                            functionResponse["id"] = functionCallId;
+                        }
+
                         functionResponseParts.Add(new JsonObject
                         {
-                            ["functionResponse"] = new JsonObject
-                            {
-                                ["name"] = fnName,
-                                ["response"] = JsonNode.Parse(JsonSerializer.Serialize(exec.Result))
-                            }
+                            ["functionResponse"] = functionResponse
+                        });
+                    }
+
+                    // Với thoại và tool nghiệp vụ đã chạy thành công, trả lời ngay bằng mẫu ngắn.
+                    // Không gọi Gemini lượt thứ hai chỉ để viết lại kết quả tool.
+                    if (audioBytes != null && !string.IsNullOrWhiteSpace(voiceToolReply))
+                    {
+                        return Ok(new
+                        {
+                            transcript = "",
+                            reply = voiceToolReply,
+                            action = clientAction,
+                            suggestedItems = suggestedItems
                         });
                     }
 
@@ -541,10 +628,18 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                 if (audioBytes != null)
                 {
+                    string voiceError = ex switch
+                    {
+                        TaskCanceledException => "Gemini phản hồi quá thời gian. Bạn thử lại sau ít giây nhé!",
+                        HttpRequestException => "Không kết nối được với Gemini. Bạn kiểm tra kết nối mạng rồi thử lại nhé!",
+                        JsonException => "Gemini trả về dữ liệu chưa đúng định dạng. Bạn thử nói lại nhé!",
+                        _ => "Robot gặp lỗi khi xử lý yêu cầu. Bạn thử lại hoặc nhập tin nhắn bên dưới nhé!"
+                    };
+
                     return Ok(new
                     {
                         transcript = "",
-                        reply = "Mình chưa xử lý được giọng nói lần này. Bạn thử nói lại câu ngắn hơn nhé!",
+                        reply = voiceError,
                         action = "NONE",
                         suggestedItems = Array.Empty<object>()
                     });
