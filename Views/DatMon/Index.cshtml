@@ -1249,6 +1249,8 @@
     let micSource = null;
     let pcmChunks = [];
     let isListening = false;
+    let isStartingVoice = false;
+    let isSendingVoice = false;
     let autoStopTimer = null;
 
     function unlockiOSSpeech() {
@@ -1292,27 +1294,44 @@
     async function toggleVoiceRecognition() {
         unlockiOSSpeech();
 
+        // Tránh người dùng chạm liên tục làm mở nhiều phiên ghi âm.
+        if (isStartingVoice || isSendingVoice) return;
+
         if (isListening) {
-            stopAndSendWav();
+            await stopAndSendWav();
             return;
         }
 
         const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
         if (location.protocol !== 'https:' && !isLocalhost) {
-            document.getElementById('robotSpeechText').innerHTML =
-                'Trình duyệt chặn Micro khi chạy qua HTTP. Hãy mở bằng <strong>HTTPS</strong> nhé!';
+            document.getElementById('robotSpeechText').textContent =
+                'Trình duyệt chỉ cho phép sử dụng micro trên HTTPS hoặc localhost. Hãy mở website bằng HTTPS nhé!';
             return;
         }
 
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            document.getElementById('robotSpeechText').innerHTML =
-                'Trình duyệt này chưa hỗ trợ Micro. Bạn hãy nhập tin nhắn bên dưới nhé!';
+            document.getElementById('robotSpeechText').textContent =
+                'Trình duyệt này chưa hỗ trợ micro. Bạn hãy nhập tin nhắn bên dưới nhé!';
             return;
         }
 
+        isStartingVoice = true;
+
         try {
-            micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            micStream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                    channelCount: 1,
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true
+                }
+            });
+
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) {
+                throw new Error('Trình duyệt không hỗ trợ AudioContext.');
+            }
+
             audioCtx = new AudioContextClass();
             if (audioCtx.state === 'suspended') {
                 await audioCtx.resume();
@@ -1324,82 +1343,207 @@
 
             scriptProcessor.onaudioprocess = (e) => {
                 if (!isListening) return;
+
                 const input = e.inputBuffer.getChannelData(0);
                 pcmChunks.push(new Float32Array(input));
             };
 
             micSource.connect(scriptProcessor);
+            // ScriptProcessor cần nối vào destination để callback xử lý âm thanh hoạt động.
+            // Đầu ra của ScriptProcessor không phát lại tiếng micro vì buffer output để im lặng.
             scriptProcessor.connect(audioCtx.destination);
 
             isListening = true;
             setRobotPose('listening');
-            document.getElementById('robotSpeechText').innerHTML =
-                '<span class="text-primary fw-semibold"><i class="bi bi-mic-fill me-1"></i>Mình đang nghe đây... Nói xong bạn chạm lại vào mình nhé!</span>';
+            document.getElementById('robotSpeechText').textContent =
+                'Mình đang nghe đây... Bạn nói xong hãy chạm lại vào robot để gửi nhé!';
 
+            console.log('[VOICE START]', {
+                sampleRate: audioCtx.sampleRate,
+                audioTracks: micStream.getAudioTracks().map(track => track.getSettings())
+            });
+
+            // Tự động dừng sau 20 giây nếu khách không chạm lần thứ hai.
             autoStopTimer = setTimeout(() => {
                 if (isListening) stopAndSendWav();
-            }, 10000);
+            }, 20000);
         } catch (err) {
+            console.error('[VOICE START ERROR]', err);
             isListening = false;
+
+            if (scriptProcessor) {
+                scriptProcessor.onaudioprocess = null;
+                scriptProcessor.disconnect();
+                scriptProcessor = null;
+            }
+            if (micSource) {
+                micSource.disconnect();
+                micSource = null;
+            }
+            if (micStream) {
+                micStream.getTracks().forEach(track => track.stop());
+                micStream = null;
+            }
+            if (audioCtx) {
+                await audioCtx.close().catch(() => {});
+                audioCtx = null;
+            }
+
             setRobotPose('idle');
-            document.getElementById('robotSpeechText').innerHTML =
-                'Bạn chưa cấp quyền <strong>Micro</strong> cho trình duyệt. Hãy bấm biểu tượng thanh địa chỉ và chọn <strong>Cho phép Micrô</strong> nhé!';
+
+            let message = 'Không thể khởi động micro.';
+            if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
+                message = 'Bạn hãy cấp quyền sử dụng micro cho trình duyệt trong phần cài đặt trang web nhé!';
+            } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+                message = 'Không tìm thấy micro trên thiết bị của bạn.';
+            } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+                message = 'Micro đang bị ứng dụng khác sử dụng hoặc không thể khởi động.';
+            } else if (err.name === 'OverconstrainedError') {
+                message = 'Thiết bị không đáp ứng được cấu hình micro. Hãy thử chọn micro khác.';
+            } else {
+                message = 'Lỗi micro: ' + (err.message || err.name || 'Không xác định');
+            }
+
+            document.getElementById('robotSpeechText').textContent = message;
+        } finally {
+            isStartingVoice = false;
         }
     }
 
     async function stopAndSendWav() {
+        if (!isListening || isSendingVoice) return;
+
         isListening = false;
+        isSendingVoice = true;
         clearTimeout(autoStopTimer);
 
-        const sampleRate = audioCtx ? audioCtx.sampleRate : 44100;
-        if (scriptProcessor) { scriptProcessor.disconnect(); scriptProcessor = null; }
-        if (micSource) { micSource.disconnect(); micSource = null; }
-        if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
-        if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+        // Lấy sample rate trước khi đóng AudioContext.
+        const sampleRate = audioCtx ? audioCtx.sampleRate : 48000;
+
+        if (scriptProcessor) {
+            scriptProcessor.onaudioprocess = null;
+            scriptProcessor.disconnect();
+            scriptProcessor = null;
+        }
+        if (micSource) {
+            micSource.disconnect();
+            micSource = null;
+        }
+        if (micStream) {
+            micStream.getTracks().forEach(track => track.stop());
+            micStream = null;
+        }
+        if (audioCtx) {
+            await audioCtx.close().catch(() => {});
+            audioCtx = null;
+        }
+
+        // Đo mức tín hiệu để phân biệt file có tiếng và file gần như im lặng.
+        const sampleCount = pcmChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+        let peak = 0;
+        let sumSquares = 0;
+
+        for (const chunk of pcmChunks) {
+            for (const value of chunk) {
+                const absValue = Math.abs(value);
+                if (absValue > peak) peak = absValue;
+                sumSquares += value * value;
+            }
+        }
+
+        const rms = sampleCount > 0 ? Math.sqrt(sumSquares / sampleCount) : 0;
+        const duration = sampleRate > 0 ? sampleCount / sampleRate : 0;
+
+        console.log('[VOICE DEBUG]', {
+            sampleRate,
+            sampleCount,
+            durationSeconds: Number(duration.toFixed(2)),
+            peak: Number(peak.toFixed(6)),
+            rms: Number(rms.toFixed(6))
+        });
+
+        if (sampleCount === 0 || duration < 0.25 || peak < 0.0005) {
+            pcmChunks = [];
+            setRobotPose('idle');
+            document.getElementById('robotSpeechText').textContent =
+                'Mình chưa thu được giọng nói rõ ràng. Bạn kiểm tra micro, nói gần điện thoại hơn và thử lại nhé!';
+            isSendingVoice = false;
+            return;
+        }
 
         const wavBlob = encodeWav16k(pcmChunks, sampleRate);
         pcmChunks = [];
 
-        if (!wavBlob || wavBlob.size < 2000) {
+        if (!wavBlob || wavBlob.size < 1000) {
             setRobotPose('idle');
             document.getElementById('robotSpeechText').textContent =
-                'Mình chưa nghe kịp câu của bạn, chạm vào mình để nói lại nhé!';
+                'Âm thanh thu được chưa đủ để nhận diện. Bạn hãy nói lại nhé!';
+            isSendingVoice = false;
             return;
         }
 
-        await sendAudioToRobot(wavBlob);
+        console.log('[VOICE WAV]', {
+            sizeBytes: wavBlob.size,
+            mimeType: wavBlob.type
+        });
+
+        try {
+            await sendAudioToRobot(wavBlob);
+        } finally {
+            isSendingVoice = false;
+        }
     }
 
     function encodeWav16k(chunks, inputSampleRate) {
-        let totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
-        if (totalLen === 0) return null;
+        const totalLen = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+        if (totalLen === 0 || inputSampleRate < 16000) return null;
 
-        let merged = new Float32Array(totalLen);
+        // Gộp các block PCM từ micro.
+        const merged = new Float32Array(totalLen);
         let offset = 0;
-        for (let c of chunks) {
-            merged.set(c, offset);
-            offset += c.length;
+        for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.length;
         }
 
+        // Hạ mẫu về 16 kHz bằng trung bình từng khoảng mẫu.
         const targetRate = 16000;
         const ratio = inputSampleRate / targetRate;
-        const newLen = Math.round(merged.length / ratio);
+        const newLen = Math.floor(merged.length / ratio);
+        if (newLen <= 0) return null;
+
         const downsampled = new Float32Array(newLen);
         for (let i = 0; i < newLen; i++) {
-            downsampled[i] = merged[Math.min(merged.length - 1, Math.round(i * ratio))];
+            const start = Math.floor(i * ratio);
+            const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+            let sum = 0;
+            let count = 0;
+
+            for (let j = start; j < end; j++) {
+                sum += merged[j];
+                count++;
+            }
+
+            downsampled[i] = count > 0 ? sum / count : 0;
         }
 
+        // Đóng gói PCM mono 16-bit little-endian thành WAV.
         const buffer = new ArrayBuffer(44 + downsampled.length * 2);
         const view = new DataView(buffer);
-        const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+
+        const writeStr = (position, value) => {
+            for (let i = 0; i < value.length; i++) {
+                view.setUint8(position + i, value.charCodeAt(i));
+            }
+        };
 
         writeStr(0, 'RIFF');
         view.setUint32(4, 36 + downsampled.length * 2, true);
         writeStr(8, 'WAVE');
         writeStr(12, 'fmt ');
         view.setUint32(16, 16, true);
-        view.setUint16(20, 1, true);
-        view.setUint16(22, 1, true);
+        view.setUint16(20, 1, true); // PCM
+        view.setUint16(22, 1, true); // Mono
         view.setUint32(24, targetRate, true);
         view.setUint32(28, targetRate * 2, true);
         view.setUint16(32, 2, true);
@@ -1407,11 +1551,17 @@
         writeStr(36, 'data');
         view.setUint32(40, downsampled.length * 2, true);
 
-        let idx = 44;
-        for (let i = 0; i < downsampled.length; i++, idx += 2) {
-            let s = Math.max(-1, Math.min(1, downsampled[i]));
-            view.setInt16(idx, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+        let dataOffset = 44;
+        for (const sample of downsampled) {
+            const value = Math.max(-1, Math.min(1, sample));
+            view.setInt16(
+                dataOffset,
+                value < 0 ? value * 0x8000 : value * 0x7FFF,
+                true
+            );
+            dataOffset += 2;
         }
+
         return new Blob([view], { type: 'audio/wav' });
     }
 
@@ -1473,24 +1623,38 @@
 
     async function sendAudioToRobot(wavBlob) {
         setRobotPose('thinking');
-        document.getElementById('robotSpeechText').innerHTML =
-            '<span>Mình đang nghe và kiểm tra thực đơn cho bạn nhé...</span>';
+        document.getElementById('robotSpeechText').textContent =
+            'Mình đang gửi âm thanh và nhận diện lời nói cho bạn nhé...';
 
         const formData = new FormData();
         formData.append('audio', wavBlob, 'voice.wav');
-        formData.append('maBan', maBanHienTai);
+        formData.append('maBan', String(maBanHienTai));
 
         try {
             const res = await fetch('/DatMon/TuVanRobotGiongNoi', {
                 method: 'POST',
                 body: formData
             });
+
+            if (!res.ok) {
+                const errorBody = await res.text();
+                console.error('[VOICE SERVER ERROR]', res.status, errorBody);
+                throw new Error('Máy chủ trả về HTTP ' + res.status);
+            }
+
             const data = await res.json();
+            console.log('[VOICE SERVER RESPONSE]', data);
+
+            if (!data || typeof data.reply !== 'string') {
+                throw new Error('Phản hồi từ máy chủ không đúng định dạng.');
+            }
+
             handleRobotResponse(data);
         } catch (err) {
+            console.error('[VOICE SEND ERROR]', err);
             setRobotPose('idle');
             document.getElementById('robotSpeechText').textContent =
-                'Kết nối hơi chậm một chút, bạn chạm lại vào mình và nói lại nhé!';
+                'Không gửi hoặc xử lý được âm thanh. Bạn kiểm tra kết nối và thử lại nhé!';
         }
     }
 
