@@ -63,14 +63,14 @@ namespace CoffeeAgent.Controllers
                    Encoding.ASCII.GetString(data, 8, 4) == "WAVE";
         }
 
-        // Dùng Flash-Lite cho transcription qua generateContent.
-        // gemini-3.5-transcribe đã có báo cáo trả HTTP 200 nhưng parts rỗng trên REST.
-        private const string VoiceTranscriptionModel = "gemini-3.5-flash-lite";
+        // Dedicated speech-to-text model. This model uses the Interactions API,
+        // not the generateContent endpoint.
+        private const string VoiceTranscriptionModel = "gemini-transcribe-1";
 
         private static List<string> BuildCafeVocabulary(List<SanPham> sanPhams)
         {
-            // Tên món thực tế trong cơ sở dữ liệu được ưu tiên cao nhất.
-            var terms = sanPhams
+            // Use actual menu names as custom vocabulary to bias recognition toward cafe terms.
+            return sanPhams
                 .Select(s => (s.TenSanPham ?? "").Trim())
                 .Where(s => s.Length >= 2)
                 .Concat(sanPhams
@@ -78,64 +78,14 @@ namespace CoffeeAgent.Controllers
                     .Where(s => s.Length >= 2))
                 .Concat(new[]
                 {
-                    "bạc xỉu", "cà phê sữa", "cà phê đen", "espresso", "americano",
-                    "latte", "cappuccino", "matcha", "trà đào", "trà sữa",
-                    "trân châu", "kem cheese"
+                    "bạc xỉu", "bạc xỉu ít đá", "cà phê sữa", "cà phê đen",
+                    "espresso", "americano", "latte", "cappuccino", "matcha",
+                    "trà đào", "trà sữa", "trân châu", "kem cheese", "ít đường",
+                    "ít đá", "không đường", "size S", "size M", "size L"
                 })
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Take(100)
                 .ToList();
-
-            return terms;
-        }
-
-        private static string NormalizeVietnameseForMatch(string? value)
-        {
-            if (string.IsNullOrWhiteSpace(value)) return "";
-
-            string decomposed = value
-                .ToLowerInvariant()
-                .Replace('đ', 'd')
-                .Normalize(NormalizationForm.FormD);
-
-            var builder = new StringBuilder(decomposed.Length);
-            foreach (char ch in decomposed)
-            {
-                if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
-                    builder.Append(ch);
-            }
-
-            return Regex.Replace(builder.ToString(), @"[^a-z0-9]+", " ").Trim();
-        }
-
-        private static bool TranscriptClearlyNamesProduct(
-            string transcript,
-            SanPham selectedProduct,
-            List<SanPham> sanPhams)
-        {
-            string normalizedTranscript = " " + NormalizeVietnameseForMatch(transcript) + " ";
-            if (normalizedTranscript.Trim().Length == 0) return false;
-
-            var mentionedProducts = sanPhams
-                .Select(product => new
-                {
-                    Product = product,
-                    NormalizedName = NormalizeVietnameseForMatch(product.TenSanPham)
-                })
-                .Where(x => x.NormalizedName.Length >= 3 &&
-                            normalizedTranscript.Contains(" " + x.NormalizedName + " ", StringComparison.Ordinal))
-                .ToList();
-
-            if (mentionedProducts.Count == 0) return false;
-
-            // Nếu tên món này là tiền tố của tên món khác thì ưu tiên tên đầy đủ, cụ thể nhất.
-            int longestName = mentionedProducts.Max(x => x.NormalizedName.Length);
-            var mostSpecific = mentionedProducts
-                .Where(x => x.NormalizedName.Length == longestName)
-                .ToList();
-
-            return mostSpecific.Count == 1 &&
-                   mostSpecific[0].Product.MaSanPham == selectedProduct.MaSanPham;
         }
 
         private async Task<string> TranscribeVietnameseAudioAsync(
@@ -143,107 +93,197 @@ namespace CoffeeAgent.Controllers
             List<SanPham> sanPhams,
             string apiKey)
         {
-            // Flash-Lite không dùng audioTranscriptionConfig của model Transcribe chuyên biệt.
-            // Đưa danh sách từ vựng quán vào prompt để giảm nhầm tên món.
-            var vocabulary = BuildCafeVocabulary(sanPhams);
-            string vocabularyText = string.Join(", ", vocabulary);
+            // Gemini Transcribe 1's documented REST flow is:
+            // Files API resumable upload -> Interactions API -> steps[].content[].text.
+            string uploadStartUrl =
+                "https://generativelanguage.googleapis.com/upload/v1beta/files?key=" +
+                Uri.EscapeDataString(apiKey);
 
-            string endpoint =
-                $"https://generativelanguage.googleapis.com/v1beta/models/{VoiceTranscriptionModel}:generateContent?key={apiKey}";
-
-            string instruction =
-                "Hãy nghe đoạn âm thanh và CHÉP LẠI NGUYÊN VĂN đúng những gì khách vừa nói bằng tiếng Việt. " +
-                "Đây là hội thoại gọi món tại quán cà phê. Ưu tiên nghe chính xác tên món, số lượng, size, mức đường, mức đá và topping. " +
-                "Không tự sửa câu, không đoán món, không tư vấn, không thêm lời chào và không trả lời yêu cầu. " +
-                "Danh sách tên món và từ chuyên ngành có thể xuất hiện trong thực đơn: " + vocabularyText + ". " +
-                "Chỉ trả về đúng lời nói đã nghe. Nếu âm thanh không có lời nói rõ ràng thì trả về chuỗi rỗng.";
-
-            var payload = new JsonObject
-            {
-                ["contents"] = new JsonArray
+            using var startRequest = new HttpRequestMessage(HttpMethod.Post, uploadStartUrl);
+            startRequest.Headers.TryAddWithoutValidation("X-Goog-Upload-Protocol", "resumable");
+            startRequest.Headers.TryAddWithoutValidation("X-Goog-Upload-Command", "start");
+            startRequest.Headers.TryAddWithoutValidation("X-Goog-Upload-Header-Content-Length", audioBytes.Length.ToString(CultureInfo.InvariantCulture));
+            startRequest.Headers.TryAddWithoutValidation("X-Goog-Upload-Header-Content-Type", "audio/wav");
+            startRequest.Content = new StringContent(
+                new JsonObject
                 {
-                    new JsonObject
+                    ["file"] = new JsonObject
                     {
-                        ["role"] = "user",
-                        ["parts"] = new JsonArray
-                        {
-                            new JsonObject
-                            {
-                                ["inline_data"] = new JsonObject
-                                {
-                                    ["mime_type"] = "audio/wav",
-                                    ["data"] = Convert.ToBase64String(audioBytes)
-                                }
-                            },
-                            new JsonObject { ["text"] = instruction }
-                        }
+                        ["display_name"] = "coffeeagent-voice-" + Guid.NewGuid().ToString("N") + ".wav"
                     }
-                },
-                ["generationConfig"] = new JsonObject
-                {
-                    ["temperature"] = 0.0,
-                    ["maxOutputTokens"] = 256
-                }
-            };
+                }.ToJsonString(),
+                Encoding.UTF8,
+                "application/json");
 
-            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
-            {
-                Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
-            };
+            var uploadStartTimer = System.Diagnostics.Stopwatch.StartNew();
+            using var startResponse = await _httpClient.SendAsync(startRequest);
+            string startRaw = await startResponse.Content.ReadAsStringAsync();
+            uploadStartTimer.Stop();
 
-            var timer = System.Diagnostics.Stopwatch.StartNew();
-            using var response = await _httpClient.SendAsync(request);
-            string raw = await response.Content.ReadAsStringAsync();
-            timer.Stop();
-
-            _logger.LogInformation(
-                "Gemini audio transcription completed. Model={Model}, DurationMs={DurationMs}, HTTP={StatusCode}, VocabularyCount={VocabularyCount}, AudioBytes={AudioBytes}",
-                VoiceTranscriptionModel,
-                timer.ElapsedMilliseconds,
-                (int)response.StatusCode,
-                vocabulary.Count,
-                audioBytes.Length);
-
-            if (!response.IsSuccessStatusCode)
+            if (!startResponse.IsSuccessStatusCode)
             {
                 _logger.LogWarning(
-                    "Gemini audio transcription failed. HTTP={StatusCode}. Response={Response}",
-                    (int)response.StatusCode,
-                    raw);
+                    "Gemini file upload start failed. HTTP={StatusCode}, DurationMs={DurationMs}, Response={Response}",
+                    (int)startResponse.StatusCode,
+                    uploadStartTimer.ElapsedMilliseconds,
+                    startRaw);
                 throw new HttpRequestException(
-                    $"Gemini audio transcription trả HTTP {(int)response.StatusCode}: {raw}");
+                    $"Gemini file upload start returned HTTP {(int)startResponse.StatusCode}: {startRaw}");
             }
 
-            JsonNode? doc;
+            if (!startResponse.Headers.TryGetValues("X-Goog-Upload-URL", out var uploadUrlValues))
+            {
+                _logger.LogWarning("Gemini file upload start did not return X-Goog-Upload-URL. Response={Response}", startRaw);
+                throw new HttpRequestException("Gemini Files API không trả về URL tải tệp lên.");
+            }
+
+            string? uploadUrl = uploadUrlValues.FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(uploadUrl))
+                throw new HttpRequestException("Gemini Files API trả về upload URL rỗng.");
+
+            using var uploadRequest = new HttpRequestMessage(HttpMethod.Post, uploadUrl);
+            uploadRequest.Headers.TryAddWithoutValidation("X-Goog-Upload-Offset", "0");
+            uploadRequest.Headers.TryAddWithoutValidation("X-Goog-Upload-Command", "upload, finalize");
+            uploadRequest.Content = new ByteArrayContent(audioBytes);
+            uploadRequest.Content.Headers.ContentType =
+                System.Net.Http.Headers.MediaTypeHeaderValue.Parse("audio/wav");
+
+            var fileUploadTimer = System.Diagnostics.Stopwatch.StartNew();
+            using var fileUploadResponse = await _httpClient.SendAsync(uploadRequest);
+            string fileUploadRaw = await fileUploadResponse.Content.ReadAsStringAsync();
+            fileUploadTimer.Stop();
+
+            if (!fileUploadResponse.IsSuccessStatusCode)
+            {
+                _logger.LogWarning(
+                    "Gemini audio file upload failed. HTTP={StatusCode}, DurationMs={DurationMs}, Response={Response}",
+                    (int)fileUploadResponse.StatusCode,
+                    fileUploadTimer.ElapsedMilliseconds,
+                    fileUploadRaw);
+                throw new HttpRequestException(
+                    $"Gemini audio file upload returned HTTP {(int)fileUploadResponse.StatusCode}: {fileUploadRaw}");
+            }
+
+            JsonNode? fileInfo;
             try
             {
-                doc = JsonNode.Parse(raw);
+                fileInfo = JsonNode.Parse(fileUploadRaw);
             }
             catch (JsonException ex)
             {
-                _logger.LogError(ex, "Gemini returned invalid JSON for audio transcription. Response={Response}", raw);
-                return "";
+                _logger.LogError(ex, "Gemini Files API returned invalid JSON. Response={Response}", fileUploadRaw);
+                throw;
             }
 
-            var parts = doc?["candidates"]?[0]?["content"]?["parts"] as JsonArray;
-            if (parts == null || parts.Count == 0)
+            string? fileUri = fileInfo?["file"]?["uri"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(fileUri))
+            {
+                _logger.LogWarning("Gemini Files API response did not contain file.uri. Response={Response}", fileUploadRaw);
+                throw new HttpRequestException("Gemini Files API không trả về file URI.");
+            }
+
+            var customVocabulary = new JsonArray();
+            foreach (string term in BuildCafeVocabulary(sanPhams))
+                customVocabulary.Add(term);
+
+            var interactionPayload = new JsonObject
+            {
+                ["model"] = VoiceTranscriptionModel,
+                ["input"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["type"] = "audio",
+                        ["uri"] = fileUri,
+                        ["mime_type"] = "audio/wav"
+                    }
+                },
+                ["generation_config"] = new JsonObject
+                {
+                    ["transcription_config"] = new JsonObject
+                    {
+                        ["language_codes"] = new JsonArray { "vi-VN" },
+                        ["custom_vocabulary"] = customVocabulary,
+                        ["mode"] = new JsonObject { ["type"] = "verbatim" }
+                    }
+                }
+            };
+
+            using var interactionRequest = new HttpRequestMessage(
+                HttpMethod.Post,
+                "https://generativelanguage.googleapis.com/v1beta/interactions");
+            interactionRequest.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+            interactionRequest.Content = new StringContent(
+                interactionPayload.ToJsonString(),
+                Encoding.UTF8,
+                "application/json");
+
+            var transcriptionTimer = System.Diagnostics.Stopwatch.StartNew();
+            using var interactionResponse = await _httpClient.SendAsync(interactionRequest);
+            string interactionRaw = await interactionResponse.Content.ReadAsStringAsync();
+            transcriptionTimer.Stop();
+
+            _logger.LogInformation(
+                "Gemini Transcribe 1 completed. Model={Model}, HTTP={StatusCode}, DurationMs={DurationMs}, AudioBytes={AudioBytes}, VocabularyCount={VocabularyCount}",
+                VoiceTranscriptionModel,
+                (int)interactionResponse.StatusCode,
+                transcriptionTimer.ElapsedMilliseconds,
+                audioBytes.Length,
+                customVocabulary.Count);
+
+            if (!interactionResponse.IsSuccessStatusCode)
             {
                 _logger.LogWarning(
-                    "Gemini returned HTTP success but no transcription parts. FinishReason={FinishReason}. Response={Response}",
-                    doc?["candidates"]?[0]?["finishReason"]?.GetValue<string>(),
-                    raw);
-                return "";
+                    "Gemini Transcribe 1 request failed. HTTP={StatusCode}. Response={Response}",
+                    (int)interactionResponse.StatusCode,
+                    interactionRaw);
+                throw new HttpRequestException(
+                    $"Gemini Transcribe 1 returned HTTP {(int)interactionResponse.StatusCode}: {interactionRaw}");
             }
 
-            var transcriptParts = new List<string>();
-            foreach (var part in parts)
+            JsonNode? interactionDoc;
+            try
             {
-                string? transcriptPart =
-                    part?["text"]?.GetValue<string>() ??
-                    part?["audioTranscription"]?["text"]?.GetValue<string>();
+                interactionDoc = JsonNode.Parse(interactionRaw);
+            }
+            catch (JsonException ex)
+            {
+                _logger.LogError(ex, "Gemini Interactions API returned invalid JSON. Response={Response}", interactionRaw);
+                throw;
+            }
 
-                if (!string.IsNullOrWhiteSpace(transcriptPart))
-                    transcriptParts.Add(transcriptPart.Trim());
+            string status = interactionDoc?["status"]?.GetValue<string>() ?? "";
+            var steps = interactionDoc?["steps"] as JsonArray;
+            var transcriptParts = new List<string>();
+
+            if (steps != null)
+            {
+                foreach (var step in steps)
+                {
+                    if (!string.Equals(
+                        step?["type"]?.GetValue<string>(),
+                        "model_output",
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (step?["content"] is not JsonArray contentParts)
+                        continue;
+
+                    foreach (var contentPart in contentParts)
+                    {
+                        if (string.Equals(
+                            contentPart?["type"]?.GetValue<string>(),
+                            "text",
+                            StringComparison.OrdinalIgnoreCase))
+                        {
+                            string? text = contentPart?["text"]?.GetValue<string>();
+                            if (!string.IsNullOrWhiteSpace(text))
+                                transcriptParts.Add(text.Trim());
+                        }
+                    }
+                }
             }
 
             string transcript = Regex.Replace(
@@ -254,8 +294,16 @@ namespace CoffeeAgent.Controllers
             if (string.IsNullOrWhiteSpace(transcript))
             {
                 _logger.LogWarning(
-                    "Gemini returned parts without transcript text. Response={Response}",
-                    raw);
+                    "Gemini Transcribe 1 returned no text. Status={Status}, Response={Response}",
+                    status,
+                    interactionRaw);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "Gemini Transcribe 1 transcript received. Length={TranscriptLength}, Transcript={Transcript}",
+                    transcript.Length,
+                    transcript);
             }
 
             return transcript;
@@ -1032,6 +1080,74 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 items = matched.Select(s => new { s.MaSanPham, s.TenSanPham, Gia = s.DonGia })
             };
             return (result, "SUGGEST_ITEMS");
+        }
+
+        // Chuẩn hóa văn bản tiếng Việt để so khớp tên món, bỏ dấu và dấu câu.
+        // Ví dụ: "Bạc xỉu" và "bac xiu" được đưa về cùng một dạng.
+        private static string NormalizeProductText(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return string.Empty;
+
+            string decomposed = value.Trim()
+                .ToLowerInvariant()
+                .Replace('đ', 'd')
+                .Normalize(NormalizationForm.FormD);
+
+            var builder = new StringBuilder(decomposed.Length);
+
+            foreach (char ch in decomposed)
+            {
+                UnicodeCategory category = CharUnicodeInfo.GetUnicodeCategory(ch);
+                if (category == UnicodeCategory.NonSpacingMark)
+                    continue;
+
+                builder.Append(char.IsLetterOrDigit(ch) ? ch : ' ');
+            }
+
+            return Regex.Replace(builder.ToString(), @"\s+", " ").Trim();
+        }
+
+        // Chỉ chấp nhận món được nêu rõ trong transcript.
+        // Nếu transcript không gọi tên sản phẩm hoặc có nhiều tên món cạnh tranh,
+        // từ chối tạo bản nháp để tránh AI tự thay món.
+        private static bool TranscriptClearlyNamesProduct(
+            string transcript,
+            SanPham selectedProduct,
+            List<SanPham> sanPhams)
+        {
+            string normalizedTranscript = NormalizeProductText(transcript);
+            string selectedName = NormalizeProductText(selectedProduct.TenSanPham);
+
+            if (string.IsNullOrWhiteSpace(normalizedTranscript) ||
+                string.IsNullOrWhiteSpace(selectedName))
+            {
+                return false;
+            }
+
+            string paddedTranscript = " " + normalizedTranscript + " ";
+            if (!paddedTranscript.Contains(" " + selectedName + " ", StringComparison.Ordinal))
+                return false;
+
+            var namesMentioned = sanPhams
+                .Select(product => NormalizeProductText(product.TenSanPham))
+                .Where(name =>
+                    !string.IsNullOrWhiteSpace(name) &&
+                    paddedTranscript.Contains(" " + name + " ", StringComparison.Ordinal))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            if (namesMentioned.Count == 0)
+                return false;
+
+            int longestNameLength = namesMentioned.Max(name => name.Length);
+            var longestNames = namesMentioned
+                .Where(name => name.Length == longestNameLength)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            return longestNames.Count == 1 &&
+                   string.Equals(longestNames[0], selectedName, StringComparison.Ordinal);
         }
 
         private (object Result, string Action) ToolTaoDonChoXacNhan(
