@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -21,6 +22,11 @@ namespace CoffeeAgent.Controllers
         private readonly IConfiguration _config;
         private readonly ILogger<DatMonController> _logger;
         private static readonly HttpClient _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
+
+        // Bản nháp đặt món chỉ được lưu tạm trên server, chưa ghi vào hóa đơn.
+        // Token dùng một lần và tự hết hạn sau 3 phút.
+        private sealed record PendingRobotOrder(int MaBan, int MaSanPham, int SoLuong, string Size, string GhiChu, DateTime ExpiresAt);
+        private static readonly ConcurrentDictionary<string, PendingRobotOrder> PendingRobotOrders = new();
 
         public DatMonController(
             AppDbContext context,
@@ -84,11 +90,23 @@ namespace CoffeeAgent.Controllers
             return action switch
             {
                 "ORDER_ADDED" => BuildOrderAddedReply(node),
+                "ORDER_CONFIRMATION_REQUIRED" => BuildOrderConfirmationReply(node),
                 "STAFF_CALLED" => "Dạ, mình đã gửi yêu cầu gọi nhân viên đến bàn của bạn rồi ạ!",
                 "OPEN_PAYMENT" => "Dạ, mình đã gửi yêu cầu thanh toán đến thu ngân rồi ạ. Bạn chờ nhân viên hỗ trợ nhé!",
                 "SUGGEST_ITEMS" => "Dạ, mình đã tìm một số món phù hợp. Bạn xem các gợi ý bên dưới và chọn món mình thích nhé!",
                 _ => "Dạ, mình đã tiếp nhận yêu cầu của bạn. Bạn cần mình hỗ trợ thêm gì không ạ?"
             };
+        }
+
+        private static string BuildOrderConfirmationReply(JsonNode? node)
+        {
+            string name = node?["tenSanPham"]?.GetValue<string>() ?? "món bạn chọn";
+            int quantity = node?["soLuong"]?.GetValue<int>() ?? 1;
+            string size = node?["size"]?.GetValue<string>() ?? "";
+            string note = node?["ghiChu"]?.GetValue<string>() ?? "";
+            string sizeText = string.IsNullOrWhiteSpace(size) ? "" : $" size {size}";
+            string noteText = string.IsNullOrWhiteSpace(note) ? "" : $", {note}";
+            return $"Dạ, mình nghe bạn muốn đặt {quantity} {name}{sizeText}{noteText}. Bạn kiểm tra lại và nhấn Đúng, thêm vào đơn nếu thông tin đã chính xác nhé!";
         }
 
         private static string BuildOrderAddedReply(JsonNode? node)
@@ -217,8 +235,81 @@ namespace CoffeeAgent.Controllers
             return await XuLyAiAgent(ban, maBan, sanPhams, apiKey, model, textInput: msg);
         }
 
-        // 3B. API AI AGENT ROBOT BARISTA
-        // Gửi audio trực tiếp vào Gemini cùng Function Calling để bỏ lượt gọi STT riêng.
+        // API xác nhận bản nháp đặt món. Chỉ endpoint này mới ghi món vào hóa đơn.
+        [HttpPost]
+        public async Task<IActionResult> XacNhanDonRobot([FromBody] RobotOrderConfirmationRequest req)
+        {
+            if (req == null || string.IsNullOrWhiteSpace(req.Token))
+                return BadRequest(new { success = false, reply = "Không tìm thấy đơn cần xác nhận.", action = "NONE" });
+
+            if (!PendingRobotOrders.TryGetValue(req.Token, out var draft))
+                return BadRequest(new { success = false, reply = "Yêu cầu xác nhận đã hết hạn. Bạn vui lòng gọi món lại nhé!", action = "NONE" });
+
+            if (draft.ExpiresAt < DateTime.UtcNow)
+            {
+                PendingRobotOrders.TryRemove(req.Token, out _);
+                return BadRequest(new { success = false, reply = "Yêu cầu xác nhận đã hết hạn. Bạn vui lòng gọi món lại nhé!", action = "NONE" });
+            }
+
+            if (draft.MaBan != req.MaBan)
+                return BadRequest(new { success = false, reply = "Đơn xác nhận không thuộc bàn hiện tại.", action = "NONE" });
+
+            // Xóa token trước khi ghi đơn để không thể gửi lặp xác nhận.
+            if (!PendingRobotOrders.TryRemove(req.Token, out draft))
+                return BadRequest(new { success = false, reply = "Đơn này đã được xử lý hoặc đã hết hạn.", action = "NONE" });
+
+            var sanPhams = await _context.SanPhams
+                .Include(s => s.DanhMuc)
+                .Where(s => s.DangBan)
+                .ToListAsync();
+
+            if (!sanPhams.Any(s => s.MaSanPham == draft.MaSanPham))
+                return BadRequest(new { success = false, reply = "Món này hiện không còn được bán. Bạn chọn món khác nhé!", action = "NONE" });
+
+            var ban = await _context.Bans.FindAsync(draft.MaBan);
+            if (ban == null)
+                return NotFound(new { success = false, reply = "Không tìm thấy bàn đặt món.", action = "NONE" });
+
+            var args = new JsonObject
+            {
+                ["ma_san_pham"] = draft.MaSanPham,
+                ["so_luong"] = draft.SoLuong,
+                ["size"] = draft.Size,
+                ["ghi_chu"] = draft.GhiChu
+            };
+
+            var result = await ToolThemMonVaoBan(args, draft.MaBan, sanPhams);
+            bool added = result.Action == "ORDER_ADDED";
+            return StatusCode(added ? 200 : 400, new
+            {
+                success = added,
+                transcript = "",
+                reply = BuildVoiceToolReply(result.Action, result.Result),
+                action = result.Action,
+                suggestedItems = Array.Empty<object>(),
+                pendingOrder = (object?)null
+            });
+        }
+
+        // Hủy bản nháp nếu khách chọn "Không đúng, sửa lại".
+        [HttpPost]
+        public IActionResult HuyDonChoXacNhan([FromBody] RobotOrderConfirmationRequest req)
+        {
+            if (req != null && !string.IsNullOrWhiteSpace(req.Token) &&
+                PendingRobotOrders.TryGetValue(req.Token, out var draft) && draft.MaBan == req.MaBan)
+            {
+                PendingRobotOrders.TryRemove(req.Token, out _);
+            }
+
+            return Ok(new
+            {
+                success = true,
+                reply = "Dạ, mình chưa thêm món vào đơn. Bạn nói lại món muốn gọi nhé!",
+                action = "NONE",
+                suggestedItems = Array.Empty<object>()
+            });
+        }
+
         [HttpPost]
         [RequestSizeLimit(12 * 1024 * 1024)]
         public async Task<IActionResult> TuVanRobotGiongNoi(
@@ -358,16 +449,17 @@ namespace CoffeeAgent.Controllers
                 string voiceRules = audioBytes != null
                     ? @"7. Khách đang giao tiếp bằng giọng nói. Hãy nghe TOÀN BỘ câu nói trước khi xác định ý định; không đoán từ một vài từ đầu câu.
 8. Nếu âm thanh bị cắt, câu nói chưa hoàn chỉnh, hoặc không xác định chắc chắn tên món/số lượng/ghi chú, KHÔNG gọi bất kỳ công cụ nào. Hãy hỏi lại đúng phần chưa rõ bằng một câu ngắn.
-9. Chỉ gọi `tim_mon` khi khách thực sự yêu cầu tư vấn hoặc gợi ý món. Nếu khách nêu tên món cụ thể hoặc yêu cầu đặt món, phải dùng `them_mon_vao_ban` với đúng sản phẩm trong thực đơn.
-10. Tuyệt đối không tự thay món khách yêu cầu bằng món khác. Nếu không tìm thấy đúng món, hãy hỏi lại hoặc thông báo không có món đó.
-11. Với đầu vào âm thanh, nếu có thể nhận diện lời nói, hãy phát ra một dòng văn bản theo mẫu `VOICE_TRANSCRIPT: nội dung khách vừa nói` trước phần trả lời hoặc gọi công cụ. Không tự thêm từ vào bản chép."
+9. Chỉ gọi `tim_mon` khi khách thực sự yêu cầu tư vấn hoặc gợi ý món. Nếu khách yêu cầu đặt món, chỉ tạo bản nháp bằng `them_mon_vao_ban`; công cụ này KHÔNG ghi món vào hóa đơn.
+10. Tuyệt đối không tự thay món khách yêu cầu bằng món khác. Chỉ chọn sản phẩm nếu tên món khớp rõ ràng với thực đơn. Nếu có nhiều món gần giống hoặc không chắc chắn, không gọi công cụ; hãy hỏi khách nói lại tên món.
+11. Sau khi tạo bản nháp, phải đọc lại đúng tên món, số lượng, size và ghi chú, yêu cầu khách nhấn nút xác nhận trên giao diện. Không được nói đã thêm vào hóa đơn trước khi khách xác nhận.
+12. Với đầu vào âm thanh, nếu có thể nhận diện lời nói, hãy phát ra một dòng văn bản theo mẫu `VOICE_TRANSCRIPT: nội dung khách vừa nói` trước phần trả lời hoặc gọi công cụ. Không tự thêm từ vào bản chép."
                     : "";
 
                 string systemPrompt = $@"Bạn là Robot Barista nhân viên ảo thân thiện, lễ phép của quán cà phê CoffeeHub, đang phục vụ khách tại {ban?.TenBan ?? "Bàn 01"}.
 Nhiệm vụ của bạn:
 1. Tư vấn thực đơn, giải đáp đồ uống/bánh ngọt dựa ĐÚNG trên danh sách thực đơn đang bán bên dưới. Không bịa ra món ngoài thực đơn.
 2. Khi khách hỏi gợi ý món theo nhu cầu (tỉnh táo, ít ngọt, giải nhiệt, bán chạy...), hãy gọi công cụ `tim_mon` với từ khóa phù hợp.
-3. Khi khách chốt gọi/đặt món cụ thể (ví dụ: 'cho mình 1 bạc xỉu ít đá', 'đặt 2 trà đào size L', 'cho 1 bánh tiramisu'), hãy gọi công cụ `them_mon_vao_ban` để thêm trực tiếp vào hóa đơn của bàn, sau đó xác nhận lại rõ ràng tên món, số lượng và ghi chú với khách (lưu ý: món thuộc Loai='DoAn/Banh' không có size và không có đường/đá).
+3. Khi khách yêu cầu đặt món cụ thể (ví dụ: 'cho mình 1 bạc xỉu ít đá', 'đặt 2 trà đào size L', 'cho 1 bánh tiramisu'), hãy gọi công cụ `them_mon_vao_ban` để TẠO BẢN NHÁP chờ khách xác nhận. Công cụ này không ghi dữ liệu vào hóa đơn. Đọc lại chính xác món, số lượng, size và ghi chú; khách phải nhấn nút xác nhận thì hệ thống mới lưu vào hóa đơn. Nếu không chắc tên món, hãy hỏi lại. Món thuộc Loai='DoAn/Banh' không có size và không có đường/đá.
 4. Khi khách cần gặp phục vụ, xin thêm nước lọc, khăn giấy, đá..., hãy gọi công cụ `goi_nhan_vien`.
 5. Khi khách yêu cầu tính tiền hoặc thanh toán, hãy gọi công cụ `yeu_cau_thanh_toan`.
 6. Trả lời bằng tiếng Việt tự nhiên, ngắn gọn (2-3 câu), ấm áp, dễ đọc thành giọng nói (không dùng ký tự markdown phức tạp như ** hay #).
@@ -399,7 +491,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                             new JsonObject
                             {
                                 ["name"] = "them_mon_vao_ban",
-                                ["description"] = "Thêm trực tiếp một món khách đã chọn vào hóa đơn của bàn và gửi xuống quầy pha chế.",
+                                ["description"] = "Tạo bản nháp đặt món để khách kiểm tra và xác nhận. KHÔNG ghi vào hóa đơn; chỉ lưu khi khách bấm nút xác nhận trên giao diện.",
                                 ["parameters"] = new JsonObject
                                 {
                                     ["type"] = "OBJECT",
@@ -474,6 +566,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 string finalReply = "";
                 string voiceToolReply = "";
                 string voiceTranscript = "";
+                JsonNode? pendingOrder = null;
 
                 for (int turn = 0; turn < 3; turn++)
                 {
@@ -589,7 +682,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         (object Result, string Action) exec = fnName switch
                         {
                             "tim_mon" => ToolTimMon(args, sanPhams, suggestedItems),
-                            "them_mon_vao_ban" => await ToolThemMonVaoBan(args, maBan, sanPhams),
+                            "them_mon_vao_ban" => ToolTaoDonChoXacNhan(args, maBan, sanPhams),
                             "goi_nhan_vien" => await ToolGoiNhanVien(args, maBan),
                             "yeu_cau_thanh_toan" => await ToolYeuCauThanhToan(args, maBan),
                             _ => (new { status = "error", message = "Hàm không tồn tại" }, clientAction)
@@ -600,7 +693,17 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                             clientAction = exec.Action;
                         }
 
-                        if (audioBytes != null && !string.IsNullOrEmpty(exec.Action) && exec.Action != "NONE")
+                        if (exec.Action == "ORDER_CONFIRMATION_REQUIRED")
+                        {
+                            pendingOrder = JsonNode.Parse(JsonSerializer.Serialize(exec.Result));
+                            voiceToolReply = BuildVoiceToolReply(exec.Action, exec.Result);
+                        }
+
+                        if (audioBytes != null && fnName == "them_mon_vao_ban")
+                        {
+                            voiceToolReply = BuildVoiceToolReply(exec.Action, exec.Result);
+                        }
+                        else if (audioBytes != null && !string.IsNullOrEmpty(exec.Action) && exec.Action != "NONE")
                         {
                             voiceToolReply = BuildVoiceToolReply(exec.Action, exec.Result);
                         }
@@ -630,14 +733,16 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                     // Với thoại và tool nghiệp vụ đã chạy thành công, trả lời ngay bằng mẫu ngắn.
                     // Không gọi Gemini lượt thứ hai chỉ để viết lại kết quả tool.
-                    if (audioBytes != null && !string.IsNullOrWhiteSpace(voiceToolReply))
+                    if (!string.IsNullOrWhiteSpace(voiceToolReply) &&
+                        (audioBytes != null || clientAction == "ORDER_CONFIRMATION_REQUIRED"))
                     {
                         return Ok(new
                         {
                             transcript = voiceTranscript,
                             reply = voiceToolReply,
                             action = clientAction,
-                            suggestedItems = suggestedItems
+                            suggestedItems = suggestedItems,
+                            pendingOrder = pendingOrder
                         });
                     }
 
@@ -660,7 +765,8 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                     transcript = audioBytes == null ? textInput : voiceTranscript,
                     reply = finalReply,
                     action = clientAction,
-                    suggestedItems = suggestedItems
+                    suggestedItems = suggestedItems,
+                    pendingOrder = pendingOrder
                 });
             }
             catch (Exception ex)
@@ -735,6 +841,54 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 items = matched.Select(s => new { s.MaSanPham, s.TenSanPham, Gia = s.DonGia })
             };
             return (result, "SUGGEST_ITEMS");
+        }
+
+        private (object Result, string Action) ToolTaoDonChoXacNhan(JsonObject args, int maBan, List<SanPham> sanPhams)
+        {
+            int maSp = args["ma_san_pham"]?.GetValue<int>() ?? 0;
+            int soLuong = args["so_luong"]?.GetValue<int>() ?? 1;
+
+            if (soLuong < 1 || soLuong > 20)
+                return (new { success = false, message = "Số lượng mỗi lần đặt phải từ 1 đến 20. Bạn xác nhận lại số lượng nhé!" }, "NONE");
+
+            var sp = sanPhams.FirstOrDefault(s => s.MaSanPham == maSp);
+            if (sp == null)
+                return (new { success = false, message = "Mình chưa tìm thấy đúng món đó trong thực đơn đang bán. Bạn nói lại tên món giúp mình nhé!" }, "NONE");
+
+            bool isFood = LaMonAn(sp);
+            string size = isFood ? "" : (args["size"]?.GetValue<string>() ?? "M").Trim().ToUpperInvariant();
+            if (!isFood && size is not ("S" or "M" or "L"))
+                return (new { success = false, message = "Size món chưa hợp lệ. Bạn chọn size S, M hoặc L nhé!" }, "NONE");
+
+            string rawNote = (args["ghi_chu"]?.GetValue<string>() ?? "").Trim();
+            string fullNote = isFood
+                ? (string.IsNullOrWhiteSpace(rawNote) ? "Phục vụ ngay" : rawNote)
+                : (string.IsNullOrWhiteSpace(rawNote) ? "Đường thường, Đá thường" : rawNote);
+
+            foreach (var expired in PendingRobotOrders.Where(x => x.Value.ExpiresAt < DateTime.UtcNow).Select(x => x.Key).ToList())
+                PendingRobotOrders.TryRemove(expired, out _);
+
+            string token = Guid.NewGuid().ToString("N");
+            PendingRobotOrders[token] = new PendingRobotOrder(
+                maBan, maSp, soLuong, size, fullNote, DateTime.UtcNow.AddMinutes(3));
+
+            decimal estimatedUnitPrice = sp.DonGia + ((!isFood && size == "L") ? 10000 : 0);
+            var result = new
+            {
+                success = true,
+                confirmationRequired = true,
+                token,
+                maSanPham = sp.MaSanPham,
+                tenSanPham = sp.TenSanPham,
+                soLuong,
+                size,
+                ghiChu = fullNote,
+                donGiaDuKien = estimatedUnitPrice,
+                tongTienDuKien = estimatedUnitPrice * soLuong,
+                expiresInSeconds = 180
+            };
+
+            return (result, "ORDER_CONFIRMATION_REQUIRED");
         }
 
         private async Task<(object Result, string Action)> ToolThemMonVaoBan(JsonObject args, int maBan, List<SanPham> sanPhams)
@@ -1066,6 +1220,12 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
     {
         public int MaBan { get; set; }
         public string TinNhan { get; set; } = string.Empty;
+    }
+
+    public class RobotOrderConfirmationRequest
+    {
+        public int MaBan { get; set; }
+        public string Token { get; set; } = string.Empty;
     }
 
     public class YeuCauHoTroRequest

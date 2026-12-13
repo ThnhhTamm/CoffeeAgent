@@ -1668,6 +1668,63 @@
         return new Blob([view], { type: 'audio/wav' });
     }
 
+    function escapeRobotHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, ch => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[ch]));
+    }
+
+    async function confirmRobotOrder(token) {
+        const box = document.getElementById('robotSuggestedBox');
+        box.innerHTML = '<div class="small text-muted p-2">Đang xác nhận đơn của bạn...</div>';
+        try {
+            const res = await fetch('/DatMon/XacNhanDonRobot', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ maBan: maBanHienTai, token: token })
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                handleRobotResponse({
+                    transcript: '',
+                    reply: data.reply || 'Không xác nhận được đơn. Bạn vui lòng thử lại nhé!',
+                    action: 'NONE',
+                    suggestedItems: []
+                });
+                return;
+            }
+            handleRobotResponse(data);
+        } catch (err) {
+            console.error('[ORDER CONFIRM ERROR]', err);
+            handleRobotResponse({
+                transcript: '',
+                reply: 'Mình chưa xác nhận được đơn do lỗi kết nối. Bạn thử lại nhé!',
+                action: 'NONE',
+                suggestedItems: []
+            });
+        }
+    }
+
+    async function cancelRobotOrder(token) {
+        try {
+            const res = await fetch('/DatMon/HuyDonChoXacNhan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ maBan: maBanHienTai, token: token })
+            });
+            const data = await res.json();
+            handleRobotResponse(data);
+        } catch (err) {
+            console.error('[ORDER CANCEL ERROR]', err);
+            handleRobotResponse({
+                transcript: '',
+                reply: 'Mình chưa hủy được bản nháp. Bạn thử lại nhé!',
+                action: 'NONE',
+                suggestedItems: []
+            });
+        }
+    }
+
     function handleRobotResponse(data) {
         setRobotPose('speaking');
         if (data.transcript) {
@@ -1731,6 +1788,40 @@
         }
 
         const box = document.getElementById('robotSuggestedBox');
+
+        // Đơn do Robot nhận diện chỉ là bản nháp. Chỉ nút xác nhận mới gọi API ghi vào hóa đơn.
+        if (data.pendingOrder && data.pendingOrder.token) {
+            const draft = data.pendingOrder;
+            const name = escapeRobotHtml(draft.tenSanPham || 'Món được chọn');
+            const size = draft.size ? ` - Size ${escapeRobotHtml(draft.size)}` : '';
+            const note = draft.ghiChu ? escapeRobotHtml(draft.ghiChu) : '';
+            const quantity = Number(draft.soLuong || 1);
+            const total = Number(draft.tongTienDuKien || 0).toLocaleString('vi-VN');
+
+            box.innerHTML = `
+                <div class="bg-white rounded-4 border shadow-sm p-3 mb-2" style="border-color: var(--terracotta) !important;">
+                    <div class="d-flex align-items-center gap-2 mb-2">
+                        <i class="bi bi-clipboard-check fs-4" style="color:var(--coffee-primary);"></i>
+                        <div class="fw-bold" style="color:var(--espresso-dark);">Bạn xác nhận món này nhé?</div>
+                    </div>
+                    <div class="fw-semibold">${quantity} x ${name}${size}</div>
+                    <div class="small text-muted mt-1">${note}</div>
+                    <div class="fw-bold mt-2" style="color:var(--coffee-primary);">Tạm tính: ${total}đ</div>
+                    <div class="d-flex gap-2 mt-3">
+                        <button type="button" class="btn btn-sm flex-fill rounded-3 text-white fw-semibold"
+                                style="background:var(--espresso-dark);" onclick="confirmRobotOrder('${draft.token}')">
+                            <i class="bi bi-check-lg me-1"></i>Đúng, thêm vào đơn
+                        </button>
+                        <button type="button" class="btn btn-sm flex-fill rounded-3 border fw-semibold"
+                                style="border-color:var(--border-soft);" onclick="cancelRobotOrder('${draft.token}')">
+                            Không đúng, sửa lại
+                        </button>
+                    </div>
+                    <div class="small text-muted mt-2">Món chỉ được thêm vào hóa đơn sau khi bạn xác nhận.</div>
+                </div>`;
+            return;
+        }
+
         if (data.suggestedItems && data.suggestedItems.length > 0) {
             box.innerHTML = data.suggestedItems.map(item => {
                 const isFood = isFoodName(item.tenSanPham);
