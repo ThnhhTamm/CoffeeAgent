@@ -1358,21 +1358,27 @@
     }
 
     // =========================================================================
-    // 1. GIỌNG NÓI ROBOT ẤM ÁP, TRUYỀN CẢM NHƯ NGƯỜI THẬT (TTS ĐA TẦNG)
+   // =========================================================================
+    // 1. GIỌNG NÓI ROBOT ẤM ÁP, TRUYỀN CẢM NHƯ NGƯỜI THẬT (WEB AUDIO + TTS)
     // =========================================================================
     const robotAudioPlayer = new Audio();
+    let ttsPlaybackCtx = null;
+    let activeTtsSource = null;
 
     function unlockiOSSpeech() {
         try {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (AudioContextClass) {
+                if (!ttsPlaybackCtx) {
+                    ttsPlaybackCtx = new AudioContextClass();
+                }
+                if (ttsPlaybackCtx.state === 'suspended') {
+                    ttsPlaybackCtx.resume();
+                }
+            }
             if ('speechSynthesis' in window) {
                 window.speechSynthesis.getVoices();
-                const silent = new SpeechSynthesisUtterance('');
-                silent.volume = 0;
-                window.speechSynthesis.speak(silent);
             }
-            robotAudioPlayer.pause();
-            robotAudioPlayer.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
-            robotAudioPlayer.play().catch(() => {});
         } catch (e) {}
     }
 
@@ -1408,9 +1414,14 @@
 
     function stopRobotSpeaking() {
         try {
+            if (activeTtsSource) {
+                activeTtsSource.onended = null;
+                activeTtsSource.stop();
+                activeTtsSource.disconnect();
+                activeTtsSource = null;
+            }
             if ('speechSynthesis' in window) window.speechSynthesis.cancel();
             robotAudioPlayer.pause();
-            robotAudioPlayer.currentTime = 0;
         } catch (e) {}
     }
 
@@ -1456,36 +1467,48 @@
         });
     }
 
-   async function speakWithServerAudioAsync(phrases) {
+    async function speakWithServerAudioAsync(phrases) {
         const fullSentence = phrases.join(' ');
         const url = `/DatMon/Speak?text=${encodeURIComponent(fullSentence)}&v=${Date.now()}`;
 
-        return new Promise((resolve, reject) => {
-            let settled = false;
-            const done = (ok) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(safetyTimer);
-                ok ? resolve() : reject(new Error('Audio playback failed'));
+        const response = await fetch(url);
+        if (!response.ok) {
+            throw new Error('HTTP ' + response.status);
+        }
+
+        const arrayBuffer = await response.arrayBuffer();
+        if (!arrayBuffer || arrayBuffer.byteLength < 100) {
+            throw new Error('Audio rỗng');
+        }
+
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!ttsPlaybackCtx && AudioContextClass) {
+            ttsPlaybackCtx = new AudioContextClass();
+        }
+        if (ttsPlaybackCtx && ttsPlaybackCtx.state === 'suspended') {
+            await ttsPlaybackCtx.resume();
+        }
+
+        const audioBuffer = await ttsPlaybackCtx.decodeAudioData(arrayBuffer);
+
+        return new Promise((resolve) => {
+            const source = ttsPlaybackCtx.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(ttsPlaybackCtx.destination);
+            activeTtsSource = source;
+
+            const fallbackTimer = setTimeout(() => {
+                activeTtsSource = null;
+                resolve();
+            }, Math.ceil(audioBuffer.duration * 1000) + 400);
+
+            source.onended = () => {
+                clearTimeout(fallbackTimer);
+                activeTtsSource = null;
+                setTimeout(resolve, 180);
             };
 
-            const safetyTimer = setTimeout(() => done(true), 18000);
-
-            robotAudioPlayer.onended = () => setTimeout(() => done(true), 150);
-            robotAudioPlayer.onerror = (e) => {
-                console.warn('[TTS AUDIO ERROR]', e);
-                done(false);
-            };
-            robotAudioPlayer.src = url;
-            robotAudioPlayer.load();
-
-            const playPromise = robotAudioPlayer.play();
-            if (playPromise !== undefined) {
-                playPromise.catch((err) => {
-                    console.warn('[TTS PLAY BLOCKED]', err);
-                    done(false);
-                });
-            }
+            source.start(0);
         });
     }
 
@@ -1498,8 +1521,8 @@
 
         try {
             await speakWithServerAudioAsync(phrases);
-        } catch {
-            // Dự phòng giọng trình duyệt (có timeout 6s chống kẹt onend trên Chrome)
+        } catch (err) {
+            console.warn('[TTS FALLBACK]', err);
             await Promise.race([
                 speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()),
                 new Promise(r => setTimeout(r, 6000))

@@ -171,8 +171,7 @@ namespace CoffeeAgent.Controllers
                             {
                                 new JsonObject
                                 {
-                                    ["text"] = $"Đọc câu tiếng Việt sau bằng giọng nữ nhân viên quán cà phê nhẹ nhàng, ấm áp, tự nhiên: {cleanText}"
-                                }
+["text"] = cleanText                                }
                             }
                         }
                     },
