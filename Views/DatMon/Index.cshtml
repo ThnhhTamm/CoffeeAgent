@@ -1490,7 +1490,10 @@
         }
 
         const audioBuffer = await ttsPlaybackCtx.decodeAudioData(arrayBuffer);
-
+        const audioBuffer = await ttsPlaybackCtx.decodeAudioData(arrayBuffer);
+if (ttsPlaybackCtx.state === 'suspended') {
+    await ttsPlaybackCtx.resume();
+}
         return new Promise((resolve) => {
             const source = ttsPlaybackCtx.createBufferSource();
             source.buffer = audioBuffer;
@@ -1614,8 +1617,7 @@
         stopRobotSpeaking();
         isStartingVoice = true;
 
-        const silenceLimitMs = isConfirmationFollowUp ? 1400 : 2100;
-        const maxRecordMs = isConfirmationFollowUp ? 7500 : 18000;
+const silenceLimitMs = isConfirmationFollowUp ? 900 : 1150;        const maxRecordMs = isConfirmationFollowUp ? 7500 : 18000;
 
         try {
             micStream = await navigator.mediaDevices.getUserMedia({
