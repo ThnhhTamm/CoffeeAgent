@@ -145,7 +145,7 @@
             transform: rotate(-2deg);
         }
 
-        /* === ROBOT BARISTA TƯƠNG TÁC TRANG CHỦ === */
+        /* === BÉ PHIN AI TƯƠNG TÁC TRANG CHỦ === */
         .hero-robot-stage {
             position: relative;
             display: flex;
@@ -261,7 +261,7 @@
             50% { transform: scale(1.08) translateY(-4px); }
         }
 
-        /* Sân khấu tương tác trực tiếp với Robot */
+        /* Sân khấu tương tác trực tiếp với Bé Phin AI */
         .robot-interactive-stage {
             background: linear-gradient(170deg, #3A2214 0%, #583520 100%);
             border-radius: 26px;
@@ -297,7 +297,7 @@
             border-color: #FFFFFF transparent transparent;
         }
 
-        /* Vùng bấm trực tiếp vào Robot để nói */
+        /* Vùng bấm trực tiếp vào Bé Phin AI để nói */
         .robot-touch-zone {
             position: relative;
             display: inline-flex;
@@ -314,7 +314,7 @@
             transform: scale(0.96);
         }
 
-        /* Vòng sóng âm quanh Robot khi lắng nghe */
+        /* Vòng sóng âm quanh Bé Phin AI khi lắng nghe */
         .sound-ripple {
             position: absolute;
             width: 156px;
@@ -335,7 +335,7 @@
             100% { transform: scale(1.38); opacity: 0; }
         }
 
-        /* Animation từng bộ phận của Robot SVG */
+        /* Animation từng bộ phận của SVG */
         #botHeadGroup {
             transform-origin: 120px 135px;
             transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -390,7 +390,7 @@
             to { transform: scaleY(1.35); }
         }
 
-        /* Thanh sóng âm nhảy múa dưới chân Robot khi nghe */
+        /* Thanh sóng âm nhảy múa dưới chân khi nghe */
         .voice-equalizer {
             display: none;
             align-items: center;
@@ -687,16 +687,16 @@
                 Rất vui được gặp bạn tại CoffeeHub ☕
             </div>
             <p class="small mb-2" style="opacity: 0.86; max-width: 310px; line-height: 1.45;">
-                Thưởng thức trải nghiệm đặt món thông minh cùng robot nhân viên ảo nhé!
+                Thưởng thức trải nghiệm đặt món thông minh cùng <strong>Bé Phin AI</strong> nhé!
             </p>
             <svg width="115" height="12" viewBox="0 0 115 12" fill="none">
                 <path d="M2 9 Q55 1 112 5" stroke="#C07A3E" stroke-width="2.5" stroke-linecap="round"/>
             </svg>
         </div>
 
-        <div class="text-center my-0 welcome-content-layer hero-robot-stage" onclick="switchScreen('robot')" title="Chạm vào Robot để gọi món bằng giọng nói">
+        <div class="text-center my-0 welcome-content-layer hero-robot-stage" onclick="switchScreen('robot')" title="Chạm vào Bé Phin AI để gọi món bằng giọng nói">
             <div id="heroRobotBubble" class="hero-speech-bubble show">
-                Chạm vào em để gọi món bằng giọng nói nha! ☕
+                Chào anh chị! Em là Bé Phin AI, chạm vào em để gọi món nha! ☕
             </div>
 
             <div class="robot-mascot-float">
@@ -785,8 +785,8 @@
                         <i class="bi bi-robot fs-5"></i>
                     </div>
                     <div style="color: var(--espresso-dark);">
-                        <div class="fw-bold small">Trò chuyện cùng Robot</div>
-                        <small class="text-muted" style="font-size: 0.75rem;">Chạm vào Robot để gọi món bằng giọng nói</small>
+                        <div class="fw-bold small">Trò chuyện cùng Bé Phin AI</div>
+                        <small class="text-muted" style="font-size: 0.75rem;">Chạm vào Bé Phin AI để gọi món bằng giọng nói</small>
                     </div>
                 </div>
                 <i class="bi bi-arrow-right text-muted"></i>
@@ -848,18 +848,18 @@
     </div>
 
     <!-- =========================================================
-         MÀN HÌNH 4: ROBOT NHÂN VIÊN ẢO TƯƠNG TÁC TRỰC TIẾP
+         MÀN HÌNH 4: BÉ PHIN AI TƯƠNG TÁC TRỰC TIẾP
          ========================================================= -->
     <div id="screen-robot" class="screen-view">
         <div class="app-topbar">
             <button onclick="switchScreen('menu')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
-            <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Trợ lý Robot Barista</h6>
+            <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Bé Phin AI</h6>
             <span class="badge rounded-pill" style="background: #E8F5E4; color: #2D5A22;">@maBanHienThi</span>
         </div>
 
         <div class="robot-interactive-stage">
             <div class="speech-bubble" id="robotSpeechText">
-                Dạ chào bạn! Bạn <strong>chạm trực tiếp vào mình</strong> và gọi món tự nhiên nhé, sau đó chỉ cần nói <strong>“Đúng”</strong> là mình chuyển đơn xuống quầy ngay ạ!
+                Dạ chào bạn! Em là <strong>Bé Phin AI</strong>. Bạn <strong>chạm trực tiếp vào em</strong> và gọi món tự nhiên nhé, sau đó chỉ cần nói <strong>“Đúng”</strong> là em chuyển đơn xuống quầy ngay ạ!
             </div>
 
             <div id="robotTouchActor" class="robot-touch-zone" onclick="toggleVoiceRecognition()">
@@ -935,7 +935,7 @@
 
                 <div class="robot-status-pill" id="robotStatusPill">
                     <i class="bi bi-mic-fill"></i>
-                    <span id="voiceStatusLabel">Chạm vào Robot để nói</span>
+                    <span id="voiceStatusLabel">Chạm vào Bé Phin AI để nói</span>
                 </div>
             </div>
         </div>
@@ -964,7 +964,7 @@
 
         <div class="px-3 mt-auto">
             <div class="input-group bg-white rounded-4 border p-1 shadow-sm" style="border-color: var(--border-soft) !important;">
-                <input type="text" id="robotChatInput" class="form-control border-0 shadow-none small" placeholder="Hoặc nhập tin nhắn / 'Đúng' cho robot..." onkeypress="if(event.key==='Enter') sendChatInput()" />
+                <input type="text" id="robotChatInput" class="form-control border-0 shadow-none small" placeholder="Hoặc nhập tin nhắn / 'Đúng' cho Bé Phin AI..." onkeypress="if(event.key==='Enter') sendChatInput()" />
                 <button onclick="sendChatInput()" class="btn rounded-3 text-white px-3" style="background: var(--espresso-dark);">
                     <i class="bi bi-send-fill"></i>
                 </button>
@@ -1184,7 +1184,7 @@
         <button class="nav-tab active" id="nav-menu" onclick="switchScreen('menu')">
             <i class="bi bi-cup-hot"></i><span>Thực đơn</span>
         </button>
-        <button class="nav-robot-fab" onclick="switchScreen('robot')" title="Trợ lý Robot AI">
+        <button class="nav-robot-fab" onclick="switchScreen('robot')" title="Trợ lý Bé Phin AI">
             <i class="bi bi-robot"></i>
         </button>
         <button class="nav-tab" id="nav-cart" onclick="switchScreen('cart')">
@@ -1206,16 +1206,17 @@
     let currentItem = null;
     let sheetQty = 1;
     let hasActivePendingOrder = false;
+    let activePendingToken = null;
 
-    // Hiệu ứng bong bóng thoại bật nảy luân phiên cho Robot trang chủ
+    // Hiệu ứng bong bóng thoại bật nảy luân phiên cho Bé Phin AI trang chủ
     (function initHeroRobotBubble() {
         const bubble = document.getElementById('heroRobotBubble');
         if (!bubble) return;
 
         const messages = [
-            "Chạm vào em để gọi món bằng giọng nói nha! ☕",
-            "Hôm nay anh chị muốn uống gì để em pha nào? ✨",
-            "Cần tư vấn đồ uống ngon? Chạm vào em nhé! 😊"
+            "Chào anh chị! Em là Bé Phin AI, chạm vào em để gọi món bằng giọng nói nha! ☕",
+            "Hôm nay anh chị muốn uống gì để Bé Phin AI pha nào? ✨",
+            "Cần tư vấn đồ uống ngon? Chạm vào Bé Phin AI nhé! 😊"
         ];
         let msgIdx = 0;
 
@@ -1358,7 +1359,7 @@
     }
 
     // =========================================================================
-    // 1. GIỌNG NÓI ROBOT PHÁT TỨC THÌ (0s TRỄ SAU KHI HIỆN CHỮ) + TỐC ĐỘ 1.15x
+    // 1. GIỌNG NÓI BÉ PHIN AI PHÁT TỨC THÌ (0s TRỄ SAU KHI HIỆN CHỮ) + TỐC ĐỘ 1.15x
     // =========================================================================
     const robotAudioPlayer = new Audio();
     let ttsPlaybackCtx = null;
@@ -1555,7 +1556,7 @@
     }
 
     // =========================================================================
-    // 2. THU ÂM WAV 16KHZ + NGẮT NGAY KHI DỨT LỜI + TỰ ĐỘNG BẬT MIC XÁC NHẬN
+    // 2. THU ÂM WAV 16KHZ + XÁC NHẬN "ĐÚNG" SIÊU TỐC (< 0.3s) + TỰ BẬT MIC
     // =========================================================================
     let audioCtx = null;
     let micStream = null;
@@ -1592,16 +1593,16 @@
             actor.classList.add('state-thinking');
             eyesNormal.style.display = 'block';
             eyesListen.style.display = 'none';
-            statusLabel.textContent = customLabel || 'Để mình kiểm tra thực đơn nhé...';
+            statusLabel.textContent = customLabel || 'Để Bé Phin AI kiểm tra thực đơn nhé...';
         } else if (state === 'speaking') {
             actor.classList.add('state-speaking');
             eyesNormal.style.display = 'block';
             eyesListen.style.display = 'none';
-            statusLabel.textContent = customLabel || 'Robot đang nói...';
+            statusLabel.textContent = customLabel || 'Bé Phin AI đang nói...';
         } else {
             eyesNormal.style.display = 'block';
             eyesListen.style.display = 'none';
-            statusLabel.textContent = customLabel || 'Chạm vào Robot để nói';
+            statusLabel.textContent = customLabel || 'Chạm vào Bé Phin AI để nói';
         }
     }
 
@@ -1615,7 +1616,7 @@
             return;
         }
 
-        await startVoiceRecognition(false);
+        await startVoiceRecognition(hasActivePendingOrder && Boolean(activePendingToken));
     }
 
     async function startVoiceRecognition(isConfirmationFollowUp = false) {
@@ -1628,13 +1629,55 @@
             return;
         }
 
+        stopRobotSpeaking();
+
+        // Bước xác nhận ("Đúng" / "Không"): ưu tiên nhận diện tức thì trên trình duyệt (< 0.3s)
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (isConfirmationFollowUp && SpeechRec && activePendingToken) {
+            isListening = true;
+            setRobotPose('listening', 'Đang chờ bạn nói “Đúng” hoặc “Không”...');
+            const rec = new SpeechRec();
+            rec.lang = 'vi-VN';
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+
+            let handled = false;
+            rec.onresult = async (ev) => {
+                handled = true;
+                isListening = false;
+                setRobotPose('thinking', 'Đang gửi đơn xuống quầy...');
+                const said = (ev.results[0][0].transcript || '').trim();
+                document.getElementById('robotSpeechText').innerHTML =
+                    `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(said)}"</small><span>Đang chuyển đơn xuống quầy pha chế...</span>`;
+
+                if (/(không|sai|hủy|bỏ|đổi|nhầm)/i.test(said)) {
+                    await cancelRobotOrder(activePendingToken);
+                } else {
+                    await confirmRobotOrder(activePendingToken);
+                }
+            };
+            rec.onerror = () => {
+                isListening = false;
+                if (!handled) setRobotPose('idle');
+            };
+            rec.onend = () => {
+                isListening = false;
+                if (!handled) setRobotPose('idle');
+            };
+            try {
+                rec.start();
+                return;
+            } catch {
+                isListening = false;
+            }
+        }
+
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             document.getElementById('robotSpeechText').textContent =
                 'Trình duyệt này chưa hỗ trợ micro. Bạn hãy nhập tin nhắn bên dưới nhé!';
             return;
         }
 
-        stopRobotSpeaking();
         isStartingVoice = true;
 
         const silenceLimitMs = isConfirmationFollowUp ? 750 : 850;
@@ -1706,7 +1749,7 @@
                     speechStopScheduled = true;
                     setRobotPose('thinking');
                     document.getElementById('robotSpeechText').textContent =
-                        'Mình nghe xong rồi, đang xử lý yêu cầu của bạn nhé...';
+                        'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu của bạn nhé...';
 
                     setTimeout(() => {
                         if (isListening) stopAndSendWav();
@@ -1724,7 +1767,7 @@
             } else {
                 setRobotPose('listening', 'Đang nghe... Nói xong sẽ tự gửi');
                 document.getElementById('robotSpeechText').textContent =
-                    'Mình đang nghe đây... Bạn cứ nói tự nhiên, nói xong mình sẽ tự trả lời nhé!';
+                    'Bé Phin AI đang nghe đây... Bạn cứ nói tự nhiên, nói xong em sẽ tự trả lời nhé!';
             }
 
             autoStopTimer = setTimeout(() => {
@@ -1738,7 +1781,7 @@
                         );
                     } else {
                         stopWithoutSendingVoice(
-                            'Dạ mình chưa nghe thấy lời nói. Bạn chạm vào robot và nói lại nhé!',
+                            'Dạ em chưa nghe thấy lời nói. Bạn chạm vào Bé Phin AI và nói lại nhé!',
                             false
                         );
                     }
@@ -1863,7 +1906,7 @@
             pcmChunks = [];
             setRobotPose('idle');
             document.getElementById('robotSpeechText').textContent =
-                'Dạ mình chưa thu được giọng nói rõ ràng. Bạn nói gần micro hơn và thử lại nhé!';
+                'Dạ em chưa thu được giọng nói rõ ràng. Bạn nói gần micro hơn và thử lại nhé!';
             isSendingVoice = false;
             return;
         }
@@ -1971,6 +2014,7 @@
     async function confirmRobotOrder(token) {
         unlockiOSSpeech();
         hasActivePendingOrder = false;
+        activePendingToken = null;
         const box = document.getElementById('robotSuggestedBox');
         box.innerHTML = '<div class="small text-muted p-2">Đang chuyển đơn xuống quầy pha chế...</div>';
         try {
@@ -1985,7 +2029,7 @@
             console.error('[ORDER CONFIRM ERROR]', err);
             await handleRobotResponse({
                 transcript: '',
-                reply: 'Mình chưa xác nhận được đơn do lỗi kết nối. Bạn thử lại nhé!',
+                reply: 'Em chưa xác nhận được đơn do lỗi kết nối. Bạn thử lại nhé!',
                 action: 'NONE',
                 suggestedItems: []
             });
@@ -1995,6 +2039,7 @@
     async function cancelRobotOrder(token) {
         unlockiOSSpeech();
         hasActivePendingOrder = false;
+        activePendingToken = null;
         try {
             const res = await fetch('/DatMon/HuyDonChoXacNhan', {
                 method: 'POST',
@@ -2007,7 +2052,7 @@
             console.error('[ORDER CANCEL ERROR]', err);
             await handleRobotResponse({
                 transcript: '',
-                reply: 'Mình chưa hủy được bản nháp. Bạn thử lại nhé!',
+                reply: 'Em chưa hủy được bản nháp. Bạn thử lại nhé!',
                 action: 'NONE',
                 suggestedItems: []
             });
@@ -2026,6 +2071,7 @@
 
         if (data.pendingOrder && data.pendingOrder.token) {
             hasActivePendingOrder = true;
+            activePendingToken = data.pendingOrder.token;
             const draft = data.pendingOrder;
             const name = escapeRobotHtml(draft.tenSanPham || 'Món được chọn');
             const size = draft.size ? ` - Size ${escapeRobotHtml(draft.size)}` : '';
@@ -2060,6 +2106,7 @@
                 </div>`;
         } else {
             hasActivePendingOrder = false;
+            activePendingToken = null;
             if (data.suggestedItems && data.suggestedItems.length > 0) {
                 box.innerHTML = data.suggestedItems.map(item => {
                     const isFood = isFoodName(item.tenSanPham);
@@ -2086,7 +2133,7 @@
             }
         }
 
-        // Robot cất giọng nói ấm áp đọc phản hồi NGAY LẬP TỨC khi chữ hiện ra
+        // Bé Phin AI cất giọng nói ấm áp đọc phản hồi NGAY LẬP TỨC khi chữ hiện ra
         await speakRobotWarmly(data.reply, data.audioBase64 || null);
 
         if (data.action === 'OPEN_PAYMENT') {
@@ -2100,7 +2147,7 @@
             return;
         }
 
-        // Tự động bật lại micro sau khi Robot hỏi xác nhận món để khách chỉ cần nói "Đúng"
+        // Tự động bật lại micro sau khi Bé Phin AI hỏi xác nhận món để khách chỉ cần nói "Đúng"
         if (data.shouldListenNext || hasActivePendingOrder) {
             await startVoiceRecognition(hasActivePendingOrder);
         }
@@ -2109,7 +2156,7 @@
     async function sendAudioToRobot(wavBlob) {
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').textContent =
-            'Mình nghe xong rồi, đang xử lý yêu cầu của bạn nhé...';
+            'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu của bạn nhé...';
 
         const formData = new FormData();
         formData.append('audio', wavBlob, 'voice.wav');
@@ -2151,7 +2198,7 @@
         unlockiOSSpeech();
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').innerHTML =
-            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nhắn: "${escapeRobotHtml(text)}"</small><span>Để mình kiểm tra giúp bạn nhé...</span>`;
+            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nhắn: "${escapeRobotHtml(text)}"</small><span>Để Bé Phin AI kiểm tra giúp bạn nhé...</span>`;
 
         const res = await fetch('/DatMon/TuVanRobot', {
             method: 'POST',
@@ -2174,7 +2221,7 @@
             ghiChu: isFood ? 'Phục vụ ngay' : `Size ${size || 'M'}, ${note}`
         });
         updateCartBadge();
-        const msg = `Dạ vâng! Mình đã thêm ${name} vào giỏ hàng giúp bạn rồi nhé!`;
+        const msg = `Dạ vâng! Bé Phin AI đã thêm ${name} vào giỏ hàng giúp bạn rồi nhé!`;
         document.getElementById('robotSpeechText').textContent = msg;
         speakRobotWarmly(msg);
     }

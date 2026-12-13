@@ -501,17 +501,16 @@ namespace CoffeeAgent.Controllers
                 ["ghi_chu"] = removedDraft.GhiChu
             };
 
-            var result = await ToolThemMonVaoBan(args, removedDraft.MaBan, sanPhams);
+           var result = await ToolThemMonVaoBan(args, removedDraft.MaBan, sanPhams);
             bool added = result.Action == "ORDER_ADDED";
             string replyText = BuildVoiceToolReply(result.Action, result.Result);
-            string? audioBase64 = await SynthesizeTtsBase64Async(replyText);
 
             return StatusCode(added ? 200 : 400, new
             {
                 success = added,
                 transcript = transcript,
                 reply = replyText,
-                audioBase64 = audioBase64,
+                audioBase64 = (string?)null,
                 action = result.Action,
                 shouldListenNext = false,
                 suggestedItems = Array.Empty<object>(),
@@ -614,7 +613,7 @@ namespace CoffeeAgent.Controllers
                 string menuCompact = string.Join("\n", sanPhams.Select(s =>
                     $"{s.MaSanPham}|{s.TenSanPham}|{(LaMonAn(s) ? "Food" : "Drink")}|{s.DonGia:0}"));
 
-                string singleStepPrompt = $@"Bạn là trợ lý đặt món Robot Barista tại {ban?.TenBan ?? "Bàn 01"}.
+                string singleStepPrompt = $@"Bạn là Bé Phin AI – trợ lý đặt món thông minh và dễ thương tại {ban?.TenBan ?? "Bàn 01"}.
 Nghe file âm thanh của khách và trả về DUY NHẤT 1 JSON hợp lệ (không markdown):
 {{
   ""transcript"": ""câu khách vừa nói bằng tiếng Việt"",
@@ -734,6 +733,18 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                         pendingOrder = (object?)null
                     });
                 }
+if (existingDraft == null && (intent == "CONFIRM_YES" || IsAffirmativeSpeech(transcript)))
+                {
+                    return Ok(new
+                    {
+                        transcript = transcript,
+                        reply = "Dạ hiện chưa có món nào đang chờ xác nhận. Bạn nói tên món muốn gọi giúp mình nhé!",
+                        audioBase64 = (string?)null,
+                        action = "NONE",
+                        shouldListenNext = true,
+                        suggestedItems = Array.Empty<object>()
+                    });
+                }
 
                 if (intent == "ORDER")
                 {
@@ -813,7 +824,7 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 }
 
                 string cleanReply = string.IsNullOrWhiteSpace(reply)
-                    ? "Dạ mình nghe rõ rồi ạ. Bạn muốn gọi món gì để mình lên đơn nhé?"
+                    ? "Dạ Bé Phin AI nghe rõ rồi ạ. Bạn muốn gọi món gì để em lên đơn nhé?"
                     : Regex.Replace(reply, @"[*#_`]", "");
 
                 return Ok(new
@@ -857,7 +868,7 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 string menuContext = string.Join("\n", sanPhams.Select(s =>
                     $"- MaSanPham={s.MaSanPham} | Ten='{s.TenSanPham}' | DanhMuc='{s.DanhMuc?.TenDanhMuc}' | Loai='{(LaMonAn(s) ? "DoAn/Banh" : "DoUong")}' | Gia={s.DonGia:0}đ"));
 
-                string systemPrompt = $@"Bạn là Robot Barista nhân viên ảo thân thiện, ấm áp của quán cà phê CoffeeHub, đang phục vụ khách tại {ban?.TenBan ?? "Bàn 01"}.
+                string systemPrompt = $@"Bạn là Bé Phin AI nhân viên ảo thân thiện, ấm áp của quán cà phê CoffeeHub, đang phục vụ khách tại {ban?.TenBan ?? "Bàn 01"}.
 Nhiệm vụ của bạn:
 1. Tư vấn thực đơn, giải đáp đồ uống/bánh ngọt dựa ĐÚNG trên danh sách thực đơn đang bán bên dưới. Không bịa ra món ngoài thực đơn.
 2. Khi khách hỏi gợi ý món theo nhu cầu, hãy gọi công cụ `tim_mon` với từ khóa phù hợp.
@@ -1226,8 +1237,8 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             ClearPendingOrdersForTable(maBan);
 
             string token = Guid.NewGuid().ToString("N");
-            PendingRobotOrders[token] = new PendingRobotOrder(
-                token, maBan, maSp, sp.TenSanPham, soLuong, size, fullNote, DateTime.UtcNow.AddMinutes(3));
+         PendingRobotOrders[token] = new PendingRobotOrder(
+                token, maBan, maSp, sp.TenSanPham, soLuong, size, fullNote, DateTime.UtcNow.AddMinutes(15));
 
             decimal estimatedUnitPrice = sp.DonGia + ((!isFood && size == "L") ? 10000 : 0);
             var result = new
@@ -1280,7 +1291,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             await _context.SaveChangesAsync();
 
             string sizeTag = string.IsNullOrEmpty(size) ? "" : $" ({size})";
-            await _hubContext.Clients.All.SendAsync("NhanDonMoi", ban.TenBan, $"[Robot AI] Bàn {ban.TenBan} vừa đặt {soLuong} {sp.TenSanPham}{sizeTag}!");
+            await _hubContext.Clients.All.SendAsync("NhanDonMoi", ban.TenBan, $"[Bé Phin AI] Bàn {ban.TenBan} vừa đặt {soLuong} {sp.TenSanPham}{sizeTag}!");
             await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
 
             var result = new
@@ -1306,7 +1317,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             {
                 MaBan = ban.MaBan,
                 LoaiYeuCau = "GoiNhanVien",
-                NoiDung = $"[Robot AI] {ban.TenBan}: {noiDung}",
+                NoiDung = $"[Bé Phin AI] {ban.TenBan}: {noiDung}",
                 ThoiGianTao = DateTime.Now,
                 TrangThai = "ChoXuLy"
             });
@@ -1325,7 +1336,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             var hoaDon = await _context.HoaDons
                 .FirstOrDefaultAsync(h => h.MaBan == maBan && h.TrangThai == "DangPhucVu");
 
-            string noiDung = $"[Robot AI] {ban.TenBan} yêu cầu thanh toán ({phuongThuc}) - Tổng: {(hoaDon?.TongTien ?? 0):N0}đ";
+            string noiDung = $"[Bé Phin AI] {ban.TenBan} yêu cầu thanh toán ({phuongThuc}) - Tổng: {(hoaDon?.TongTien ?? 0):N0}đ";
 
             _context.YeuCauHoTros.Add(new YeuCauHoTro
             {
