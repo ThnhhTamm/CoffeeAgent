@@ -1467,7 +1467,7 @@
         });
     }
 
-    async function speakWithServerAudioAsync(phrases) {
+  async function speakWithServerAudioAsync(phrases) {
         const fullSentence = phrases.join(' ');
         const url = `/DatMon/Speak?text=${encodeURIComponent(fullSentence)}&v=${Date.now()}`;
 
@@ -1490,10 +1490,10 @@
         }
 
         const audioBuffer = await ttsPlaybackCtx.decodeAudioData(arrayBuffer);
-        const audioBuffer = await ttsPlaybackCtx.decodeAudioData(arrayBuffer);
-if (ttsPlaybackCtx.state === 'suspended') {
-    await ttsPlaybackCtx.resume();
-}
+        if (ttsPlaybackCtx.state === 'suspended') {
+            await ttsPlaybackCtx.resume();
+        }
+
         return new Promise((resolve) => {
             const source = ttsPlaybackCtx.createBufferSource();
             source.buffer = audioBuffer;
