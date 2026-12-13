@@ -145,25 +145,112 @@
             transform: rotate(-2deg);
         }
 
-        /* CHUYỂN ĐỘNG BIỂU CẢM ROBOT BARISTA */
+        /* === ROBOT BARISTA TƯƠNG TÁC TRANG CHỦ === */
+        .hero-robot-stage {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding-top: 44px;
+            margin-top: -12px;
+            cursor: pointer;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .hero-speech-bubble {
+            position: absolute;
+            top: 0;
+            background: #FFFFFF;
+            color: var(--espresso-dark);
+            border: 2px solid var(--terracotta);
+            border-radius: 16px;
+            padding: 7px 14px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            line-height: 1.35;
+            text-align: center;
+            max-width: 245px;
+            box-shadow: 0 8px 20px rgba(44, 26, 16, 0.22);
+            transform-origin: bottom center;
+            opacity: 0;
+            transform: translateY(8px) scale(0.84);
+            transition: opacity 0.35s cubic-bezier(0.34, 1.56, 0.64, 1),
+                        transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+            pointer-events: none;
+            z-index: 5;
+        }
+        .hero-speech-bubble.show {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+        }
+        .hero-speech-bubble::before {
+            content: "";
+            position: absolute;
+            bottom: -9px;
+            left: 50%;
+            transform: translateX(-50%);
+            border-width: 9px 8px 0;
+            border-style: solid;
+            border-color: var(--terracotta) transparent transparent;
+        }
+        .hero-speech-bubble::after {
+            content: "";
+            position: absolute;
+            bottom: -6px;
+            left: 50%;
+            transform: translateX(-50%);
+            border-width: 7px 6px 0;
+            border-style: solid;
+            border-color: #FFFFFF transparent transparent;
+        }
+
+        /* CHUYỂN ĐỘNG BIỂU CẢM ROBOT BARISTA TRANG CHỦ */
         .robot-mascot-float {
             animation: floatBot 3.2s ease-in-out infinite;
             filter: drop-shadow(0 16px 22px rgba(44, 26, 16, 0.24));
+            transition: transform 0.2s ease;
+        }
+        .hero-robot-stage:active .robot-mascot-float {
+            transform: scale(0.95);
         }
         @@keyframes floatBot {
             0%, 100% { transform: translateY(0px); }
-            50% { transform: translateY(-6px); }
+            50% { transform: translateY(-7px); }
+        }
+
+        .welcome-head-look {
+            transform-origin: 130px 115px;
+            animation: headLookAround 7.5s ease-in-out infinite;
+        }
+        @@keyframes headLookAround {
+            0%, 15%, 100% { transform: rotate(-3deg) translateX(0); }
+            28% { transform: rotate(-8deg) translateX(-4px); }
+            42% { transform: rotate(-8deg) translateX(-4px); }
+            56% { transform: rotate(4deg) translateX(4px); }
+            70% { transform: rotate(-3deg) translateX(0); }
+        }
+
+        .welcome-eyes-blink {
+            transform-origin: 130px 95px;
+            animation: heroEyesBlink 4.6s infinite;
+        }
+        @@keyframes heroEyesBlink {
+            0%, 46%, 50%, 94%, 100% { transform: scaleY(1); }
+            48%, 96% { transform: scaleY(0.08); }
         }
 
         .welcome-waving-arm {
             transform-origin: 68px 154px;
-            animation: waveHello 1.4s ease-in-out infinite;
+            animation: waveHello 1.8s ease-in-out infinite;
         }
         @@keyframes waveHello {
             0%, 100% { transform: rotate(0deg); }
-            25% { transform: rotate(-16deg); }
-            50% { transform: rotate(6deg); }
-            75% { transform: rotate(-14deg); }
+            20% { transform: rotate(-16deg); }
+            40% { transform: rotate(6deg); }
+            60% { transform: rotate(-14deg); }
+            80% { transform: rotate(0deg); }
         }
 
         .welcome-heart-bubble {
@@ -608,76 +695,85 @@
             </svg>
         </div>
 
-        <div class="text-center my-0 welcome-content-layer robot-mascot-float">
-            <svg width="245" height="235" viewBox="0 0 260 250" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <defs>
-                    <radialGradient id="wBodyGrad" cx="35%" cy="25%" r="75%">
-                        <stop offset="0%" stop-color="#FFFFFF"/>
-                        <stop offset="70%" stop-color="#F3EBE3"/>
-                        <stop offset="100%" stop-color="#D7C5B4"/>
-                    </radialGradient>
-                    <linearGradient id="wVisorGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stop-color="#1E293B"/>
-                        <stop offset="100%" stop-color="#0B1120"/>
-                    </linearGradient>
-                    <linearGradient id="wApronGrad" x1="0" y1="0" x2="1" y2="1">
-                        <stop offset="0%" stop-color="#7C4D2B"/>
-                        <stop offset="100%" stop-color="#452715"/>
-                    </linearGradient>
-                    <radialGradient id="wHatGrad" cx="40%" cy="25%" r="75%">
-                        <stop offset="0%" stop-color="#FFFFFF"/>
-                        <stop offset="100%" stop-color="#E5DBD0"/>
-                    </radialGradient>
-                </defs>
+        <!-- ROBOT TRANG CHỦ TƯƠNG TÁC + BONG BÓNG THOẠI BẬT NẢY -->
+        <div class="text-center my-0 welcome-content-layer hero-robot-stage" onclick="switchScreen('robot')" title="Chạm vào Robot để gọi món bằng giọng nói">
+            <div id="heroRobotBubble" class="hero-speech-bubble show">
+                Chạm vào em để gọi món bằng giọng nói nha! ☕
+            </div>
 
-                <ellipse cx="130" cy="228" rx="68" ry="12" fill="#DFCBB8" fill-opacity="0.7"/>
-                <path d="M56 105 L44 98 M52 117 L38 116 M55 129 L43 135" stroke="#F6B951" stroke-width="3.2" stroke-linecap="round"/>
+            <div class="robot-mascot-float">
+                <svg width="235" height="225" viewBox="0 0 260 250" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                        <radialGradient id="wBodyGrad" cx="35%" cy="25%" r="75%">
+                            <stop offset="0%" stop-color="#FFFFFF"/>
+                            <stop offset="70%" stop-color="#F3EBE3"/>
+                            <stop offset="100%" stop-color="#D7C5B4"/>
+                        </radialGradient>
+                        <linearGradient id="wVisorGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#1E293B"/>
+                            <stop offset="100%" stop-color="#0B1120"/>
+                        </linearGradient>
+                        <linearGradient id="wApronGrad" x1="0" y1="0" x2="1" y2="1">
+                            <stop offset="0%" stop-color="#7C4D2B"/>
+                            <stop offset="100%" stop-color="#452715"/>
+                        </linearGradient>
+                        <radialGradient id="wHatGrad" cx="40%" cy="25%" r="75%">
+                            <stop offset="0%" stop-color="#FFFFFF"/>
+                            <stop offset="100%" stop-color="#E5DBD0"/>
+                        </radialGradient>
+                    </defs>
 
-                <g class="welcome-heart-bubble">
-                    <path d="M192 72 C192 62 202 55 214 55 C226 55 236 62 236 72 C236 82 226 89 214 89 C209 89 204 88 200 86 L191 91 L194 82 C192 79 192 75 192 72 Z" fill="#F5E8DC"/>
-                    <path d="M214 79 C214 79 205 73 205 67.5 C205 64.5 207.5 62.5 210 62.5 C212 62.5 213.5 63.5 214 65 C214.5 63.5 216 62.5 218 62.5 C220.5 62.5 223 64.5 223 67.5 C223 73 214 79 214 79 Z" fill="#6F4E37"/>
-                </g>
+                    <ellipse cx="130" cy="228" rx="68" ry="12" fill="#DFCBB8" fill-opacity="0.7"/>
+                    <path d="M56 105 L44 98 M52 117 L38 116 M55 129 L43 135" stroke="#F6B951" stroke-width="3.2" stroke-linecap="round"/>
 
-                <g class="welcome-waving-arm">
-                    <path d="M74 152 Q56 144 48 128" stroke="url(#wBodyGrad)" stroke-width="18" stroke-linecap="round"/>
-                    <path d="M74 152 Q56 144 48 128" stroke="#CBB9A8" stroke-width="1.5" stroke-linecap="round" fill="none"/>
-                    <g transform="translate(32, 102) rotate(-18)">
-                        <rect x="6" y="12" width="22" height="19" rx="9" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.5"/>
-                        <rect x="4" y="4" width="5" height="12" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2" transform="rotate(-15 4 4)"/>
-                        <rect x="10" y="1" width="5" height="13" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2"/>
-                        <rect x="16" y="1" width="5" height="13" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2"/>
-                        <rect x="22" y="4" width="5" height="11" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2" transform="rotate(14 22 4)"/>
-                        <rect x="25" y="15" width="9" height="5" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2" transform="rotate(-20 25 15)"/>
+                    <g class="welcome-heart-bubble">
+                        <path d="M192 72 C192 62 202 55 214 55 C226 55 236 62 236 72 C236 82 226 89 214 89 C209 89 204 88 200 86 L191 91 L194 82 C192 79 192 75 192 72 Z" fill="#F5E8DC"/>
+                        <path d="M214 79 C214 79 205 73 205 67.5 C205 64.5 207.5 62.5 210 62.5 C212 62.5 213.5 63.5 214 65 C214.5 63.5 216 62.5 218 62.5 C220.5 62.5 223 64.5 223 67.5 C223 73 214 79 214 79 Z" fill="#6F4E37"/>
                     </g>
-                </g>
 
-                <g>
-                    <path d="M184 152 Q202 162 200 182" stroke="url(#wBodyGrad)" stroke-width="18" stroke-linecap="round"/>
-                    <circle cx="198" cy="186" r="11" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.5"/>
-                </g>
+                    <g class="welcome-waving-arm">
+                        <path d="M74 152 Q56 144 48 128" stroke="url(#wBodyGrad)" stroke-width="18" stroke-linecap="round"/>
+                        <path d="M74 152 Q56 144 48 128" stroke="#CBB9A8" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+                        <g transform="translate(32, 102) rotate(-18)">
+                            <rect x="6" y="12" width="22" height="19" rx="9" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.5"/>
+                            <rect x="4" y="4" width="5" height="12" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2" transform="rotate(-15 4 4)"/>
+                            <rect x="10" y="1" width="5" height="13" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2"/>
+                            <rect x="16" y="1" width="5" height="13" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2"/>
+                            <rect x="22" y="4" width="5" height="11" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2" transform="rotate(14 22 4)"/>
+                            <rect x="25" y="15" width="9" height="5" rx="2.5" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.2" transform="rotate(-20 25 15)"/>
+                        </g>
+                    </g>
 
-                <rect x="78" y="142" width="104" height="84" rx="40" fill="url(#wBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
-                <path d="M93 154 H167 L173 214 C173 221 167 226 159 226 H101 C93 226 87 221 87 214 L93 154 Z" fill="url(#wApronGrad)"/>
-                <path d="M98 142 L102 156 M162 142 L158 156" stroke="#5C3820" stroke-width="4" stroke-linecap="round"/>
-                <path d="M122 184 H138 L136 196 H124 L122 184 Z" fill="#FFF8F0"/>
-                <path d="M119 198 H141" stroke="#FFF8F0" stroke-width="2" stroke-linecap="round"/>
-                <path d="M126 179 C126 176 128 176 128 179 M130 178 C130 175 132 175 132 178 M134 179 C134 176 136 176 136 179" stroke="#FFF8F0" stroke-width="1.6" stroke-linecap="round"/>
+                    <g>
+                        <path d="M184 152 Q202 162 200 182" stroke="url(#wBodyGrad)" stroke-width="18" stroke-linecap="round"/>
+                        <circle cx="198" cy="186" r="11" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="1.5"/>
+                    </g>
 
-                <g transform="rotate(-3 130 100)">
-                    <rect x="52" y="84" width="15" height="36" rx="7.5" fill="#8B5E3C" stroke="#5C3820" stroke-width="1.5"/>
-                    <rect x="193" y="84" width="15" height="36" rx="7.5" fill="#8B5E3C" stroke="#5C3820" stroke-width="1.5"/>
-                    <rect x="64" y="56" width="132" height="90" rx="44" fill="url(#wBodyGrad)" stroke="#CBB9A8" stroke-width="2.2"/>
-                    <path d="M88 60 C74 58 72 36 89 32 C95 16 122 14 130 24 C138 14 165 16 171 32 C188 36 186 58 172 60 Z" fill="url(#wHatGrad)" stroke="#D5C7B8" stroke-width="1.8"/>
-                    <rect x="90" y="52" width="80" height="9" rx="4.5" fill="#C07A3E"/>
-                    <rect x="78" y="70" width="104" height="62" rx="31" fill="url(#wVisorGrad)"/>
-                    <path d="M94 78 Q130 73 164 78" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round"/>
-                    <path d="M97 99 Q106 87 115 99" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
-                    <path d="M145 99 Q154 87 163 99" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
-                    <ellipse cx="94" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
-                    <ellipse cx="166" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
-                    <path d="M123 109 Q130 116 137 109" stroke="#5CE1E6" stroke-width="3.6" stroke-linecap="round" fill="none"/>
-                </g>
-            </svg>
+                    <rect x="78" y="142" width="104" height="84" rx="40" fill="url(#wBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
+                    <path d="M93 154 H167 L173 214 C173 221 167 226 159 226 H101 C93 226 87 221 87 214 L93 154 Z" fill="url(#wApronGrad)"/>
+                    <path d="M98 142 L102 156 M162 142 L158 156" stroke="#5C3820" stroke-width="4" stroke-linecap="round"/>
+                    <path d="M122 184 H138 L136 196 H124 L122 184 Z" fill="#FFF8F0"/>
+                    <path d="M119 198 H141" stroke="#FFF8F0" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M126 179 C126 176 128 176 128 179 M130 178 C130 175 132 175 132 178 M134 179 C134 176 136 176 136 179" stroke="#FFF8F0" stroke-width="1.6" stroke-linecap="round"/>
+
+                    <g class="welcome-head-look">
+                        <rect x="52" y="84" width="15" height="36" rx="7.5" fill="#8B5E3C" stroke="#5C3820" stroke-width="1.5"/>
+                        <rect x="193" y="84" width="15" height="36" rx="7.5" fill="#8B5E3C" stroke="#5C3820" stroke-width="1.5"/>
+                        <rect x="64" y="56" width="132" height="90" rx="44" fill="url(#wBodyGrad)" stroke="#CBB9A8" stroke-width="2.2"/>
+                        <path d="M88 60 C74 58 72 36 89 32 C95 16 122 14 130 24 C138 14 165 16 171 32 C188 36 186 58 172 60 Z" fill="url(#wHatGrad)" stroke="#D5C7B8" stroke-width="1.8"/>
+                        <rect x="90" y="52" width="80" height="9" rx="4.5" fill="#C07A3E"/>
+                        <rect x="78" y="70" width="104" height="62" rx="31" fill="url(#wVisorGrad)"/>
+                        <path d="M94 78 Q130 73 164 78" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round"/>
+                        <g class="welcome-eyes-blink">
+                            <path d="M97 99 Q106 87 115 99" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                            <path d="M145 99 Q154 87 163 99" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                        </g>
+                        <ellipse cx="94" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
+                        <ellipse cx="166" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
+                        <path d="M123 109 Q130 116 137 109" stroke="#5CE1E6" stroke-width="3.6" stroke-linecap="round" fill="none"/>
+                    </g>
+                </svg>
+            </div>
         </div>
 
         <div class="welcome-content-layer">
@@ -1112,6 +1208,28 @@
     let currentItem = null;
     let sheetQty = 1;
 
+    // Hiệu ứng bong bóng thoại bật nảy luân phiên cho Robot trang chủ
+    (function initHeroRobotBubble() {
+        const bubble = document.getElementById('heroRobotBubble');
+        if (!bubble) return;
+
+        const messages = [
+            "Chạm vào em để gọi món bằng giọng nói nha! ☕",
+            "Hôm nay anh chị muốn uống gì để em pha nào? ✨",
+            "Cần tư vấn đồ uống ngon? Chạm vào em nhé! 😊"
+        ];
+        let msgIdx = 0;
+
+        setInterval(() => {
+            bubble.classList.remove('show');
+            setTimeout(() => {
+                msgIdx = (msgIdx + 1) % messages.length;
+                bubble.textContent = messages[msgIdx];
+                bubble.classList.add('show');
+            }, 1200);
+        }, 5200);
+    })();
+
     function isFoodName(name) {
         const check = (name || '').toLowerCase();
         return check.includes('bánh') || check.includes('đồ ăn') || check.includes('snack') ||
@@ -1253,22 +1371,18 @@
     let isSendingVoice = false;
     let autoStopTimer = null;
 
-    // Phát hiện khách đã nói xong bằng khoảng lặng (Voice Activity Detection).
     let voiceDetected = false;
     let lastVoiceAt = 0;
     let recordingStartedAt = 0;
     let speechStopScheduled = false;
 
-    // Ngưỡng thấp hơn để không bỏ sót giọng nói nhỏ trên điện thoại.
     const VOICE_RMS_MIN = 0.0035;
     const VOICE_PEAK_MIN = 0.010;
-    // Giữ 1,9 giây khoảng nghỉ để tránh cắt câu khi khách ngập ngừng giữa lời nói.
     const SILENCE_TO_STOP_MS = 1900;
     const MAX_RECORDING_MS = 20000;
 
     function unlockiOSSpeech() {
         if ('speechSynthesis' in window) {
-            // Nạp danh sách giọng và mở khóa phát âm thanh ngay trong thao tác chạm.
             window.speechSynthesis.getVoices();
             const silent = new SpeechSynthesisUtterance('');
             silent.volume = 0;
@@ -1309,7 +1423,6 @@
     async function toggleVoiceRecognition() {
         unlockiOSSpeech();
 
-        // Tránh người dùng chạm liên tục làm mở nhiều phiên ghi âm.
         if (isStartingVoice || isSendingVoice) return;
 
         if (isListening) {
@@ -1356,7 +1469,6 @@
             scriptProcessor = audioCtx.createScriptProcessor(4096, 1, 1);
             pcmChunks = [];
 
-            // Reset bộ phát hiện giọng nói cho phiên ghi âm mới.
             voiceDetected = false;
             lastVoiceAt = 0;
             recordingStartedAt = Date.now();
@@ -1368,7 +1480,6 @@
                 const input = e.inputBuffer.getChannelData(0);
                 pcmChunks.push(new Float32Array(input));
 
-                // Tính RMS và peak của từng khung âm thanh để phân biệt tiếng nói và khoảng lặng.
                 let sumSquares = 0;
                 let framePeak = 0;
 
@@ -1383,8 +1494,6 @@
                 const now = Date.now();
                 const elapsed = now - recordingStartedAt;
 
-                // Dùng ngưỡng cố định thấp. Không học tiếng ồn trong 600 ms đầu,
-                // vì khách thường bắt đầu nói ngay sau khi chạm robot.
                 const isSpeechFrame =
                     frameRms >= VOICE_RMS_MIN &&
                     framePeak >= VOICE_PEAK_MIN;
@@ -1399,7 +1508,6 @@
                     elapsed >= 1000 &&
                     now - lastVoiceAt >= SILENCE_TO_STOP_MS
                 ) {
-                    // Khách đã ngừng nói đủ lâu: tự dừng micro và gửi âm thanh, không cần chạm lần hai.
                     speechStopScheduled = true;
                     setRobotPose('thinking');
                     document.getElementById('robotSpeechText').textContent =
@@ -1412,8 +1520,6 @@
             };
 
             micSource.connect(scriptProcessor);
-            // ScriptProcessor cần nối vào destination để callback xử lý âm thanh hoạt động.
-            // Đầu ra của ScriptProcessor không phát lại tiếng micro vì buffer output để im lặng.
             scriptProcessor.connect(audioCtx.destination);
 
             isListening = true;
@@ -1421,13 +1527,6 @@
             document.getElementById('robotSpeechText').textContent =
                 'Mình đang nghe đây... Bạn cứ nói tự nhiên, nói xong mình sẽ tự trả lời nhé!';
 
-            console.log('[VOICE START]', {
-                sampleRate: audioCtx.sampleRate,
-                audioTracks: micStream.getAudioTracks().map(track => track.getSettings())
-            });
-
-            // Giới hạn một lượt nói để tránh micro mở mãi nếu khách bỏ đi.
-            // Nếu đã phát hiện tiếng nói thì gửi phần đã thu; nếu chưa có tiếng thì báo thử lại.
             autoStopTimer = setTimeout(() => {
                 if (isListening) {
                     if (voiceDetected) {
@@ -1520,7 +1619,6 @@
         isSendingVoice = true;
         clearTimeout(autoStopTimer);
 
-        // Lấy sample rate trước khi đóng AudioContext.
         const sampleRate = audioCtx ? audioCtx.sampleRate : 48000;
 
         if (scriptProcessor) {
@@ -1541,7 +1639,6 @@
             audioCtx = null;
         }
 
-        // Đo mức tín hiệu để phân biệt file có tiếng và file gần như im lặng.
         const sampleCount = pcmChunks.reduce((sum, chunk) => sum + chunk.length, 0);
         let peak = 0;
         let sumSquares = 0;
@@ -1554,16 +1651,7 @@
             }
         }
 
-        const rms = sampleCount > 0 ? Math.sqrt(sumSquares / sampleCount) : 0;
         const duration = sampleRate > 0 ? sampleCount / sampleRate : 0;
-
-        console.log('[VOICE DEBUG]', {
-            sampleRate,
-            sampleCount,
-            durationSeconds: Number(duration.toFixed(2)),
-            peak: Number(peak.toFixed(6)),
-            rms: Number(rms.toFixed(6))
-        });
 
         if (sampleCount === 0 || duration < 0.25 || peak < 0.0005) {
             pcmChunks = [];
@@ -1585,11 +1673,6 @@
             return;
         }
 
-        console.log('[VOICE WAV]', {
-            sizeBytes: wavBlob.size,
-            mimeType: wavBlob.type
-        });
-
         try {
             await sendAudioToRobot(wavBlob);
         } finally {
@@ -1601,7 +1684,6 @@
         const totalLen = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
         if (totalLen === 0 || inputSampleRate < 16000) return null;
 
-        // Gộp các block PCM từ micro.
         const merged = new Float32Array(totalLen);
         let offset = 0;
         for (const chunk of chunks) {
@@ -1609,7 +1691,6 @@
             offset += chunk.length;
         }
 
-        // Hạ mẫu về 16 kHz bằng trung bình từng khoảng mẫu.
         const targetRate = 16000;
         const ratio = inputSampleRate / targetRate;
         const newLen = Math.floor(merged.length / ratio);
@@ -1630,7 +1711,6 @@
             downsampled[i] = count > 0 ? sum / count : 0;
         }
 
-        // Đóng gói PCM mono 16-bit little-endian thành WAV.
         const buffer = new ArrayBuffer(44 + downsampled.length * 2);
         const view = new DataView(buffer);
 
@@ -1645,8 +1725,8 @@
         writeStr(8, 'WAVE');
         writeStr(12, 'fmt ');
         view.setUint32(16, 16, true);
-        view.setUint16(20, 1, true); // PCM
-        view.setUint16(22, 1, true); // Mono
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
         view.setUint32(24, targetRate, true);
         view.setUint32(28, targetRate * 2, true);
         view.setUint16(32, 2, true);
@@ -1729,7 +1809,7 @@
         setRobotPose('speaking');
         if (data.transcript) {
             document.getElementById('robotSpeechText').innerHTML =
-                `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${data.transcript}"</small><span>${data.reply}</span>`;
+                `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(data.transcript)}"</small><span>${escapeRobotHtml(data.reply)}</span>`;
         } else {
             document.getElementById('robotSpeechText').textContent = data.reply;
         }
@@ -1745,37 +1825,23 @@
             utter.pitch = 1.0;
             utter.volume = 1.0;
 
-            // Chọn giọng tiếng Việt nếu thiết bị có cài; nếu không dùng giọng mặc định.
             const voices = synth.getVoices();
             const vietnameseVoice = voices.find(v =>
                 (v.lang || '').toLowerCase().replace('_', '-').startsWith('vi')
             );
             if (vietnameseVoice) utter.voice = vietnameseVoice;
 
-            utter.onstart = () => console.log('[TTS START]', {
-                voice: utter.voice ? utter.voice.name : 'default',
-                lang: utter.lang
-            });
-            utter.onend = () => {
-                console.log('[TTS END]');
-                setRobotPose('idle');
-            };
-            utter.onerror = (event) => {
-                console.error('[TTS ERROR]', event.error || event);
-                setRobotPose('idle');
-            };
+            utter.onend = () => setRobotPose('idle');
+            utter.onerror = () => setRobotPose('idle');
 
-            // Để Safari hoàn tất cancel/resume trước khi phát câu mới.
             setTimeout(() => {
                 try {
                     synth.speak(utter);
                 } catch (error) {
-                    console.error('[TTS SPEAK ERROR]', error);
                     setRobotPose('idle');
                 }
             }, 120);
         } else {
-            console.warn('[TTS] speechSynthesis is not supported by this browser.');
             setTimeout(() => setRobotPose('idle'), 3000);
         }
 
@@ -1789,7 +1855,6 @@
 
         const box = document.getElementById('robotSuggestedBox');
 
-        // Đơn do Robot nhận diện chỉ là bản nháp. Chỉ nút xác nhận mới gọi API ghi vào hóa đơn.
         if (data.pendingOrder && data.pendingOrder.token) {
             const draft = data.pendingOrder;
             const name = escapeRobotHtml(draft.tenSanPham || 'Món được chọn');
@@ -1870,8 +1935,6 @@
             }
 
             const data = await res.json();
-            console.log('[VOICE SERVER RESPONSE]', data);
-
             if (!data || typeof data.reply !== 'string') {
                 throw new Error('Phản hồi từ máy chủ không đúng định dạng.');
             }
@@ -1895,7 +1958,7 @@
     async function sendToRobot(text) {
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').innerHTML =
-            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${text}"</small><span>Để mình tìm món phù hợp cho bạn nhé...</span>`;
+            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(text)}"</small><span>Để mình tìm món phù hợp cho bạn nhé...</span>`;
 
         const res = await fetch('/DatMon/TuVanRobot', {
             method: 'POST',
