@@ -139,33 +139,70 @@ namespace CoffeeAgent.Controllers
         }
 
         // Endpoint phát giọng nói tiếng Việt dự phòng cho trình duyệt không có sẵn giọng Neural
+       // Endpoint phát giọng nói Neural tiếng Việt ấm áp tự nhiên (vi-VN-HoaiMyNeural)
         [HttpGet]
         public async Task<IActionResult> Speak([FromQuery] string text)
         {
             if (string.IsNullOrWhiteSpace(text))
                 return BadRequest();
 
-            string cleanText = Regex.Replace(text, @"[*_#`~]", "").Trim();
+            string cleanText = Regex.Replace(text, @"[*_#`~""“”]", "").Trim();
             if (cleanText.Length > 450)
                 cleanText = cleanText.Substring(0, 450);
 
             try
             {
-                string url = $"https://translate.google.com/translate_tts?ie=UTF-8&q={Uri.EscapeDataString(cleanText)}&tl=vi&client=tw-ob";
+                string escapedText = System.Security.SecurityElement.Escape(cleanText) ?? cleanText;
+                string ssml = $@"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='vi-VN'>
+                    <voice name='vi-VN-HoaiMyNeural'>
+                        <prosody rate='-4%' pitch='-2%'>{escapedText}</prosody>
+                    </voice>
+                </speak>";
+
+                // Lấy token ngắn hạn từ Edge ReadAloud
+                using var tokenReq = new HttpRequestMessage(HttpMethod.Get, "https://edge.microsoft.com/translate/auth");
+                tokenReq.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0");
+                using var tokenRes = await _httpClient.SendAsync(tokenReq);
+
+                if (tokenRes.IsSuccessStatusCode)
+                {
+                    string jwtToken = (await tokenRes.Content.ReadAsStringAsync()).Trim();
+                    using var ttsReq = new HttpRequestMessage(HttpMethod.Post, "https://api-edge.cognitive.microsofttranslator.com/speak?api-version=3.0&format=audio-24khz-48kbitrate-mono-mp3");
+                    ttsReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", jwtToken);
+                    ttsReq.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0");
+                    ttsReq.Content = new StringContent(ssml, Encoding.UTF8, "application/ssml+xml");
+
+                    using var ttsRes = await _httpClient.SendAsync(ttsReq);
+                    if (ttsRes.IsSuccessStatusCode)
+                    {
+                        byte[] audioBytes = await ttsRes.Content.ReadAsByteArrayAsync();
+                        if (audioBytes.Length > 200)
+                            return File(audioBytes, "audio/mpeg");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Edge Neural TTS fallback triggered.");
+            }
+
+            // Dự phòng 2: Google Translate TTS
+            try
+            {
+                string url = $"https://translate.google.com/translate_tts?ie=UTF-8&q={Uri.EscapeDataString(cleanText)}&tl=vi&client=gtx";
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                request.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36");
+                request.Headers.Add("User-Agent", "Mozilla/5.0");
 
                 using var response = await _httpClient.SendAsync(request);
-                if (!response.IsSuccessStatusCode)
-                    return StatusCode((int)response.StatusCode);
+                if (response.IsSuccessStatusCode)
+                {
+                    byte[] audioBytes = await response.Content.ReadAsByteArrayAsync();
+                    return File(audioBytes, "audio/mpeg");
+                }
+            }
+            catch { }
 
-                byte[] audioBytes = await response.Content.ReadAsByteArrayAsync();
-                return File(audioBytes, "audio/mpeg");
-            }
-            catch
-            {
-                return StatusCode(503);
-            }
+            return StatusCode(503);
         }
 
         private async Task<string> TranscribeVietnameseAudioAsync(

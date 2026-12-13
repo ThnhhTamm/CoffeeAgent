@@ -1456,17 +1456,32 @@
         });
     }
 
-    async function speakWithServerAudioAsync(phrases) {
-        for (let i = 0; i < phrases.length; i++) {
-            const url = `/DatMon/Speak?text=${encodeURIComponent(phrases[i])}`;
-            await new Promise((resolve, reject) => {
-                robotAudioPlayer.src = url;
-                robotAudioPlayer.playbackRate = 0.96;
-                robotAudioPlayer.onended = () => setTimeout(resolve, 140);
-                robotAudioPlayer.onerror = reject;
-                robotAudioPlayer.play().catch(reject);
-            });
-        }
+   async function speakWithServerAudioAsync(phrases) {
+        const fullSentence = phrases.join(' ');
+        const url = `/DatMon/Speak?text=${encodeURIComponent(fullSentence)}`;
+
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const done = (ok) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(safetyTimer);
+                ok ? resolve() : reject(new Error('Audio playback failed'));
+            };
+
+            // Bảo vệ chống treo quá 15 giây
+            const safetyTimer = setTimeout(() => done(true), 15000);
+
+            robotAudioPlayer.onended = () => setTimeout(() => done(true), 120);
+            robotAudioPlayer.onerror = () => done(false);
+            robotAudioPlayer.src = url;
+            robotAudioPlayer.load();
+
+            const playPromise = robotAudioPlayer.play();
+            if (playPromise !== undefined) {
+                playPromise.catch(() => done(false));
+            }
+        });
     }
 
     async function speakRobotWarmly(rawText) {
@@ -1476,16 +1491,12 @@
         stopRobotSpeaking();
         setRobotPose('speaking');
 
-        const bestVoice = getBestVietnameseVoice();
-        if (bestVoice && /natural|neural|hoaimy|google/i.test(bestVoice.name)) {
-            await speakWithWebSpeechAsync(phrases, bestVoice);
-            setRobotPose('idle');
-            return;
-        }
-
         try {
+            // Ưu tiên phát giọng Neural Hoài My từ server (ấm áp, chuẩn xác trên cả Render & iPhone)
             await speakWithServerAudioAsync(phrases);
         } catch {
+            // Nếu mạng yếu mới lùi về Web Speech API của trình duyệt
+            const bestVoice = getBestVietnameseVoice();
             await speakWithWebSpeechAsync(phrases, bestVoice);
         }
 
