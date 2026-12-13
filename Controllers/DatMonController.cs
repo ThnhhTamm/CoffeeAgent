@@ -63,8 +63,9 @@ namespace CoffeeAgent.Controllers
                    Encoding.ASCII.GetString(data, 8, 4) == "WAVE";
         }
 
-        // Dùng model chuyên biệt cho Speech-to-Text thay vì yêu cầu Flash vừa nghe vừa suy luận.
-        private const string VoiceTranscriptionModel = "gemini-3.5-transcribe";
+        // Dùng Flash-Lite cho transcription qua generateContent.
+        // gemini-3.5-transcribe đã có báo cáo trả HTTP 200 nhưng parts rỗng trên REST.
+        private const string VoiceTranscriptionModel = "gemini-3.5-flash-lite";
 
         private static List<string> BuildCafeVocabulary(List<SanPham> sanPhams)
         {
@@ -142,11 +143,20 @@ namespace CoffeeAgent.Controllers
             List<SanPham> sanPhams,
             string apiKey)
         {
-            var vocabulary = new JsonArray();
-            foreach (string term in BuildCafeVocabulary(sanPhams))
-                vocabulary.Add(term);
+            // Flash-Lite không dùng audioTranscriptionConfig của model Transcribe chuyên biệt.
+            // Đưa danh sách từ vựng quán vào prompt để giảm nhầm tên món.
+            var vocabulary = BuildCafeVocabulary(sanPhams);
+            string vocabularyText = string.Join(", ", vocabulary);
 
-            string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{VoiceTranscriptionModel}:generateContent?key={apiKey}";
+            string endpoint =
+                $"https://generativelanguage.googleapis.com/v1beta/models/{VoiceTranscriptionModel}:generateContent?key={apiKey}";
+
+            string instruction =
+                "Hãy nghe đoạn âm thanh và CHÉP LẠI NGUYÊN VĂN đúng những gì khách vừa nói bằng tiếng Việt. " +
+                "Đây là hội thoại gọi món tại quán cà phê. Ưu tiên nghe chính xác tên món, số lượng, size, mức đường, mức đá và topping. " +
+                "Không tự sửa câu, không đoán món, không tư vấn, không thêm lời chào và không trả lời yêu cầu. " +
+                "Danh sách tên món và từ chuyên ngành có thể xuất hiện trong thực đơn: " + vocabularyText + ". " +
+                "Chỉ trả về đúng lời nói đã nghe. Nếu âm thanh không có lời nói rõ ràng thì trả về chuỗi rỗng.";
 
             var payload = new JsonObject
             {
@@ -165,23 +175,14 @@ namespace CoffeeAgent.Controllers
                                     ["data"] = Convert.ToBase64String(audioBytes)
                                 }
                             },
-                            new JsonObject
-                            {
-                                ["text"] = "Chép lại CHÍNH XÁC toàn bộ lời nói trong audio bằng tiếng Việt. Đây là hội thoại đặt món tại quán cà phê. Giữ nguyên tên món, số lượng, size và ghi chú như người nói; không tự đổi sang món khác, không suy đoán, không tư vấn và không thêm từ. Chỉ trả về lời nói đã nghe được."
-                            }
+                            new JsonObject { ["text"] = instruction }
                         }
                     }
                 },
                 ["generationConfig"] = new JsonObject
                 {
                     ["temperature"] = 0.0,
-                    ["maxOutputTokens"] = 256,
-                    ["audioTranscriptionConfig"] = new JsonObject
-                    {
-                        ["languageCodes"] = new JsonArray { "vi-VN" },
-                        ["customVocabulary"] = vocabulary,
-                        ["mode"] = "VERBATIM"
-                    }
+                    ["maxOutputTokens"] = 256
                 }
             };
 
@@ -196,38 +197,68 @@ namespace CoffeeAgent.Controllers
             timer.Stop();
 
             _logger.LogInformation(
-                "Gemini transcription completed. Model={Model}, DurationMs={DurationMs}, HTTP={StatusCode}, VocabularyCount={VocabularyCount}",
+                "Gemini audio transcription completed. Model={Model}, DurationMs={DurationMs}, HTTP={StatusCode}, VocabularyCount={VocabularyCount}, AudioBytes={AudioBytes}",
                 VoiceTranscriptionModel,
                 timer.ElapsedMilliseconds,
                 (int)response.StatusCode,
-                vocabulary.Count);
+                vocabulary.Count,
+                audioBytes.Length);
 
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning(
-                    "Gemini transcription failed. HTTP={StatusCode}. Response={Response}",
+                    "Gemini audio transcription failed. HTTP={StatusCode}. Response={Response}",
                     (int)response.StatusCode,
                     raw);
-                throw new HttpRequestException($"Gemini Transcribe trả HTTP {(int)response.StatusCode}: {raw}");
+                throw new HttpRequestException(
+                    $"Gemini audio transcription trả HTTP {(int)response.StatusCode}: {raw}");
             }
 
-            JsonNode? doc = JsonNode.Parse(raw);
-            var parts = doc?["candidates"]?[0]?["content"]?["parts"] as JsonArray;
-            if (parts == null || parts.Count == 0) return "";
+            JsonNode? doc;
+            try
+            {
+                doc = JsonNode.Parse(raw);
+            }
+            catch (JsonException ex)
+            {
+                _logger.LogError(ex, "Gemini returned invalid JSON for audio transcription. Response={Response}", raw);
+                return "";
+            }
 
-            // Gemini Transcribe trả audioTranscription.text; vẫn đọc text để tương thích response dạng cũ.
+            var parts = doc?["candidates"]?[0]?["content"]?["parts"] as JsonArray;
+            if (parts == null || parts.Count == 0)
+            {
+                _logger.LogWarning(
+                    "Gemini returned HTTP success but no transcription parts. FinishReason={FinishReason}. Response={Response}",
+                    doc?["candidates"]?[0]?["finishReason"]?.GetValue<string>(),
+                    raw);
+                return "";
+            }
+
             var transcriptParts = new List<string>();
             foreach (var part in parts)
             {
                 string? transcriptPart =
-                    part?["audioTranscription"]?["text"]?.GetValue<string>() ??
-                    part?["text"]?.GetValue<string>();
+                    part?["text"]?.GetValue<string>() ??
+                    part?["audioTranscription"]?["text"]?.GetValue<string>();
 
                 if (!string.IsNullOrWhiteSpace(transcriptPart))
                     transcriptParts.Add(transcriptPart.Trim());
             }
 
-            return Regex.Replace(string.Join(" ", transcriptParts), @"\s+", " ").Trim();
+            string transcript = Regex.Replace(
+                string.Join(" ", transcriptParts),
+                @"\s+",
+                " ").Trim();
+
+            if (string.IsNullOrWhiteSpace(transcript))
+            {
+                _logger.LogWarning(
+                    "Gemini returned parts without transcript text. Response={Response}",
+                    raw);
+            }
+
+            return transcript;
         }
 
         // Tạo phản hồi ngắn ngay trên server sau khi công cụ nghiệp vụ đã chạy.
@@ -562,7 +593,7 @@ namespace CoffeeAgent.Controllers
                     VoiceTranscriptionModel,
                     model);
 
-                // Bước 1: model Transcribe chuyên biệt nhận dạng tiếng Việt, được gợi ý tên món từ thực đơn thực tế.
+                // Bước 1: Gemini Flash-Lite nhận dạng tiếng Việt với danh sách tên món lấy từ thực đơn.
                 string transcript = await TranscribeVietnameseAudioAsync(audioBytes, sanPhams, apiKey);
 
                 _logger.LogInformation(
