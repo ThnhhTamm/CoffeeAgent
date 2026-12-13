@@ -1257,16 +1257,19 @@
     let voiceDetected = false;
     let lastVoiceAt = 0;
     let recordingStartedAt = 0;
-    let noiseFloor = 0.003;
     let speechStopScheduled = false;
 
-    const VOICE_RMS_MIN = 0.005;
-    const VOICE_PEAK_MIN = 0.015;
-    const SILENCE_TO_STOP_MS = 950;
-    const MAX_RECORDING_MS = 15000;
+    // Ngưỡng thấp hơn để không bỏ sót giọng nói nhỏ trên điện thoại.
+    const VOICE_RMS_MIN = 0.0035;
+    const VOICE_PEAK_MIN = 0.010;
+    // Giữ khoảng nghỉ tự nhiên trong câu; 950 ms trước đây dễ cắt câu quá sớm.
+    const SILENCE_TO_STOP_MS = 1600;
+    const MAX_RECORDING_MS = 20000;
 
     function unlockiOSSpeech() {
         if ('speechSynthesis' in window) {
+            // Nạp danh sách giọng và mở khóa phát âm thanh ngay trong thao tác chạm.
+            window.speechSynthesis.getVoices();
             const silent = new SpeechSynthesisUtterance('');
             silent.volume = 0;
             window.speechSynthesis.speak(silent);
@@ -1357,7 +1360,6 @@
             voiceDetected = false;
             lastVoiceAt = 0;
             recordingStartedAt = Date.now();
-            noiseFloor = 0.003;
             speechStopScheduled = false;
 
             scriptProcessor.onaudioprocess = (e) => {
@@ -1381,19 +1383,11 @@
                 const now = Date.now();
                 const elapsed = now - recordingStartedAt;
 
-                // Ước lượng tiếng ồn nền trong nửa giây đầu, giới hạn để không bỏ lỡ giọng nói nhỏ.
-                if (!voiceDetected && elapsed < 600 && frameRms < 0.03) {
-                    noiseFloor = (noiseFloor * 0.75) + (frameRms * 0.25);
-                }
-
-                const adaptiveThreshold = Math.min(
-                    0.014,
-                    Math.max(VOICE_RMS_MIN, noiseFloor * 1.8)
-                );
-
+                // Dùng ngưỡng cố định thấp. Không học tiếng ồn trong 600 ms đầu,
+                // vì khách thường bắt đầu nói ngay sau khi chạm robot.
                 const isSpeechFrame =
-                    frameRms >= adaptiveThreshold &&
-                    framePeak >= Math.max(VOICE_PEAK_MIN, adaptiveThreshold * 1.6);
+                    frameRms >= VOICE_RMS_MIN &&
+                    framePeak >= VOICE_PEAK_MIN;
 
                 if (isSpeechFrame) {
                     voiceDetected = true;
@@ -1684,14 +1678,47 @@
         }
 
         if ('speechSynthesis' in window) {
-            window.speechSynthesis.cancel();
+            const synth = window.speechSynthesis;
+            synth.cancel();
+            synth.resume();
+
             const utter = new SpeechSynthesisUtterance(data.reply);
             utter.lang = 'vi-VN';
-            utter.rate = 1.0;
-            utter.onend = () => setRobotPose('idle');
-            utter.onerror = () => setRobotPose('idle');
-            window.speechSynthesis.speak(utter);
+            utter.rate = 0.95;
+            utter.pitch = 1.0;
+            utter.volume = 1.0;
+
+            // Chọn giọng tiếng Việt nếu thiết bị có cài; nếu không dùng giọng mặc định.
+            const voices = synth.getVoices();
+            const vietnameseVoice = voices.find(v =>
+                (v.lang || '').toLowerCase().replace('_', '-').startsWith('vi')
+            );
+            if (vietnameseVoice) utter.voice = vietnameseVoice;
+
+            utter.onstart = () => console.log('[TTS START]', {
+                voice: utter.voice ? utter.voice.name : 'default',
+                lang: utter.lang
+            });
+            utter.onend = () => {
+                console.log('[TTS END]');
+                setRobotPose('idle');
+            };
+            utter.onerror = (event) => {
+                console.error('[TTS ERROR]', event.error || event);
+                setRobotPose('idle');
+            };
+
+            // Để Safari hoàn tất cancel/resume trước khi phát câu mới.
+            setTimeout(() => {
+                try {
+                    synth.speak(utter);
+                } catch (error) {
+                    console.error('[TTS SPEAK ERROR]', error);
+                    setRobotPose('idle');
+                }
+            }, 120);
         } else {
+            console.warn('[TTS] speechSynthesis is not supported by this browser.');
             setTimeout(() => setRobotPose('idle'), 3000);
         }
 

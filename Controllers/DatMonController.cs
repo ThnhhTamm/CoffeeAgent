@@ -355,6 +355,14 @@ namespace CoffeeAgent.Controllers
                 string menuContext = string.Join("\n", sanPhams.Select(s =>
                     $"- MaSanPham={s.MaSanPham} | Ten='{s.TenSanPham}' | DanhMuc='{s.DanhMuc?.TenDanhMuc}' | Loai='{(LaMonAn(s) ? "DoAn/Banh" : "DoUong")}' | Gia={s.DonGia:0}đ"));
 
+                string voiceRules = audioBytes != null
+                    ? @"7. Khách đang giao tiếp bằng giọng nói. Hãy nghe TOÀN BỘ câu nói trước khi xác định ý định; không đoán từ một vài từ đầu câu.
+8. Nếu âm thanh bị cắt, câu nói chưa hoàn chỉnh, hoặc không xác định chắc chắn tên món/số lượng/ghi chú, KHÔNG gọi bất kỳ công cụ nào. Hãy hỏi lại đúng phần chưa rõ bằng một câu ngắn.
+9. Chỉ gọi `tim_mon` khi khách thực sự yêu cầu tư vấn hoặc gợi ý món. Nếu khách nêu tên món cụ thể hoặc yêu cầu đặt món, phải dùng `them_mon_vao_ban` với đúng sản phẩm trong thực đơn.
+10. Tuyệt đối không tự thay món khách yêu cầu bằng món khác. Nếu không tìm thấy đúng món, hãy hỏi lại hoặc thông báo không có món đó.
+11. Với đầu vào âm thanh, nếu có thể nhận diện lời nói, hãy phát ra một dòng văn bản theo mẫu `VOICE_TRANSCRIPT: nội dung khách vừa nói` trước phần trả lời hoặc gọi công cụ. Không tự thêm từ vào bản chép."
+                    : "";
+
                 string systemPrompt = $@"Bạn là Robot Barista nhân viên ảo thân thiện, lễ phép của quán cà phê CoffeeHub, đang phục vụ khách tại {ban?.TenBan ?? "Bàn 01"}.
 Nhiệm vụ của bạn:
 1. Tư vấn thực đơn, giải đáp đồ uống/bánh ngọt dựa ĐÚNG trên danh sách thực đơn đang bán bên dưới. Không bịa ra món ngoài thực đơn.
@@ -363,6 +371,7 @@ Nhiệm vụ của bạn:
 4. Khi khách cần gặp phục vụ, xin thêm nước lọc, khăn giấy, đá..., hãy gọi công cụ `goi_nhan_vien`.
 5. Khi khách yêu cầu tính tiền hoặc thanh toán, hãy gọi công cụ `yeu_cau_thanh_toan`.
 6. Trả lời bằng tiếng Việt tự nhiên, ngắn gọn (2-3 câu), ấm áp, dễ đọc thành giọng nói (không dùng ký tự markdown phức tạp như ** hay #).
+{voiceRules}
 
 DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 {menuContext}";
@@ -464,6 +473,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                 string finalReply = "";
                 string voiceToolReply = "";
+                string voiceTranscript = "";
 
                 for (int turn = 0; turn < 3; turn++)
                 {
@@ -535,10 +545,37 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                     contents.Add(JsonNode.Parse(candidateContent!.ToJsonString()));
 
+                    // Nếu model phát dòng VOICE_TRANSCRIPT, lấy lại để hiển thị cho khách
+                    // và kiểm tra model đã nghe được đúng câu nói hay chưa.
+                    if (audioBytes != null && string.IsNullOrWhiteSpace(voiceTranscript))
+                    {
+                        string modelText = string.Join("\n",
+                            parts.Select(p => p?["text"]?.GetValue<string>() ?? "")
+                                 .Where(t => !string.IsNullOrWhiteSpace(t)));
+
+                        var transcriptMatch = Regex.Match(
+                            modelText,
+                            @"(?im)^\s*VOICE_TRANSCRIPT:\s*(.+?)\s*$");
+
+                        if (transcriptMatch.Success)
+                        {
+                            voiceTranscript = transcriptMatch.Groups[1].Value.Trim();
+                        }
+                    }
+
                     var functionCalls = parts.Where(p => p?["functionCall"] != null).ToList();
                     if (!functionCalls.Any())
                     {
                         finalReply = string.Join(" ", parts.Select(p => p?["text"]?.GetValue<string>() ?? "")).Trim();
+
+                        if (audioBytes != null)
+                        {
+                            finalReply = Regex.Replace(
+                                finalReply,
+                                @"(?im)^\s*VOICE_TRANSCRIPT:\s*.+(?:\r?\n)?",
+                                "").Trim();
+                        }
+
                         break;
                     }
 
@@ -567,6 +604,10 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         {
                             voiceToolReply = BuildVoiceToolReply(exec.Action, exec.Result);
                         }
+                        else if (audioBytes != null && fnName == "tim_mon")
+                        {
+                            voiceToolReply = "Dạ, mình chưa tìm thấy món khớp chính xác với yêu cầu. Bạn nói rõ tên món hoặc cho mình biết bạn muốn uống nhóm cà phê hay trà nhé!";
+                        }
 
                         var functionResponse = new JsonObject
                         {
@@ -593,7 +634,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                     {
                         return Ok(new
                         {
-                            transcript = "",
+                            transcript = voiceTranscript,
                             reply = voiceToolReply,
                             action = clientAction,
                             suggestedItems = suggestedItems
@@ -616,7 +657,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                 return Ok(new
                 {
-                    transcript = audioBytes == null ? textInput : "",
+                    transcript = audioBytes == null ? textInput : voiceTranscript,
                     reply = finalReply,
                     action = clientAction,
                     suggestedItems = suggestedItems
@@ -663,7 +704,16 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 .Take(3)
                 .ToList();
 
-            if (!matched.Any()) matched = sanPhams.Take(3).ToList();
+            if (!matched.Any())
+            {
+                return (
+                    new
+                    {
+                        found = 0,
+                        message = "Không tìm thấy món khớp với từ khóa trong thực đơn đang bán."
+                    },
+                    "NONE");
+            }
 
             foreach (var sp in matched)
             {
