@@ -1253,6 +1253,18 @@
     let isSendingVoice = false;
     let autoStopTimer = null;
 
+    // Phát hiện khách đã nói xong bằng khoảng lặng (Voice Activity Detection).
+    let voiceDetected = false;
+    let lastVoiceAt = 0;
+    let recordingStartedAt = 0;
+    let noiseFloor = 0.003;
+    let speechStopScheduled = false;
+
+    const VOICE_RMS_MIN = 0.005;
+    const VOICE_PEAK_MIN = 0.015;
+    const SILENCE_TO_STOP_MS = 950;
+    const MAX_RECORDING_MS = 15000;
+
     function unlockiOSSpeech() {
         if ('speechSynthesis' in window) {
             const silent = new SpeechSynthesisUtterance('');
@@ -1273,7 +1285,7 @@
             actor.classList.add('state-listening');
             eyesNormal.style.display = 'none';
             eyesListen.style.display = 'block';
-            statusLabel.textContent = 'Đang nghe... Chạm lại để gửi';
+            statusLabel.textContent = 'Đang nghe... Nói xong sẽ tự gửi';
         } else if (state === 'thinking') {
             actor.classList.add('state-thinking');
             eyesNormal.style.display = 'block';
@@ -1341,11 +1353,68 @@
             scriptProcessor = audioCtx.createScriptProcessor(4096, 1, 1);
             pcmChunks = [];
 
+            // Reset bộ phát hiện giọng nói cho phiên ghi âm mới.
+            voiceDetected = false;
+            lastVoiceAt = 0;
+            recordingStartedAt = Date.now();
+            noiseFloor = 0.003;
+            speechStopScheduled = false;
+
             scriptProcessor.onaudioprocess = (e) => {
                 if (!isListening) return;
 
                 const input = e.inputBuffer.getChannelData(0);
                 pcmChunks.push(new Float32Array(input));
+
+                // Tính RMS và peak của từng khung âm thanh để phân biệt tiếng nói và khoảng lặng.
+                let sumSquares = 0;
+                let framePeak = 0;
+
+                for (let i = 0; i < input.length; i++) {
+                    const value = input[i];
+                    const absValue = Math.abs(value);
+                    sumSquares += value * value;
+                    if (absValue > framePeak) framePeak = absValue;
+                }
+
+                const frameRms = Math.sqrt(sumSquares / Math.max(1, input.length));
+                const now = Date.now();
+                const elapsed = now - recordingStartedAt;
+
+                // Ước lượng tiếng ồn nền trong nửa giây đầu, giới hạn để không bỏ lỡ giọng nói nhỏ.
+                if (!voiceDetected && elapsed < 600 && frameRms < 0.03) {
+                    noiseFloor = (noiseFloor * 0.75) + (frameRms * 0.25);
+                }
+
+                const adaptiveThreshold = Math.min(
+                    0.014,
+                    Math.max(VOICE_RMS_MIN, noiseFloor * 1.8)
+                );
+
+                const isSpeechFrame =
+                    frameRms >= adaptiveThreshold &&
+                    framePeak >= Math.max(VOICE_PEAK_MIN, adaptiveThreshold * 1.6);
+
+                if (isSpeechFrame) {
+                    voiceDetected = true;
+                    lastVoiceAt = now;
+                    speechStopScheduled = false;
+                } else if (
+                    voiceDetected &&
+                    !speechStopScheduled &&
+                    elapsed >= 1000 &&
+                    now - lastVoiceAt >= SILENCE_TO_STOP_MS
+                ) {
+                    // Khách đã ngừng nói đủ lâu: tự dừng micro và gửi âm thanh, không cần chạm lần hai.
+                    speechStopScheduled = true;
+                    setRobotPose('thinking');
+                    document.getElementById('robotSpeechText').textContent =
+                        'Mình nghe xong rồi, đang xử lý yêu cầu của bạn nhé...';
+
+                    setTimeout(() => {
+                        if (isListening) stopAndSendWav();
+                    }, 0);
+                }
             };
 
             micSource.connect(scriptProcessor);
@@ -1356,17 +1425,26 @@
             isListening = true;
             setRobotPose('listening');
             document.getElementById('robotSpeechText').textContent =
-                'Mình đang nghe đây... Bạn nói xong hãy chạm lại vào robot để gửi nhé!';
+                'Mình đang nghe đây... Bạn cứ nói tự nhiên, nói xong mình sẽ tự trả lời nhé!';
 
             console.log('[VOICE START]', {
                 sampleRate: audioCtx.sampleRate,
                 audioTracks: micStream.getAudioTracks().map(track => track.getSettings())
             });
 
-            // Tự động dừng sau 20 giây nếu khách không chạm lần thứ hai.
+            // Giới hạn một lượt nói để tránh micro mở mãi nếu khách bỏ đi.
+            // Nếu đã phát hiện tiếng nói thì gửi phần đã thu; nếu chưa có tiếng thì báo thử lại.
             autoStopTimer = setTimeout(() => {
-                if (isListening) stopAndSendWav();
-            }, 20000);
+                if (isListening) {
+                    if (voiceDetected) {
+                        stopAndSendWav();
+                    } else {
+                        stopWithoutSendingVoice(
+                            'Mình chưa nghe thấy lời nói. Bạn chạm vào robot và nói lại nhé!'
+                        );
+                    }
+                }
+            }, MAX_RECORDING_MS);
         } catch (err) {
             console.error('[VOICE START ERROR]', err);
             isListening = false;
@@ -1408,6 +1486,37 @@
         } finally {
             isStartingVoice = false;
         }
+    }
+
+    async function stopWithoutSendingVoice(message) {
+        if (!isListening || isSendingVoice) return;
+
+        isListening = false;
+        clearTimeout(autoStopTimer);
+
+        if (scriptProcessor) {
+            scriptProcessor.onaudioprocess = null;
+            scriptProcessor.disconnect();
+            scriptProcessor = null;
+        }
+        if (micSource) {
+            micSource.disconnect();
+            micSource = null;
+        }
+        if (micStream) {
+            micStream.getTracks().forEach(track => track.stop());
+            micStream = null;
+        }
+        if (audioCtx) {
+            await audioCtx.close().catch(() => {});
+            audioCtx = null;
+        }
+
+        pcmChunks = [];
+        voiceDetected = false;
+        speechStopScheduled = false;
+        setRobotPose('idle');
+        document.getElementById('robotSpeechText').textContent = message;
     }
 
     async function stopAndSendWav() {
@@ -1624,7 +1733,7 @@
     async function sendAudioToRobot(wavBlob) {
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').textContent =
-            'Mình đang gửi âm thanh và nhận diện lời nói cho bạn nhé...';
+            'Mình nghe xong rồi, đang xử lý yêu cầu của bạn nhé...';
 
         const formData = new FormData();
         formData.append('audio', wavBlob, 'voice.wav');
