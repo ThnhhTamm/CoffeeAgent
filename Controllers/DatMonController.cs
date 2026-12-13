@@ -141,6 +141,8 @@ namespace CoffeeAgent.Controllers
         // Endpoint phát giọng nói tiếng Việt dự phòng cho trình duyệt không có sẵn giọng Neural
        // Endpoint phát giọng nói Neural tiếng Việt ấm áp tự nhiên (vi-VN-HoaiMyNeural)
         [HttpGet]
+       // Endpoint phát giọng nói AI ấm áp tự nhiên dùng trực tiếp Gemini TTS
+        [HttpGet]
         public async Task<IActionResult> Speak([FromQuery] string text)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -150,59 +152,105 @@ namespace CoffeeAgent.Controllers
             if (cleanText.Length > 450)
                 cleanText = cleanText.Substring(0, 450);
 
+            string apiKey = (_config["Gemini:ApiKey"] ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(apiKey))
+                return StatusCode(503);
+
             try
             {
-                string escapedText = System.Security.SecurityElement.Escape(cleanText) ?? cleanText;
-                string ssml = $@"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='vi-VN'>
-                    <voice name='vi-VN-HoaiMyNeural'>
-                        <prosody rate='-4%' pitch='-2%'>{escapedText}</prosody>
-                    </voice>
-                </speak>";
+                // Dùng Gemini TTS giọng nữ ấm áp (Aoede / Kore)
+                string url = $"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={Uri.EscapeDataString(apiKey)}";
 
-                // Lấy token ngắn hạn từ Edge ReadAloud
-                using var tokenReq = new HttpRequestMessage(HttpMethod.Get, "https://edge.microsoft.com/translate/auth");
-                tokenReq.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0");
-                using var tokenRes = await _httpClient.SendAsync(tokenReq);
-
-                if (tokenRes.IsSuccessStatusCode)
+                var payload = new JsonObject
                 {
-                    string jwtToken = (await tokenRes.Content.ReadAsStringAsync()).Trim();
-                    using var ttsReq = new HttpRequestMessage(HttpMethod.Post, "https://api-edge.cognitive.microsofttranslator.com/speak?api-version=3.0&format=audio-24khz-48kbitrate-mono-mp3");
-                    ttsReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", jwtToken);
-                    ttsReq.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0");
-                    ttsReq.Content = new StringContent(ssml, Encoding.UTF8, "application/ssml+xml");
-
-                    using var ttsRes = await _httpClient.SendAsync(ttsReq);
-                    if (ttsRes.IsSuccessStatusCode)
+                    ["contents"] = new JsonArray
                     {
-                        byte[] audioBytes = await ttsRes.Content.ReadAsByteArrayAsync();
-                        if (audioBytes.Length > 200)
-                            return File(audioBytes, "audio/mpeg");
+                        new JsonObject
+                        {
+                            ["parts"] = new JsonArray
+                            {
+                                new JsonObject
+                                {
+                                    ["text"] = $"Đọc câu tiếng Việt sau bằng giọng nữ nhân viên quán cà phê nhẹ nhàng, ấm áp, tự nhiên: {cleanText}"
+                                }
+                            }
+                        }
+                    },
+                    ["generationConfig"] = new JsonObject
+                    {
+                        ["responseModalities"] = new JsonArray { "AUDIO" },
+                        ["speechConfig"] = new JsonObject
+                        {
+                            ["voiceConfig"] = new JsonObject
+                            {
+                                ["prebuiltVoiceConfig"] = new JsonObject
+                                {
+                                    ["voiceName"] = "Aoede"
+                                }
+                            }
+                        }
                     }
+                };
+
+                using var res = await _httpClient.PostAsync(
+                    url,
+                    new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"));
+
+                if (!res.IsSuccessStatusCode)
+                {
+                    _logger.LogWarning("Gemini TTS HTTP {Status}: {Body}", (int)res.StatusCode, await res.Content.ReadAsStringAsync());
+                    return StatusCode((int)res.StatusCode);
                 }
+
+                var doc = JsonNode.Parse(await res.Content.ReadAsStringAsync());
+                var inlineData = doc?["candidates"]?[0]?["content"]?["parts"]?[0]?["inlineData"];
+                string? base64Audio = inlineData?["data"]?.GetValue<string>();
+                string mimeType = inlineData?["mimeType"]?.GetValue<string>() ?? "audio/L16;rate=24000";
+
+                if (string.IsNullOrWhiteSpace(base64Audio))
+                    return StatusCode(502);
+
+                byte[] rawBytes = Convert.FromBase64String(base64Audio);
+
+                // Gemini trả về PCM 24kHz 16-bit mono -> bọc header WAV 44 bytes để trình duyệt phát trực tiếp
+                if (mimeType.Contains("L16", StringComparison.OrdinalIgnoreCase) || mimeType.Contains("pcm", StringComparison.OrdinalIgnoreCase))
+                {
+                    byte[] wavBytes = WrapPcmToWav(rawBytes, 24000, 1, 16);
+                    return File(wavBytes, "audio/wav");
+                }
+
+                return File(rawBytes, mimeType);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Edge Neural TTS fallback triggered.");
+                _logger.LogError(ex, "Gemini TTS failed.");
+                return StatusCode(503);
             }
+        }
 
-            // Dự phòng 2: Google Translate TTS
-            try
-            {
-                string url = $"https://translate.google.com/translate_tts?ie=UTF-8&q={Uri.EscapeDataString(cleanText)}&tl=vi&client=gtx";
-                using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                request.Headers.Add("User-Agent", "Mozilla/5.0");
+        private static byte[] WrapPcmToWav(byte[] pcmData, int sampleRate, short channels, short bitsPerSample)
+        {
+            int byteRate = sampleRate * channels * (bitsPerSample / 8);
+            short blockAlign = (short)(channels * (bitsPerSample / 8));
+            using var ms = new MemoryStream(44 + pcmData.Length);
+            using var writer = new BinaryWriter(ms);
 
-                using var response = await _httpClient.SendAsync(request);
-                if (response.IsSuccessStatusCode)
-                {
-                    byte[] audioBytes = await response.Content.ReadAsByteArrayAsync();
-                    return File(audioBytes, "audio/mpeg");
-                }
-            }
-            catch { }
+            writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+            writer.Write(36 + pcmData.Length);
+            writer.Write(Encoding.ASCII.GetBytes("WAVE"));
+            writer.Write(Encoding.ASCII.GetBytes("fmt "));
+            writer.Write(16);
+            writer.Write((short)1); // PCM
+            writer.Write(channels);
+            writer.Write(sampleRate);
+            writer.Write(byteRate);
+            writer.Write(blockAlign);
+            writer.Write(bitsPerSample);
+            writer.Write(Encoding.ASCII.GetBytes("data"));
+            writer.Write(pcmData.Length);
+            writer.Write(pcmData);
 
-            return StatusCode(503);
+            return ms.ToArray();
         }
 
         private async Task<string> TranscribeVietnameseAudioAsync(

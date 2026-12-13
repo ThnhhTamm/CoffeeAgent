@@ -1458,7 +1458,7 @@
 
    async function speakWithServerAudioAsync(phrases) {
         const fullSentence = phrases.join(' ');
-        const url = `/DatMon/Speak?text=${encodeURIComponent(fullSentence)}`;
+        const url = `/DatMon/Speak?text=${encodeURIComponent(fullSentence)}&v=${Date.now()}`;
 
         return new Promise((resolve, reject) => {
             let settled = false;
@@ -1469,17 +1469,22 @@
                 ok ? resolve() : reject(new Error('Audio playback failed'));
             };
 
-            // Bảo vệ chống treo quá 15 giây
-            const safetyTimer = setTimeout(() => done(true), 15000);
+            const safetyTimer = setTimeout(() => done(true), 18000);
 
-            robotAudioPlayer.onended = () => setTimeout(() => done(true), 120);
-            robotAudioPlayer.onerror = () => done(false);
+            robotAudioPlayer.onended = () => setTimeout(() => done(true), 150);
+            robotAudioPlayer.onerror = (e) => {
+                console.warn('[TTS AUDIO ERROR]', e);
+                done(false);
+            };
             robotAudioPlayer.src = url;
             robotAudioPlayer.load();
 
             const playPromise = robotAudioPlayer.play();
             if (playPromise !== undefined) {
-                playPromise.catch(() => done(false));
+                playPromise.catch((err) => {
+                    console.warn('[TTS PLAY BLOCKED]', err);
+                    done(false);
+                });
             }
         });
     }
@@ -1492,17 +1497,17 @@
         setRobotPose('speaking');
 
         try {
-            // Ưu tiên phát giọng Neural Hoài My từ server (ấm áp, chuẩn xác trên cả Render & iPhone)
             await speakWithServerAudioAsync(phrases);
         } catch {
-            // Nếu mạng yếu mới lùi về Web Speech API của trình duyệt
-            const bestVoice = getBestVietnameseVoice();
-            await speakWithWebSpeechAsync(phrases, bestVoice);
+            // Dự phòng giọng trình duyệt (có timeout 6s chống kẹt onend trên Chrome)
+            await Promise.race([
+                speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()),
+                new Promise(r => setTimeout(r, 6000))
+            ]);
         }
 
         setRobotPose('idle');
     }
-
     // =========================================================================
     // 2. THU ÂM WAV 16KHZ + TỰ ĐỘNG BẬT MIC LẮNG NGHE XÁC NHẬN RẢNH TAY
     // =========================================================================
