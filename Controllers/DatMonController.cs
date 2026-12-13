@@ -315,12 +315,19 @@ namespace CoffeeAgent.Controllers
         }
 
         // 1. Mở trang đặt món từ QR: /DatMon?maBan=1&token=...
-        public async Task<IActionResult> Index(int? maBan, string? token)
+// 1. Mở trang đặt món từ QR: /DatMon?maBan=2&token=...
+        public async Task<IActionResult> Index(int? id, [FromQuery] int? maBan, [FromQuery] string? token)
         {
-            Ban? ban = null;
-            if (maBan.HasValue)
+            int? resolvedId = maBan ?? id;
+            if (!resolvedId.HasValue && int.TryParse(Request.Query["maBan"], out int qMaBan))
             {
-                ban = await _context.Bans.FindAsync(maBan.Value);
+                resolvedId = qMaBan;
+            }
+
+            Ban? ban = null;
+            if (resolvedId.HasValue)
+            {
+                ban = await _context.Bans.FindAsync(resolvedId.Value);
             }
             if (ban == null)
             {
@@ -406,8 +413,7 @@ namespace CoffeeAgent.Controllers
                 return Ok(new
                 {
                     reply = emptyReply,
-                    audioBase64 = await SynthesizeTtsBase64Async(emptyReply),
-                    action = "NONE",
+audioBase64 = (string?)null,                    action = "NONE",
                     shouldListenNext = false,
                     suggestedItems = Array.Empty<object>()
                 });

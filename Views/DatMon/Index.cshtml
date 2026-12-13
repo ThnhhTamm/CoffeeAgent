@@ -862,6 +862,7 @@
     Chào bạn! Em là <strong>Bé Phin AI</strong> ☕ Bạn cứ <strong>chạm vào em</strong> để gọi món nhé, xác nhận xong là em gửi xuống quầy ngay ạ!
 </div>
 
+
             <div id="robotTouchActor" class="robot-touch-zone" onclick="toggleVoiceRecognition()">
                 <div class="sound-ripple"></div>
                 <div class="sound-ripple delay-1"></div>
@@ -1631,11 +1632,20 @@
 
         stopRobotSpeaking();
 
-        // Bước xác nhận ("Đúng" / "Không"): ưu tiên nhận diện tức thì trên trình duyệt (< 0.3s)
-        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (isConfirmationFollowUp && SpeechRec && activePendingToken) {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (SpeechRec) {
             isListening = true;
-            setRobotPose('listening', 'Đang chờ bạn nói “Đúng” hoặc “Không”...');
+            setRobotPose(
+                'listening',
+                isConfirmationFollowUp
+                    ? 'Đang chờ bạn nói “Đúng” hoặc “Không”...'
+                    : 'Đang nghe... Nói xong sẽ tự gửi'
+            );
+            if (!isConfirmationFollowUp) {
+                document.getElementById('robotSpeechText').textContent =
+                    'Bé Phin AI đang nghe đây... Bạn cứ nói tự nhiên nhé!';
+            }
+
             const rec = new SpeechRec();
             rec.lang = 'vi-VN';
             rec.interimResults = false;
@@ -1645,15 +1655,19 @@
             rec.onresult = async (ev) => {
                 handled = true;
                 isListening = false;
-                setRobotPose('thinking', 'Đang gửi đơn xuống quầy...');
                 const said = (ev.results[0][0].transcript || '').trim();
-                document.getElementById('robotSpeechText').innerHTML =
-                    `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(said)}"</small><span>Đang chuyển đơn xuống quầy pha chế...</span>`;
 
-                if (/(không|sai|hủy|bỏ|đổi|nhầm)/i.test(said)) {
-                    await cancelRobotOrder(activePendingToken);
+                if (isConfirmationFollowUp && activePendingToken) {
+                    setRobotPose('thinking', 'Đang gửi đơn xuống quầy...');
+                    document.getElementById('robotSpeechText').innerHTML =
+                        `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(said)}"</small><span>Đang chuyển đơn xuống quầy pha chế...</span>`;
+                    if (/(không|sai|hủy|bỏ|đổi|nhầm)/i.test(said)) {
+                        await cancelRobotOrder(activePendingToken);
+                    } else {
+                        await confirmRobotOrder(activePendingToken);
+                    }
                 } else {
-                    await confirmRobotOrder(activePendingToken);
+                    await sendToRobot(said);
                 }
             };
             rec.onerror = () => {
@@ -1671,7 +1685,6 @@
                 isListening = false;
             }
         }
-
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             document.getElementById('robotSpeechText').textContent =
                 'Trình duyệt này chưa hỗ trợ micro. Bạn hãy nhập tin nhắn bên dưới nhé!';
