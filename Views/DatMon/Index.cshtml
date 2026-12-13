@@ -1358,8 +1358,7 @@
     }
 
     // =========================================================================
-   // =========================================================================
-    // 1. GIỌNG NÓI ROBOT ẤM ÁP, TRUYỀN CẢM NHƯ NGƯỜI THẬT (WEB AUDIO + TTS)
+    // 1. GIỌNG NÓI ROBOT PHÁT TỨC THÌ (0s TRỄ SAU KHI HIỆN CHỮ) + TỐC ĐỘ 1.15x
     // =========================================================================
     const robotAudioPlayer = new Audio();
     let ttsPlaybackCtx = null;
@@ -1446,13 +1445,13 @@
                 const utter = new SpeechSynthesisUtterance(phrases[idx]);
                 utter.lang = 'vi-VN';
                 if (voice) utter.voice = voice;
-                utter.rate = 0.96;
-                utter.pitch = 0.98;
+                utter.rate = 1.05;
+                utter.pitch = 1.0;
                 utter.volume = 1.0;
 
                 utter.onend = () => {
                     idx++;
-                    setTimeout(speakNext, 160);
+                    setTimeout(speakNext, 120);
                 };
                 utter.onerror = () => resolve();
 
@@ -1463,24 +1462,11 @@
                 }
             };
 
-            setTimeout(speakNext, 80);
+            setTimeout(speakNext, 50);
         });
     }
 
-  async function speakWithServerAudioAsync(phrases) {
-        const fullSentence = phrases.join(' ');
-        const url = `/DatMon/Speak?text=${encodeURIComponent(fullSentence)}&v=${Date.now()}`;
-
-        const response = await fetch(url);
-        if (!response.ok) {
-            throw new Error('HTTP ' + response.status);
-        }
-
-        const arrayBuffer = await response.arrayBuffer();
-        if (!arrayBuffer || arrayBuffer.byteLength < 100) {
-            throw new Error('Audio rỗng');
-        }
-
+    async function decodeAndPlayAudioBuffer(arrayBuffer) {
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
         if (!ttsPlaybackCtx && AudioContextClass) {
             ttsPlaybackCtx = new AudioContextClass();
@@ -1494,28 +1480,57 @@
             await ttsPlaybackCtx.resume();
         }
 
+        const speedRate = 1.15;
         return new Promise((resolve) => {
             const source = ttsPlaybackCtx.createBufferSource();
             source.buffer = audioBuffer;
+            source.playbackRate.value = speedRate;
             source.connect(ttsPlaybackCtx.destination);
             activeTtsSource = source;
 
             const fallbackTimer = setTimeout(() => {
                 activeTtsSource = null;
                 resolve();
-            }, Math.ceil(audioBuffer.duration * 1000) + 400);
+            }, Math.ceil((audioBuffer.duration / speedRate) * 1000) + 200);
 
             source.onended = () => {
                 clearTimeout(fallbackTimer);
                 activeTtsSource = null;
-                setTimeout(resolve, 180);
+                setTimeout(resolve, 100);
             };
 
             source.start(0);
         });
     }
 
-    async function speakRobotWarmly(rawText) {
+    async function playWavBase64Async(base64Str) {
+        const binaryString = atob(base64Str);
+        const len = binaryString.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+        }
+        await decodeAndPlayAudioBuffer(bytes.buffer);
+    }
+
+    async function speakWithServerAudioAsync(phrases) {
+        const fullSentence = phrases.join(' ');
+        const url = `/DatMon/Speak?text=${encodeURIComponent(fullSentence)}&v=${Date.now()}`;
+
+        const response = await fetch(url);
+        if (!response.ok) {
+            throw new Error('HTTP ' + response.status);
+        }
+
+        const arrayBuffer = await response.arrayBuffer();
+        if (!arrayBuffer || arrayBuffer.byteLength < 100) {
+            throw new Error('Audio rỗng');
+        }
+
+        await decodeAndPlayAudioBuffer(arrayBuffer);
+    }
+
+    async function speakRobotWarmly(rawText, preloadedAudioBase64 = null) {
         const phrases = splitNaturalPhrases(rawText);
         if (phrases.length === 0) return;
 
@@ -1523,19 +1538,24 @@
         setRobotPose('speaking');
 
         try {
-            await speakWithServerAudioAsync(phrases);
+            if (preloadedAudioBase64) {
+                await playWavBase64Async(preloadedAudioBase64);
+            } else {
+                await speakWithServerAudioAsync(phrases);
+            }
         } catch (err) {
             console.warn('[TTS FALLBACK]', err);
             await Promise.race([
                 speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()),
-                new Promise(r => setTimeout(r, 6000))
+                new Promise(r => setTimeout(r, 5000))
             ]);
         }
 
         setRobotPose('idle');
     }
+
     // =========================================================================
-    // 2. THU ÂM WAV 16KHZ + TỰ ĐỘNG BẬT MIC LẮNG NGHE XÁC NHẬN RẢNH TAY
+    // 2. THU ÂM WAV 16KHZ + NGẮT NGAY KHI DỨT LỜI + TỰ ĐỘNG BẬT MIC XÁC NHẬN
     // =========================================================================
     let audioCtx = null;
     let micStream = null;
@@ -1552,8 +1572,8 @@
     let recordingStartedAt = 0;
     let speechStopScheduled = false;
 
-    const VOICE_RMS_MIN = 0.0015;
-    const VOICE_PEAK_MIN = 0.004;
+    const VOICE_RMS_MIN = 0.012;
+    const VOICE_PEAK_MIN = 0.035;
 
     function setRobotPose(state, customLabel = null) {
         const actor = document.getElementById('robotTouchActor');
@@ -1617,7 +1637,8 @@
         stopRobotSpeaking();
         isStartingVoice = true;
 
-const silenceLimitMs = isConfirmationFollowUp ? 900 : 1150;        const maxRecordMs = isConfirmationFollowUp ? 7500 : 18000;
+        const silenceLimitMs = isConfirmationFollowUp ? 750 : 850;
+        const maxRecordMs = isConfirmationFollowUp ? 6500 : 15000;
 
         try {
             micStream = await navigator.mediaDevices.getUserMedia({
@@ -1679,7 +1700,7 @@ const silenceLimitMs = isConfirmationFollowUp ? 900 : 1150;        const maxReco
                 } else if (
                     voiceDetected &&
                     !speechStopScheduled &&
-                    elapsed >= 850 &&
+                    elapsed >= 650 &&
                     now - lastVoiceAt >= silenceLimitMs
                 ) {
                     speechStopScheduled = true;
@@ -1900,7 +1921,6 @@ const silenceLimitMs = isConfirmationFollowUp ? 900 : 1150;        const maxReco
             if (abs > maxPeak) maxPeak = abs;
         }
 
-        // Lọc tạp âm nền nhẹ + khuếch đại vừa phải tránh vỡ tiếng
         const noiseFloor = maxPeak * 0.06;
         const gain = (maxPeak > 0.0005 && maxPeak < 0.6) ? Math.min(12, 0.65 / maxPeak) : 1.0;
 
@@ -2066,17 +2086,17 @@ const silenceLimitMs = isConfirmationFollowUp ? 900 : 1150;        const maxReco
             }
         }
 
-        // Robot cất giọng nói ấm áp đọc phản hồi
-        await speakRobotWarmly(data.reply);
+        // Robot cất giọng nói ấm áp đọc phản hồi NGAY LẬP TỨC khi chữ hiện ra
+        await speakRobotWarmly(data.reply, data.audioBase64 || null);
 
         if (data.action === 'OPEN_PAYMENT') {
-            setTimeout(() => switchScreen('payment'), 600);
+            setTimeout(() => switchScreen('payment'), 500);
             return;
         }
 
         if (data.action === 'ORDER_ADDED') {
             await loadOrderStatus();
-            setTimeout(() => switchScreen('tracking'), 700);
+            setTimeout(() => switchScreen('tracking'), 600);
             return;
         }
 

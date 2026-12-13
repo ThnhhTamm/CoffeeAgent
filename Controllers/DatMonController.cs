@@ -111,26 +111,30 @@ namespace CoffeeAgent.Controllers
                 @"^(khong|khong dung|khong phai|sai|sai roi|chua dung|huy|bo|doi lai|noi lai|nham roi)$");
         }
 
-        // Endpoint phát giọng nói AI ấm áp tự nhiên dùng trực tiếp Gemini TTS + Cache RAM
-        [HttpGet]
-        public async Task<IActionResult> Speak([FromQuery] string text)
+        private static string PrepareSpeechText(string text)
         {
-            if (string.IsNullOrWhiteSpace(text))
-                return BadRequest();
+            string clean = Regex.Replace(text ?? "", @"[*_#`~""“”]", "")
+                .Replace("size M", "cỡ vừa", StringComparison.OrdinalIgnoreCase)
+                .Replace("size L", "cỡ lớn", StringComparison.OrdinalIgnoreCase)
+                .Replace("size S", "cỡ nhỏ", StringComparison.OrdinalIgnoreCase)
+                .Trim();
+            clean = Regex.Replace(clean, @"\b(\d+)\.000đ\b", "$1 nghìn đồng", RegexOptions.IgnoreCase);
+            if (clean.Length > 450)
+                clean = clean.Substring(0, 450);
+            return clean;
+        }
 
-            string cleanText = Regex.Replace(text, @"[*_#`~""“”]", "").Trim();
-            if (cleanText.Length > 450)
-                cleanText = cleanText.Substring(0, 450);
+        private async Task<byte[]?> SynthesizeTtsWavBytesAsync(string text)
+        {
+            string cleanText = PrepareSpeechText(text);
+            if (string.IsNullOrWhiteSpace(cleanText)) return null;
 
             string cacheKey = cleanText.ToLowerInvariant();
             if (TtsWavCache.TryGetValue(cacheKey, out var cachedWav))
-            {
-                return File(cachedWav, "audio/wav");
-            }
+                return cachedWav;
 
             string apiKey = (_config["Gemini:ApiKey"] ?? "").Trim();
-            if (string.IsNullOrWhiteSpace(apiKey))
-                return StatusCode(503);
+            if (string.IsNullOrWhiteSpace(apiKey)) return null;
 
             try
             {
@@ -144,10 +148,7 @@ namespace CoffeeAgent.Controllers
                         {
                             ["parts"] = new JsonArray
                             {
-                                new JsonObject
-                                {
-                                    ["text"] = cleanText
-                                }
+                                new JsonObject { ["text"] = cleanText }
                             }
                         }
                     },
@@ -174,7 +175,7 @@ namespace CoffeeAgent.Controllers
                 if (!res.IsSuccessStatusCode)
                 {
                     _logger.LogWarning("Gemini TTS HTTP {Status}: {Body}", (int)res.StatusCode, await res.Content.ReadAsStringAsync());
-                    return StatusCode((int)res.StatusCode);
+                    return null;
                 }
 
                 var doc = JsonNode.Parse(await res.Content.ReadAsStringAsync());
@@ -182,26 +183,44 @@ namespace CoffeeAgent.Controllers
                 string? base64Audio = inlineData?["data"]?.GetValue<string>();
                 string mimeType = inlineData?["mimeType"]?.GetValue<string>() ?? "audio/L16;rate=24000";
 
-                if (string.IsNullOrWhiteSpace(base64Audio))
-                    return StatusCode(502);
+                if (string.IsNullOrWhiteSpace(base64Audio)) return null;
 
                 byte[] rawBytes = Convert.FromBase64String(base64Audio);
-
                 if (mimeType.Contains("L16", StringComparison.OrdinalIgnoreCase) || mimeType.Contains("pcm", StringComparison.OrdinalIgnoreCase))
                 {
                     byte[] wavBytes = WrapPcmToWav(rawBytes, 24000, 1, 16);
-                    if (TtsWavCache.Count < 120)
+                    if (TtsWavCache.Count < 150)
                         TtsWavCache[cacheKey] = wavBytes;
-                    return File(wavBytes, "audio/wav");
+                    return wavBytes;
                 }
 
-                return File(rawBytes, mimeType);
+                return rawBytes;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Gemini TTS failed.");
-                return StatusCode(503);
+                return null;
             }
+        }
+
+        private async Task<string?> SynthesizeTtsBase64Async(string text)
+        {
+            var bytes = await SynthesizeTtsWavBytesAsync(text);
+            return bytes != null ? Convert.ToBase64String(bytes) : null;
+        }
+
+        // Endpoint phát giọng nói AI ấm áp tự nhiên dùng trực tiếp Gemini TTS + Cache RAM
+        [HttpGet]
+        public async Task<IActionResult> Speak([FromQuery] string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return BadRequest();
+
+            var wavBytes = await SynthesizeTtsWavBytesAsync(text);
+            if (wavBytes == null || wavBytes.Length == 0)
+                return StatusCode(503);
+
+            return File(wavBytes, "audio/wav");
         }
 
         private static byte[] WrapPcmToWav(byte[] pcmData, int sampleRate, short channels, short bitsPerSample)
@@ -383,9 +402,11 @@ namespace CoffeeAgent.Controllers
             string msg = (req?.TinNhan ?? "").Trim();
             if (string.IsNullOrEmpty(msg))
             {
+                string emptyReply = "Dạ chào bạn! Bạn muốn dùng đồ uống gì hôm nay để mình tư vấn hoặc lên đơn giúp bạn nhé?";
                 return Ok(new
                 {
-                    reply = "Dạ chào bạn! Bạn muốn dùng đồ uống gì hôm nay để mình tư vấn hoặc lên đơn giúp bạn nhé?",
+                    reply = emptyReply,
+                    audioBase64 = await SynthesizeTtsBase64Async(emptyReply),
                     action = "NONE",
                     shouldListenNext = false,
                     suggestedItems = Array.Empty<object>()
@@ -411,10 +432,12 @@ namespace CoffeeAgent.Controllers
                 if (IsNegativeSpeech(msg))
                 {
                     ClearPendingOrdersForTable(maBan);
+                    string cancelReply = "Dạ không sao ạ, mình đã hủy món vừa rồi. Bạn muốn đổi sang món gì thì nói hoặc nhắn lại giúp mình nhé!";
                     return Ok(new
                     {
                         transcript = msg,
-                        reply = "Dạ không sao ạ, mình đã hủy món vừa rồi. Bạn muốn đổi sang món gì thì nói hoặc nhắn lại giúp mình nhé!",
+                        reply = cancelReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(cancelReply),
                         action = "NONE",
                         shouldListenNext = true,
                         suggestedItems = Array.Empty<object>(),
@@ -460,12 +483,14 @@ namespace CoffeeAgent.Controllers
         {
             if (!PendingRobotOrders.TryRemove(draft.Token, out var removedDraft))
             {
-                return BadRequest(new { success = false, reply = "Đơn này đã được xử lý trước đó rồi ạ.", action = "NONE" });
+                string dupReply = "Đơn này đã được xử lý trước đó rồi ạ.";
+                return BadRequest(new { success = false, reply = dupReply, audioBase64 = await SynthesizeTtsBase64Async(dupReply), action = "NONE" });
             }
 
             if (!sanPhams.Any(s => s.MaSanPham == removedDraft.MaSanPham))
             {
-                return BadRequest(new { success = false, reply = "Món này hiện tạm hết hàng. Bạn chọn món khác giúp mình nhé!", action = "NONE" });
+                string oosReply = "Món này hiện tạm hết hàng. Bạn chọn món khác giúp mình nhé!";
+                return BadRequest(new { success = false, reply = oosReply, audioBase64 = await SynthesizeTtsBase64Async(oosReply), action = "NONE" });
             }
 
             var args = new JsonObject
@@ -478,12 +503,15 @@ namespace CoffeeAgent.Controllers
 
             var result = await ToolThemMonVaoBan(args, removedDraft.MaBan, sanPhams);
             bool added = result.Action == "ORDER_ADDED";
+            string replyText = BuildVoiceToolReply(result.Action, result.Result);
+            string? audioBase64 = await SynthesizeTtsBase64Async(replyText);
 
             return StatusCode(added ? 200 : 400, new
             {
                 success = added,
                 transcript = transcript,
-                reply = BuildVoiceToolReply(result.Action, result.Result),
+                reply = replyText,
+                audioBase64 = audioBase64,
                 action = result.Action,
                 shouldListenNext = false,
                 suggestedItems = Array.Empty<object>(),
@@ -493,7 +521,7 @@ namespace CoffeeAgent.Controllers
 
         // Hủy bản nháp nếu khách chọn "Không đúng, sửa lại"
         [HttpPost]
-        public IActionResult HuyDonChoXacNhan([FromBody] RobotOrderConfirmationRequest req)
+        public async Task<IActionResult> HuyDonChoXacNhan([FromBody] RobotOrderConfirmationRequest req)
         {
             if (req != null)
             {
@@ -502,17 +530,19 @@ namespace CoffeeAgent.Controllers
                 ClearPendingOrdersForTable(req.MaBan);
             }
 
+            string replyText = "Dạ không sao ạ, mình chưa thêm món vào đơn. Bạn nói lại món muốn gọi giúp mình nhé!";
             return Ok(new
             {
                 success = true,
-                reply = "Dạ không sao ạ, mình chưa thêm món vào đơn. Bạn nói lại món muốn gọi giúp mình nhé!",
+                reply = replyText,
+                audioBase64 = await SynthesizeTtsBase64Async(replyText),
                 action = "NONE",
                 shouldListenNext = true,
                 suggestedItems = Array.Empty<object>()
             });
         }
 
-        // XỬ LÝ GIỌNG NÓI SIÊU TỐC 1 BƯỚC (< 1.5s TRÊN SERVER VỚI GEMINI-3.5-FLASH-LITE)
+        // XỬ LÝ GIỌNG NÓI SIÊU TỐC 1 BƯỚC + TRẢ KÈM ÂM THANH PHÁT TỨC THÌ (0s TRỄ SAU KHI HIỆN CHỮ)
         [HttpPost]
         [RequestSizeLimit(12 * 1024 * 1024)]
         public async Task<IActionResult> TuVanRobotGiongNoi(
@@ -521,10 +551,12 @@ namespace CoffeeAgent.Controllers
         {
             if (audio == null || audio.Length == 0)
             {
+                string replyText = "Dạ mình chưa nhận được âm thanh. Bạn chạm vào mình và nói lại nhé!";
                 return Ok(new
                 {
                     transcript = "",
-                    reply = "Dạ mình chưa nhận được âm thanh. Bạn chạm vào mình và nói lại nhé!",
+                    reply = replyText,
+                    audioBase64 = await SynthesizeTtsBase64Async(replyText),
                     action = "NONE",
                     shouldListenNext = false,
                     suggestedItems = Array.Empty<object>()
@@ -599,7 +631,7 @@ Quy tắc:
 1. Trạng thái bàn hiện tại: {(hasPending ? $"ĐANG CHỜ KHÁCH XÁC NHẬN MÓN '{existingDraft!.TenSanPham}'" : "CHƯA CÓ ĐƠN NHÁP")}.
 2. Nếu đang chờ xác nhận và khách nói đồng ý (đúng, vâng, ok, chốt, gửi đi, chuẩn...): intent=""CONFIRM_YES"".
 3. Nếu đang chờ xác nhận và khách từ chối/đổi ý (không, sai rồi, đổi lại...): intent=""CONFIRM_NO"".
-4. Nếu khách gọi món có trong thực đơn: intent=""ORDER"", điền đúng ma_san_pham, so_luong, size (S/M/L, để trống nếu là Food), ghi_chu (VD: Ít đá, ít đường). Không tự thay bằng món khác nếu không có trong thực đơn.
+4. Nếu khách gọi món có trong thực đơn (kể cả nói ngắn gọn như 'cà phê', 'trà đào', 'bạc xỉu'): intent=""ORDER"", điền đúng ma_san_pham tương ứng nhất trong thực đơn, so_luong, size (S/M/L, để trống nếu là Food), ghi_chu (VD: Ít đá, ít đường). Không bịa món ngoài thực đơn.
 5. Nếu khách xin gợi ý món: intent=""SUGGEST"", tu_khoa phù hợp.
 6. Nếu khách gọi nhân viên/xin nước/khăn: intent=""STAFF"", noi_dung yêu cầu.
 7. Nếu khách đòi tính tiền/thanh toán: intent=""PAYMENT"".
@@ -645,10 +677,12 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 if (!res.IsSuccessStatusCode)
                 {
                     _logger.LogWarning("Gemini single-step voice HTTP {Status}: {Body}", (int)res.StatusCode, rawBody);
+                    string errReply = "Dạ đường truyền tới trợ lý đang hơi chậm. Bạn thử nói lại giúp mình nhé!";
                     return Ok(new
                     {
                         transcript = "",
-                        reply = "Dạ đường truyền tới trợ lý đang hơi chậm. Bạn thử nói lại giúp mình nhé!",
+                        reply = errReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(errReply),
                         action = "NONE",
                         shouldListenNext = false,
                         suggestedItems = Array.Empty<object>()
@@ -665,14 +699,16 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
 
                 if (string.IsNullOrWhiteSpace(transcript))
                 {
+                    string unclearReply = existingDraft != null
+                        ? $"Mình chưa nghe rõ câu trả lời. Nếu đúng món {existingDraft.TenSanPham} thì bạn nói Đúng giúp mình nhé!"
+                        : "Dạ mình chưa nghe rõ lời bạn. Bạn nói gần micro hơn và thử lại nhé!";
                     return Ok(new
                     {
                         transcript = "",
-                        reply = existingDraft != null
-                            ? $"Mình chưa nghe rõ câu trả lời. Nếu đúng món {existingDraft.TenSanPham} thì bạn nói Đúng giúp mình nhé!"
-                            : "Dạ mình chưa nghe rõ lời bạn. Bạn nói gần micro hơn và thử lại nhé!",
+                        reply = unclearReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(unclearReply),
                         action = "NONE",
-                        shouldListenNext = false,
+                        shouldListenNext = existingDraft != null,
                         suggestedItems = Array.Empty<object>()
                     });
                 }
@@ -686,10 +722,12 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 if (existingDraft != null && (intent == "CONFIRM_NO" || IsNegativeSpeech(transcript)))
                 {
                     ClearPendingOrdersForTable(resolvedMaBan);
+                    string cancelReply = "Dạ không sao ạ, mình đã hủy món vừa rồi. Bạn muốn gọi món gì thì nói lại giúp mình nhé!";
                     return Ok(new
                     {
                         transcript = transcript,
-                        reply = "Dạ không sao ạ, mình đã hủy món vừa rồi. Bạn muốn gọi món gì thì nói lại giúp mình nhé!",
+                        reply = cancelReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(cancelReply),
                         action = "NONE",
                         shouldListenNext = true,
                         suggestedItems = Array.Empty<object>(),
@@ -708,6 +746,8 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                     };
 
                     var exec = ToolTaoDonChoXacNhan(args, resolvedMaBan, sanPhams, transcript, isVoiceInput: true);
+                    string replyText = BuildVoiceToolReply(exec.Action, exec.Result);
+                    string? audioBase64 = await SynthesizeTtsBase64Async(replyText);
                     JsonNode? pendingNode = exec.Action == "ORDER_CONFIRMATION_REQUIRED"
                         ? JsonNode.Parse(JsonSerializer.Serialize(exec.Result))
                         : null;
@@ -715,7 +755,8 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                     return Ok(new
                     {
                         transcript = transcript,
-                        reply = BuildVoiceToolReply(exec.Action, exec.Result),
+                        reply = replyText,
+                        audioBase64 = audioBase64,
                         action = exec.Action,
                         shouldListenNext = exec.Action == "ORDER_CONFIRMATION_REQUIRED",
                         suggestedItems = Array.Empty<object>(),
@@ -728,10 +769,12 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                     var suggested = new List<object>();
                     var args = new JsonObject { ["tu_khoa"] = ai?["tu_khoa"]?.GetValue<string>() ?? "" };
                     var exec = ToolTimMon(args, sanPhams, suggested);
+                    string replyText = BuildVoiceToolReply(exec.Action, exec.Result);
                     return Ok(new
                     {
                         transcript = transcript,
-                        reply = BuildVoiceToolReply(exec.Action, exec.Result),
+                        reply = replyText,
+                        audioBase64 = await SynthesizeTtsBase64Async(replyText),
                         action = exec.Action,
                         shouldListenNext = false,
                         suggestedItems = suggested
@@ -742,10 +785,12 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 {
                     var args = new JsonObject { ["noi_dung"] = ai?["noi_dung"]?.GetValue<string>() ?? transcript };
                     var exec = await ToolGoiNhanVien(args, resolvedMaBan);
+                    string replyText = BuildVoiceToolReply(exec.Action, exec.Result);
                     return Ok(new
                     {
                         transcript = transcript,
-                        reply = BuildVoiceToolReply(exec.Action, exec.Result),
+                        reply = replyText,
+                        audioBase64 = await SynthesizeTtsBase64Async(replyText),
                         action = exec.Action,
                         shouldListenNext = false,
                         suggestedItems = Array.Empty<object>()
@@ -755,20 +800,27 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 if (intent == "PAYMENT")
                 {
                     var exec = await ToolYeuCauThanhToan(new JsonObject(), resolvedMaBan);
+                    string replyText = BuildVoiceToolReply(exec.Action, exec.Result);
                     return Ok(new
                     {
                         transcript = transcript,
-                        reply = BuildVoiceToolReply(exec.Action, exec.Result),
+                        reply = replyText,
+                        audioBase64 = await SynthesizeTtsBase64Async(replyText),
                         action = exec.Action,
                         shouldListenNext = false,
                         suggestedItems = Array.Empty<object>()
                     });
                 }
 
+                string cleanReply = string.IsNullOrWhiteSpace(reply)
+                    ? "Dạ mình nghe rõ rồi ạ. Bạn muốn gọi món gì để mình lên đơn nhé?"
+                    : Regex.Replace(reply, @"[*#_`]", "");
+
                 return Ok(new
                 {
                     transcript = transcript,
-                    reply = string.IsNullOrWhiteSpace(reply) ? "Dạ mình nghe rõ rồi ạ. Bạn muốn gọi món gì để mình lên đơn nhé?" : Regex.Replace(reply, @"[*#_`]", ""),
+                    reply = cleanReply,
+                    audioBase64 = await SynthesizeTtsBase64Async(cleanReply),
                     action = "NONE",
                     shouldListenNext = false,
                     suggestedItems = Array.Empty<object>()
@@ -986,6 +1038,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         {
                             transcript = textInput,
                             reply = voiceToolReply,
+                            audioBase64 = await SynthesizeTtsBase64Async(voiceToolReply),
                             action = clientAction,
                             shouldListenNext = true,
                             suggestedItems = suggestedItems,
@@ -1011,6 +1064,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 {
                     transcript = textInput,
                     reply = finalReply,
+                    audioBase64 = await SynthesizeTtsBase64Async(finalReply),
                     action = clientAction,
                     shouldListenNext = clientAction == "ORDER_CONFIRMATION_REQUIRED",
                     suggestedItems = suggestedItems,
@@ -1106,28 +1160,29 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             }
 
             string paddedTranscript = " " + normalizedTranscript + " ";
-            if (!paddedTranscript.Contains(" " + selectedName + " ", StringComparison.Ordinal))
-                return false;
 
-            var namesMentioned = sanPhams
-                .Select(product => NormalizeProductText(product.TenSanPham))
-                .Where(name =>
-                    !string.IsNullOrWhiteSpace(name) &&
-                    paddedTranscript.Contains(" " + name + " ", StringComparison.Ordinal))
-                .Distinct(StringComparer.Ordinal)
+            // 1. Khớp nguyên tên món trong câu nói
+            if (paddedTranscript.Contains(" " + selectedName + " ", StringComparison.Ordinal))
+                return true;
+
+            // 2. Khớp theo từ khóa đặc trưng của món (VD: khách nói "cà phê" -> "Cà phê đen đá", "trà đào" -> "Trà đào cam sả")
+            var stopWords = new HashSet<string>
+            {
+                "da", "nong", "sua", "tuoi", "size", "ly", "coc", "mot", "hai", "ba",
+                "cho", "minh", "toi", "xin", "lay", "it", "khong", "duong", "nhieu"
+            };
+
+            var productTokens = selectedName.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Where(t => t.Length >= 2 && !stopWords.Contains(t))
                 .ToList();
 
-            if (namesMentioned.Count == 0)
+            if (productTokens.Count == 0)
                 return false;
 
-            int longestNameLength = namesMentioned.Max(name => name.Length);
-            var longestNames = namesMentioned
-                .Where(name => name.Length == longestNameLength)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
+            int matchedTokens = productTokens.Count(t =>
+                paddedTranscript.Contains(" " + t + " ", StringComparison.Ordinal));
 
-            return longestNames.Count == 1 &&
-                   string.Equals(longestNames[0], selectedName, StringComparison.Ordinal);
+            return matchedTokens >= Math.Max(1, (int)Math.Ceiling(productTokens.Count * 0.5));
         }
 
         private (object Result, string Action) ToolTaoDonChoXacNhan(
