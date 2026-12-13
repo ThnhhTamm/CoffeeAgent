@@ -1532,7 +1532,7 @@
         await decodeAndPlayAudioBuffer(arrayBuffer);
     }
 
-    async function speakRobotWarmly(rawText, preloadedAudioBase64 = null) {
+   async function speakRobotWarmly(rawText, preloadedAudioBase64 = null) {
         const phrases = splitNaturalPhrases(rawText);
         if (phrases.length === 0) return;
 
@@ -1543,14 +1543,14 @@
             if (preloadedAudioBase64) {
                 await playWavBase64Async(preloadedAudioBase64);
             } else {
-                await speakWithServerAudioAsync(phrases);
+                // Đọc trực tiếp bằng giọng tiếng Việt của trình duyệt (0ms trễ, không gọi /DatMon/Speak bị 503)
+                await Promise.race([
+                    speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()),
+                    new Promise(r => setTimeout(r, 6000))
+                ]);
             }
         } catch (err) {
             console.warn('[TTS FALLBACK]', err);
-            await Promise.race([
-                speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()),
-                new Promise(r => setTimeout(r, 5000))
-            ]);
         }
 
         setRobotPose('idle');
@@ -1687,7 +1687,7 @@
         }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             document.getElementById('robotSpeechText').textContent =
-                'Trình duyệt này chưa hỗ trợ micro. Bạn hãy nhập tin nhắn bên dưới nhé!';
+              'Trình duyệt này chưa hỗ trợ micro. Bạn hãy nhập tin nhắn bên dưới nhé!';
             return;
         }
 

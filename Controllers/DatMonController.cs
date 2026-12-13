@@ -328,7 +328,34 @@ namespace CoffeeAgent.Controllers
             if (resolvedId.HasValue)
             {
                 ban = await _context.Bans.FindAsync(resolvedId.Value);
+
+                // Nếu MaBan trong DB bị nhảy số (do từng xóa/tạo lại), tìm theo số trên TenBan
+                if (ban == null)
+                {
+                    string numStr = resolvedId.Value.ToString();
+                    string paddedStr = numStr.PadLeft(2, '0');
+                    var allBans = await _context.Bans.ToListAsync();
+                    ban = allBans.FirstOrDefault(b =>
+                        b.TenBan.EndsWith(" " + paddedStr) ||
+                        b.TenBan.EndsWith(" " + numStr) ||
+                        b.TenBan == paddedStr ||
+                        b.TenBan == numStr);
+                }
+
+                // Nếu quán chưa tạo bàn này trong DB thì tự tạo mới luôn để QR hoạt động ngay
+                if (ban == null && resolvedId.Value > 0 && resolvedId.Value <= 50)
+                {
+                    ban = new Ban
+                    {
+                        TenBan = "Bàn " + resolvedId.Value.ToString().PadLeft(2, '0'),
+                        TrangThai = "Trong",
+                        MaQR = Guid.NewGuid().ToString("N").Substring(0, 8)
+                    };
+                    _context.Bans.Add(ban);
+                    await _context.SaveChangesAsync();
+                }
             }
+
             if (ban == null)
             {
                 ban = await _context.Bans.OrderBy(b => b.MaBan).FirstOrDefaultAsync();
