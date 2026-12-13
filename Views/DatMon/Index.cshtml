@@ -206,7 +206,6 @@
             border-color: #FFFFFF transparent transparent;
         }
 
-        /* CHUYỂN ĐỘNG BIỂU CẢM ROBOT BARISTA TRANG CHỦ */
         .robot-mascot-float {
             animation: floatBot 3.2s ease-in-out infinite;
             filter: drop-shadow(0 16px 22px rgba(44, 26, 16, 0.24));
@@ -695,7 +694,6 @@
             </svg>
         </div>
 
-        <!-- ROBOT TRANG CHỦ TƯƠNG TÁC + BONG BÓNG THOẠI BẬT NẢY -->
         <div class="text-center my-0 welcome-content-layer hero-robot-stage" onclick="switchScreen('robot')" title="Chạm vào Robot để gọi món bằng giọng nói">
             <div id="heroRobotBubble" class="hero-speech-bubble show">
                 Chạm vào em để gọi món bằng giọng nói nha! ☕
@@ -861,7 +859,7 @@
 
         <div class="robot-interactive-stage">
             <div class="speech-bubble" id="robotSpeechText">
-                Chào bạn! Hãy <strong>chạm trực tiếp vào mình</strong> và nói tên đồ uống bạn muốn gọi nhé!
+                Dạ chào bạn! Bạn <strong>chạm trực tiếp vào mình</strong> và gọi món tự nhiên nhé, sau đó chỉ cần nói <strong>“Đúng”</strong> là mình chuyển đơn xuống quầy ngay ạ!
             </div>
 
             <div id="robotTouchActor" class="robot-touch-zone" onclick="toggleVoiceRecognition()">
@@ -942,7 +940,7 @@
             </div>
         </div>
 
-        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: 165px; overflow-y: auto;"></div>
+        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: 195px; overflow-y: auto;"></div>
 
         <div class="px-3 mb-2">
             <div class="row g-2 text-center">
@@ -966,7 +964,7 @@
 
         <div class="px-3 mt-auto">
             <div class="input-group bg-white rounded-4 border p-1 shadow-sm" style="border-color: var(--border-soft) !important;">
-                <input type="text" id="robotChatInput" class="form-control border-0 shadow-none small" placeholder="Hoặc nhập tin nhắn cho robot..." onkeypress="if(event.key==='Enter') sendChatInput()" />
+                <input type="text" id="robotChatInput" class="form-control border-0 shadow-none small" placeholder="Hoặc nhập tin nhắn / 'Đúng' cho robot..." onkeypress="if(event.key==='Enter') sendChatInput()" />
                 <button onclick="sendChatInput()" class="btn rounded-3 text-white px-3" style="background: var(--espresso-dark);">
                     <i class="bi bi-send-fill"></i>
                 </button>
@@ -1207,6 +1205,7 @@
     let cart = [];
     let currentItem = null;
     let sheetQty = 1;
+    let hasActivePendingOrder = false;
 
     // Hiệu ứng bong bóng thoại bật nảy luân phiên cho Robot trang chủ
     (function initHeroRobotBubble() {
@@ -1359,7 +1358,142 @@
     }
 
     // =========================================================================
-    // THU ÂM WAV CHUẨN 16KHZ + AUTO-GAIN + MỞ KHÓA LOA IPHONE SAFARI
+    // 1. GIỌNG NÓI ROBOT ẤM ÁP, TRUYỀN CẢM NHƯ NGƯỜI THẬT (TTS ĐA TẦNG)
+    // =========================================================================
+    const robotAudioPlayer = new Audio();
+
+    function unlockiOSSpeech() {
+        try {
+            if ('speechSynthesis' in window) {
+                window.speechSynthesis.getVoices();
+                const silent = new SpeechSynthesisUtterance('');
+                silent.volume = 0;
+                window.speechSynthesis.speak(silent);
+            }
+            robotAudioPlayer.pause();
+            robotAudioPlayer.src = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+            robotAudioPlayer.play().catch(() => {});
+        } catch (e) {}
+    }
+
+    function getBestVietnameseVoice() {
+        if (!('speechSynthesis' in window)) return null;
+        const voices = window.speechSynthesis.getVoices() || [];
+        const viVoices = voices.filter(v => (v.lang || '').toLowerCase().replace('_', '-').startsWith('vi'));
+        if (viVoices.length === 0) return null;
+
+        return (
+            viVoices.find(v => /hoaimy|natural|neural/i.test(v.name)) ||
+            viVoices.find(v => /google/i.test(v.name)) ||
+            viVoices.find(v => /linh|lan|mai|an/i.test(v.name)) ||
+            viVoices[0]
+        );
+    }
+
+    if ('speechSynthesis' in window) {
+        window.speechSynthesis.onvoiceschanged = () => getBestVietnameseVoice();
+    }
+
+    function splitNaturalPhrases(text) {
+        return String(text || '')
+            .replace(/[*_#`~]/g, '')
+            .replace(/\b(\d+)\.000đ\b/gi, '$1 nghìn đồng')
+            .replace(/\bsize\s*M\b/gi, 'cỡ vừa')
+            .replace(/\bsize\s*L\b/gi, 'cỡ lớn')
+            .replace(/\bsize\s*S\b/gi, 'cỡ nhỏ')
+            .split(/(?<=[.!?])\s+/)
+            .map(s => s.trim())
+            .filter(Boolean);
+    }
+
+    function stopRobotSpeaking() {
+        try {
+            if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+            robotAudioPlayer.pause();
+            robotAudioPlayer.currentTime = 0;
+        } catch (e) {}
+    }
+
+    function speakWithWebSpeechAsync(phrases, voice) {
+        return new Promise((resolve) => {
+            if (!('speechSynthesis' in window)) {
+                resolve();
+                return;
+            }
+
+            const synth = window.speechSynthesis;
+            synth.cancel();
+            synth.resume();
+
+            let idx = 0;
+            const speakNext = () => {
+                if (idx >= phrases.length) {
+                    resolve();
+                    return;
+                }
+
+                const utter = new SpeechSynthesisUtterance(phrases[idx]);
+                utter.lang = 'vi-VN';
+                if (voice) utter.voice = voice;
+                utter.rate = 0.96;
+                utter.pitch = 0.98;
+                utter.volume = 1.0;
+
+                utter.onend = () => {
+                    idx++;
+                    setTimeout(speakNext, 160);
+                };
+                utter.onerror = () => resolve();
+
+                try {
+                    synth.speak(utter);
+                } catch {
+                    resolve();
+                }
+            };
+
+            setTimeout(speakNext, 80);
+        });
+    }
+
+    async function speakWithServerAudioAsync(phrases) {
+        for (let i = 0; i < phrases.length; i++) {
+            const url = `/DatMon/Speak?text=${encodeURIComponent(phrases[i])}`;
+            await new Promise((resolve, reject) => {
+                robotAudioPlayer.src = url;
+                robotAudioPlayer.playbackRate = 0.96;
+                robotAudioPlayer.onended = () => setTimeout(resolve, 140);
+                robotAudioPlayer.onerror = reject;
+                robotAudioPlayer.play().catch(reject);
+            });
+        }
+    }
+
+    async function speakRobotWarmly(rawText) {
+        const phrases = splitNaturalPhrases(rawText);
+        if (phrases.length === 0) return;
+
+        stopRobotSpeaking();
+        setRobotPose('speaking');
+
+        const bestVoice = getBestVietnameseVoice();
+        if (bestVoice && /natural|neural|hoaimy|google/i.test(bestVoice.name)) {
+            await speakWithWebSpeechAsync(phrases, bestVoice);
+            setRobotPose('idle');
+            return;
+        }
+
+        try {
+            await speakWithServerAudioAsync(phrases);
+        } catch {
+            await speakWithWebSpeechAsync(phrases, bestVoice);
+        }
+
+        setRobotPose('idle');
+    }
+
+    // =========================================================================
+    // 2. THU ÂM WAV 16KHZ + TỰ ĐỘNG BẬT MIC LẮNG NGHE XÁC NHẬN RẢNH TAY
     // =========================================================================
     let audioCtx = null;
     let micStream = null;
@@ -1378,19 +1512,8 @@
 
     const VOICE_RMS_MIN = 0.0015;
     const VOICE_PEAK_MIN = 0.004;
-    const SILENCE_TO_STOP_MS = 2200;
-    const MAX_RECORDING_MS = 20000;
 
-    function unlockiOSSpeech() {
-        if ('speechSynthesis' in window) {
-            window.speechSynthesis.getVoices();
-            const silent = new SpeechSynthesisUtterance('');
-            silent.volume = 0;
-            window.speechSynthesis.speak(silent);
-        }
-    }
-
-    function setRobotPose(state) {
+    function setRobotPose(state, customLabel = null) {
         const actor = document.getElementById('robotTouchActor');
         const eyesNormal = document.getElementById('botEyesNormal');
         const eyesListen = document.getElementById('botEyesListening');
@@ -1402,21 +1525,21 @@
             actor.classList.add('state-listening');
             eyesNormal.style.display = 'none';
             eyesListen.style.display = 'block';
-            statusLabel.textContent = 'Đang nghe... Nói xong sẽ tự gửi';
+            statusLabel.textContent = customLabel || 'Đang nghe... Nói xong sẽ tự gửi';
         } else if (state === 'thinking') {
             actor.classList.add('state-thinking');
             eyesNormal.style.display = 'block';
             eyesListen.style.display = 'none';
-            statusLabel.textContent = 'Để mình kiểm tra thực đơn nhé...';
+            statusLabel.textContent = customLabel || 'Để mình kiểm tra thực đơn nhé...';
         } else if (state === 'speaking') {
             actor.classList.add('state-speaking');
             eyesNormal.style.display = 'block';
             eyesListen.style.display = 'none';
-            statusLabel.textContent = 'Chạm vào Robot để nói tiếp';
+            statusLabel.textContent = customLabel || 'Robot đang nói...';
         } else {
             eyesNormal.style.display = 'block';
             eyesListen.style.display = 'none';
-            statusLabel.textContent = 'Chạm vào Robot để nói';
+            statusLabel.textContent = customLabel || 'Chạm vào Robot để nói';
         }
     }
 
@@ -1429,6 +1552,12 @@
             await stopAndSendWav();
             return;
         }
+
+        await startVoiceRecognition(false);
+    }
+
+    async function startVoiceRecognition(isConfirmationFollowUp = false) {
+        if (isListening || isStartingVoice || isSendingVoice) return;
 
         const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
         if (location.protocol !== 'https:' && !isLocalhost) {
@@ -1443,7 +1572,11 @@
             return;
         }
 
+        stopRobotSpeaking();
         isStartingVoice = true;
+
+        const silenceLimitMs = isConfirmationFollowUp ? 1400 : 2100;
+        const maxRecordMs = isConfirmationFollowUp ? 7500 : 18000;
 
         try {
             micStream = await navigator.mediaDevices.getUserMedia({
@@ -1505,8 +1638,8 @@
                 } else if (
                     voiceDetected &&
                     !speechStopScheduled &&
-                    elapsed >= 1000 &&
-                    now - lastVoiceAt >= SILENCE_TO_STOP_MS
+                    elapsed >= 850 &&
+                    now - lastVoiceAt >= silenceLimitMs
                 ) {
                     speechStopScheduled = true;
                     setRobotPose('thinking');
@@ -1523,21 +1656,32 @@
             scriptProcessor.connect(audioCtx.destination);
 
             isListening = true;
-            setRobotPose('listening');
-            document.getElementById('robotSpeechText').textContent =
-                'Mình đang nghe đây... Bạn cứ nói tự nhiên, nói xong mình sẽ tự trả lời nhé!';
+
+            if (isConfirmationFollowUp) {
+                setRobotPose('listening', 'Đang chờ bạn trả lời (“Đúng” / “Không”)...');
+            } else {
+                setRobotPose('listening', 'Đang nghe... Nói xong sẽ tự gửi');
+                document.getElementById('robotSpeechText').textContent =
+                    'Mình đang nghe đây... Bạn cứ nói tự nhiên, nói xong mình sẽ tự trả lời nhé!';
+            }
 
             autoStopTimer = setTimeout(() => {
                 if (isListening) {
                     if (voiceDetected) {
                         stopAndSendWav();
+                    } else if (isConfirmationFollowUp) {
+                        stopWithoutSendingVoice(
+                            document.getElementById('robotSpeechText').innerHTML,
+                            true
+                        );
                     } else {
                         stopWithoutSendingVoice(
-                            'Mình chưa nghe thấy lời nói. Bạn chạm vào robot và nói lại nhé!'
+                            'Dạ mình chưa nghe thấy lời nói. Bạn chạm vào robot và nói lại nhé!',
+                            false
                         );
                     }
                 }
-            }, MAX_RECORDING_MS);
+            }, maxRecordMs);
         } catch (err) {
             console.error('[VOICE START ERROR]', err);
             isListening = false;
@@ -1569,8 +1713,6 @@
                 message = 'Không tìm thấy micro trên thiết bị của bạn.';
             } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
                 message = 'Micro đang bị ứng dụng khác sử dụng hoặc không thể khởi động.';
-            } else if (err.name === 'OverconstrainedError') {
-                message = 'Thiết bị không đáp ứng được cấu hình micro. Hãy thử chọn micro khác.';
             } else {
                 message = 'Lỗi micro: ' + (err.message || err.name || 'Không xác định');
             }
@@ -1581,7 +1723,7 @@
         }
     }
 
-    async function stopWithoutSendingVoice(message) {
+    async function stopWithoutSendingVoice(message, keepHtml = false) {
         if (!isListening || isSendingVoice) return;
 
         isListening = false;
@@ -1609,7 +1751,11 @@
         voiceDetected = false;
         speechStopScheduled = false;
         setRobotPose('idle');
-        document.getElementById('robotSpeechText').textContent = message;
+        if (keepHtml) {
+            document.getElementById('robotSpeechText').innerHTML = message;
+        } else {
+            document.getElementById('robotSpeechText').textContent = message;
+        }
     }
 
     async function stopAndSendWav() {
@@ -1641,29 +1787,21 @@
 
         const sampleCount = pcmChunks.reduce((sum, chunk) => sum + chunk.length, 0);
         let peak = 0;
-        let sumSquares = 0;
 
         for (const chunk of pcmChunks) {
             for (const value of chunk) {
                 const absValue = Math.abs(value);
                 if (absValue > peak) peak = absValue;
-                sumSquares += value * value;
             }
         }
 
-        const rms = sampleCount > 0 ? Math.sqrt(sumSquares / sampleCount) : 0;
         const duration = sampleRate > 0 ? sampleCount / sampleRate : 0;
-        console.log('[VOICE DEBUG]', {
-            durationSeconds: Number(duration.toFixed(2)),
-            peak: Number(peak.toFixed(6)),
-            rms: Number(rms.toFixed(6))
-        });
 
         if (sampleCount === 0 || duration < 0.25 || peak < 0.0005) {
             pcmChunks = [];
             setRobotPose('idle');
             document.getElementById('robotSpeechText').textContent =
-                'Mình chưa thu được giọng nói rõ ràng. Bạn kiểm tra micro, nói gần điện thoại hơn và thử lại nhé!';
+                'Dạ mình chưa thu được giọng nói rõ ràng. Bạn nói gần micro hơn và thử lại nhé!';
             isSendingVoice = false;
             return;
         }
@@ -1721,8 +1859,9 @@
             if (abs > maxPeak) maxPeak = abs;
         }
 
-        // Tự động khuếch đại âm lượng (Auto-Gain) nếu mic laptop thu quá nhỏ
-        const gain = (maxPeak > 0.0005 && maxPeak < 0.75) ? Math.min(25, 0.85 / maxPeak) : 1.0;
+        // Lọc tạp âm nền nhẹ + khuếch đại vừa phải tránh vỡ tiếng
+        const noiseFloor = maxPeak * 0.06;
+        const gain = (maxPeak > 0.0005 && maxPeak < 0.6) ? Math.min(12, 0.65 / maxPeak) : 1.0;
 
         const buffer = new ArrayBuffer(44 + downsampled.length * 2);
         const view = new DataView(buffer);
@@ -1749,7 +1888,8 @@
 
         let dataOffset = 44;
         for (const rawSample of downsampled) {
-            const value = Math.max(-1, Math.min(1, rawSample * gain));
+            const cleaned = Math.abs(rawSample) < noiseFloor ? rawSample * 0.2 : rawSample;
+            const value = Math.max(-1, Math.min(1, cleaned * gain));
             view.setInt16(
                 dataOffset,
                 value < 0 ? value * 0x8000 : value * 0x7FFF,
@@ -1768,8 +1908,10 @@
     }
 
     async function confirmRobotOrder(token) {
+        unlockiOSSpeech();
+        hasActivePendingOrder = false;
         const box = document.getElementById('robotSuggestedBox');
-        box.innerHTML = '<div class="small text-muted p-2">Đang xác nhận đơn của bạn...</div>';
+        box.innerHTML = '<div class="small text-muted p-2">Đang chuyển đơn xuống quầy pha chế...</div>';
         try {
             const res = await fetch('/DatMon/XacNhanDonRobot', {
                 method: 'POST',
@@ -1777,19 +1919,10 @@
                 body: JSON.stringify({ maBan: maBanHienTai, token: token })
             });
             const data = await res.json();
-            if (!res.ok) {
-                handleRobotResponse({
-                    transcript: '',
-                    reply: data.reply || 'Không xác nhận được đơn. Bạn vui lòng thử lại nhé!',
-                    action: 'NONE',
-                    suggestedItems: []
-                });
-                return;
-            }
-            handleRobotResponse(data);
+            await handleRobotResponse(data);
         } catch (err) {
             console.error('[ORDER CONFIRM ERROR]', err);
-            handleRobotResponse({
+            await handleRobotResponse({
                 transcript: '',
                 reply: 'Mình chưa xác nhận được đơn do lỗi kết nối. Bạn thử lại nhé!',
                 action: 'NONE',
@@ -1799,6 +1932,8 @@
     }
 
     async function cancelRobotOrder(token) {
+        unlockiOSSpeech();
+        hasActivePendingOrder = false;
         try {
             const res = await fetch('/DatMon/HuyDonChoXacNhan', {
                 method: 'POST',
@@ -1806,10 +1941,10 @@
                 body: JSON.stringify({ maBan: maBanHienTai, token: token })
             });
             const data = await res.json();
-            handleRobotResponse(data);
+            await handleRobotResponse(data);
         } catch (err) {
             console.error('[ORDER CANCEL ERROR]', err);
-            handleRobotResponse({
+            await handleRobotResponse({
                 transcript: '',
                 reply: 'Mình chưa hủy được bản nháp. Bạn thử lại nhé!',
                 action: 'NONE',
@@ -1818,8 +1953,7 @@
         }
     }
 
-    function handleRobotResponse(data) {
-        setRobotPose('speaking');
+    async function handleRobotResponse(data) {
         if (data.transcript) {
             document.getElementById('robotSpeechText').innerHTML =
                 `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(data.transcript)}"</small><span>${escapeRobotHtml(data.reply)}</span>`;
@@ -1827,48 +1961,10 @@
             document.getElementById('robotSpeechText').textContent = data.reply;
         }
 
-        if ('speechSynthesis' in window) {
-            const synth = window.speechSynthesis;
-            synth.cancel();
-            synth.resume();
-
-            const utter = new SpeechSynthesisUtterance(data.reply);
-            utter.lang = 'vi-VN';
-            utter.rate = 0.95;
-            utter.pitch = 1.0;
-            utter.volume = 1.0;
-
-            const voices = synth.getVoices();
-            const vietnameseVoice = voices.find(v =>
-                (v.lang || '').toLowerCase().replace('_', '-').startsWith('vi')
-            );
-            if (vietnameseVoice) utter.voice = vietnameseVoice;
-
-            utter.onend = () => setRobotPose('idle');
-            utter.onerror = () => setRobotPose('idle');
-
-            setTimeout(() => {
-                try {
-                    synth.speak(utter);
-                } catch (error) {
-                    setRobotPose('idle');
-                }
-            }, 120);
-        } else {
-            setTimeout(() => setRobotPose('idle'), 3000);
-        }
-
-        if (data.action === 'OPEN_PAYMENT') {
-            setTimeout(() => switchScreen('payment'), 1200);
-            return;
-        }
-        if (data.action === 'ORDER_ADDED') {
-            loadOrderStatus();
-        }
-
         const box = document.getElementById('robotSuggestedBox');
 
         if (data.pendingOrder && data.pendingOrder.token) {
+            hasActivePendingOrder = true;
             const draft = data.pendingOrder;
             const name = escapeRobotHtml(draft.tenSanPham || 'Món được chọn');
             const size = draft.size ? ` - Size ${escapeRobotHtml(draft.size)}` : '';
@@ -1878,9 +1974,14 @@
 
             box.innerHTML = `
                 <div class="bg-white rounded-4 border shadow-sm p-3 mb-2" style="border-color: var(--terracotta) !important;">
-                    <div class="d-flex align-items-center gap-2 mb-2">
-                        <i class="bi bi-clipboard-check fs-4" style="color:var(--coffee-primary);"></i>
-                        <div class="fw-bold" style="color:var(--espresso-dark);">Bạn xác nhận món này nhé?</div>
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <div class="d-flex align-items-center gap-2">
+                            <i class="bi bi-clipboard-check fs-5" style="color:var(--coffee-primary);"></i>
+                            <div class="fw-bold small" style="color:var(--espresso-dark);">Xác nhận đặt món</div>
+                        </div>
+                        <span class="badge rounded-pill" style="background:#E8F5E4; color:#2D5A22; font-size:0.68rem;">
+                            <i class="bi bi-mic-fill me-1"></i>Nói “Đúng” để gửi quầy
+                        </span>
                     </div>
                     <div class="fw-semibold">${quantity} x ${name}${size}</div>
                     <div class="small text-muted mt-1">${note}</div>
@@ -1888,41 +1989,59 @@
                     <div class="d-flex gap-2 mt-3">
                         <button type="button" class="btn btn-sm flex-fill rounded-3 text-white fw-semibold"
                                 style="background:var(--espresso-dark);" onclick="confirmRobotOrder('${draft.token}')">
-                            <i class="bi bi-check-lg me-1"></i>Đúng, thêm vào đơn
+                            <i class="bi bi-check-lg me-1"></i>Đúng, gửi xuống quầy
                         </button>
                         <button type="button" class="btn btn-sm flex-fill rounded-3 border fw-semibold"
                                 style="border-color:var(--border-soft);" onclick="cancelRobotOrder('${draft.token}')">
-                            Không đúng, sửa lại
+                            Không, nói lại
                         </button>
                     </div>
-                    <div class="small text-muted mt-2">Món chỉ được thêm vào hóa đơn sau khi bạn xác nhận.</div>
                 </div>`;
+        } else {
+            hasActivePendingOrder = false;
+            if (data.suggestedItems && data.suggestedItems.length > 0) {
+                box.innerHTML = data.suggestedItems.map(item => {
+                    const isFood = isFoodName(item.tenSanPham);
+                    const displaySize = (!isFood && item.size) ? ` (${item.size})` : '';
+                    const displayNote = isFood ? 'Phục vụ ngay' : (item.ghiChu || 'Đường thường, Đá thường');
+
+                    return `
+                    <div class="bg-white rounded-4 p-2 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
+                        <div class="d-flex align-items-center gap-2">
+                            <img src="${item.hinhAnh}" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="rounded-3" style="width: 46px; height: 46px; object-fit: cover;" />
+                            <div>
+                                <div class="fw-bold small" style="color: var(--espresso-dark);">${item.tenSanPham}${displaySize}</div>
+                                <small class="text-muted">${(item.giaBan || 0).toLocaleString('vi-VN')}đ • ${displayNote}</small>
+                            </div>
+                        </div>
+                        <button onclick="quickAddFromRobot(${item.maSanPham}, '${item.tenSanPham.replace(/'/g, "\\'")}', ${item.giaBan || 0}, '${item.hinhAnh}', '${isFood ? '' : (item.size || 'M')}', '${displayNote}')"
+                                class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background: var(--espresso-dark); font-size: 0.75rem;">
+                            + Thêm
+                        </button>
+                    </div>
+                `}).join('');
+            } else {
+                box.innerHTML = '';
+            }
+        }
+
+        // Robot cất giọng nói ấm áp đọc phản hồi
+        await speakRobotWarmly(data.reply);
+
+        if (data.action === 'OPEN_PAYMENT') {
+            setTimeout(() => switchScreen('payment'), 600);
             return;
         }
 
-        if (data.suggestedItems && data.suggestedItems.length > 0) {
-            box.innerHTML = data.suggestedItems.map(item => {
-                const isFood = isFoodName(item.tenSanPham);
-                const displaySize = (!isFood && item.size) ? ` (${item.size})` : '';
-                const displayNote = isFood ? 'Phục vụ ngay' : (item.ghiChu || 'Đường thường, Đá thường');
+        if (data.action === 'ORDER_ADDED') {
+            await loadOrderStatus();
+            setTimeout(() => switchScreen('tracking'), 700);
+            return;
+        }
 
-                return `
-                <div class="bg-white rounded-4 p-2 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
-                    <div class="d-flex align-items-center gap-2">
-                        <img src="${item.hinhAnh}" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="rounded-3" style="width: 46px; height: 46px; object-fit: cover;" />
-                        <div>
-                            <div class="fw-bold small" style="color: var(--espresso-dark);">${item.tenSanPham}${displaySize}</div>
-                            <small class="text-muted">${(item.giaBan || 0).toLocaleString('vi-VN')}đ • ${displayNote}</small>
-                        </div>
-                    </div>
-                    <button onclick="quickAddFromRobot(${item.maSanPham}, '${item.tenSanPham.replace(/'/g, "\\'")}', ${item.giaBan || 0}, '${item.hinhAnh}', '${isFood ? '' : (item.size || 'M')}', '${displayNote}')"
-                            class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background: var(--espresso-dark); font-size: 0.75rem;">
-                        + Thêm
-                    </button>
-                </div>
-            `}).join('');
-        } else {
-            box.innerHTML = '';
+        // Tự động bật lại micro sau khi Robot hỏi xác nhận món để khách chỉ cần nói "Đúng"
+        if (data.shouldListenNext || hasActivePendingOrder) {
+            await startVoiceRecognition(hasActivePendingOrder);
         }
     }
 
@@ -1942,19 +2061,15 @@
             });
 
             if (!res.ok) {
-                const errorBody = await res.text();
-                console.error('[VOICE SERVER ERROR]', res.status, errorBody);
                 throw new Error('Máy chủ trả về HTTP ' + res.status);
             }
 
             const data = await res.json();
-            console.log('[VOICE SERVER RESPONSE]', data);
-
             if (!data || typeof data.reply !== 'string') {
                 throw new Error('Phản hồi từ máy chủ không đúng định dạng.');
             }
 
-            handleRobotResponse(data);
+            await handleRobotResponse(data);
         } catch (err) {
             console.error('[VOICE SEND ERROR]', err);
             setRobotPose('idle');
@@ -1964,6 +2079,7 @@
     }
 
     function sendChatInput() {
+        unlockiOSSpeech();
         const input = document.getElementById('robotChatInput');
         if (!input.value.trim()) return;
         sendToRobot(input.value.trim());
@@ -1971,9 +2087,10 @@
     }
 
     async function sendToRobot(text) {
+        unlockiOSSpeech();
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').innerHTML =
-            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(text)}"</small><span>Để mình tìm món phù hợp cho bạn nhé...</span>`;
+            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nhắn: "${escapeRobotHtml(text)}"</small><span>Để mình kiểm tra giúp bạn nhé...</span>`;
 
         const res = await fetch('/DatMon/TuVanRobot', {
             method: 'POST',
@@ -1981,10 +2098,11 @@
             body: JSON.stringify({ maBan: maBanHienTai, tinNhan: text })
         });
         const data = await res.json();
-        handleRobotResponse(data);
+        await handleRobotResponse(data);
     }
 
     function quickAddFromRobot(id, name, price, img, size, note) {
+        unlockiOSSpeech();
         const isFood = isFoodName(name);
         cart.push({
             maSanPham: id,
@@ -1995,9 +2113,9 @@
             ghiChu: isFood ? 'Phục vụ ngay' : `Size ${size || 'M'}, ${note}`
         });
         updateCartBadge();
-        setRobotPose('speaking');
-        document.getElementById('robotSpeechText').textContent = `Dạ vâng! Mình đã thêm ${name} vào giỏ hàng giúp bạn rồi nhé!`;
-        setTimeout(() => setRobotPose('idle'), 2200);
+        const msg = `Dạ vâng! Mình đã thêm ${name} vào giỏ hàng giúp bạn rồi nhé!`;
+        document.getElementById('robotSpeechText').textContent = msg;
+        speakRobotWarmly(msg);
     }
 
     function updateCartBadge() {
