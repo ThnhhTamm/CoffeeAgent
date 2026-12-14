@@ -314,7 +314,7 @@ namespace CoffeeAgent.Controllers
         }
 
         // 1. Mở trang đặt món từ QR: /DatMon?maBan=2&token=...
-        public async Task<IActionResult> Index(int? id, [FromQuery] int? maBan, [FromQuery] string? token)
+       public async Task<IActionResult> Index(int? id, [FromQuery] int? maBan, [FromQuery] string? token)
         {
             int? resolvedId = maBan ?? id;
             if (!resolvedId.HasValue && int.TryParse(Request.Query["maBan"], out int qMaBan))
@@ -323,27 +323,31 @@ namespace CoffeeAgent.Controllers
             }
 
             Ban? ban = null;
+            var allBans = await _context.Bans.OrderBy(b => b.MaBan).ToListAsync();
+
             if (resolvedId.HasValue)
             {
-                ban = await _context.Bans.FindAsync(resolvedId.Value);
+                string numStr = resolvedId.Value.ToString();
+                string paddedStr = numStr.PadLeft(2, '0');
 
+                // 1. Ưu tiên tìm đúng theo tên số bàn (VD: "Bàn 01", "Tầng 1 - Bàn 01") trước để tránh lệch ID
+                ban = allBans.FirstOrDefault(b =>
+                    Regex.IsMatch(b.TenBan.Trim(), $@"(?:bàn|ban)\s*(?:số\s*)?0*{Regex.Escape(numStr)}$", RegexOptions.IgnoreCase) ||
+                    b.TenBan.Trim() == paddedStr ||
+                    b.TenBan.Trim() == numStr);
+
+                // 2. Nếu không khớp theo tên thì mới tìm theo MaBan
                 if (ban == null)
                 {
-                    string numStr = resolvedId.Value.ToString();
-                    string paddedStr = numStr.PadLeft(2, '0');
-                    var allBans = await _context.Bans.ToListAsync();
-                    ban = allBans.FirstOrDefault(b =>
-                        b.TenBan.EndsWith(" " + paddedStr) ||
-                        b.TenBan.EndsWith(" " + numStr) ||
-                        b.TenBan == paddedStr ||
-                        b.TenBan == numStr);
+                    ban = allBans.FirstOrDefault(b => b.MaBan == resolvedId.Value);
                 }
 
+                // 3. Nếu chưa có bàn này thì tạo mới
                 if (ban == null && resolvedId.Value > 0 && resolvedId.Value <= 50)
                 {
                     ban = new Ban
                     {
-                        TenBan = "Bàn " + resolvedId.Value.ToString().PadLeft(2, '0'),
+                        TenBan = "Bàn " + paddedStr,
                         TrangThai = "Trong",
                         MaQR = Guid.NewGuid().ToString("N").Substring(0, 8)
                     };
@@ -354,7 +358,7 @@ namespace CoffeeAgent.Controllers
 
             if (ban == null)
             {
-                ban = await _context.Bans.OrderBy(b => b.MaBan).FirstOrDefaultAsync();
+                ban = allBans.FirstOrDefault(b => Regex.IsMatch(b.TenBan, @"0*1$")) ?? allBans.FirstOrDefault();
             }
 
             if (ban == null)

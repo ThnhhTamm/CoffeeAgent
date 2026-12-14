@@ -6,8 +6,9 @@
     var danhMucs = ViewBag.DanhMucs as List<CoffeeAgent.Models.DanhMuc> ?? new List<CoffeeAgent.Models.DanhMuc>();
     var hoaDonHienTai = ViewBag.HoaDonHienTai as CoffeeAgent.Models.HoaDon;
 
-    string maBanHienThi = Regex.Match(ban.TenBan, @"\d+").Success
-        ? "Bàn số " + Regex.Match(ban.TenBan, @"\d+").Value.PadLeft(2, '0')
+    var matchBan = Regex.Match(ban.TenBan ?? "", @"(\d+)\s*$");
+    string maBanHienThi = matchBan.Success
+        ? "Bàn số " + matchBan.Groups[1].Value.PadLeft(2, '0')
         : ban.TenBan;
 
     string ResolveProductImage(string? rawPath)
@@ -1446,83 +1447,61 @@
             synth.cancel();
             if (synth.paused) synth.resume();
 
+            // Giữ nhịp để Chrome/Safari không tự tạm dừng giữa chừng khi đọc câu dài
+            const keepAliveTimer = setInterval(() => {
+                if (synth.speaking && !synth.paused) {
+                    synth.pause();
+                    synth.resume();
+                }
+            }, 3500);
+
+            const finishAll = () => {
+                clearInterval(keepAliveTimer);
+                resolve();
+            };
+
             let idx = 0;
             const speakNext = () => {
                 if (idx >= phrases.length) {
-                    resolve();
+                    finishAll();
                     return;
                 }
 
-                const utter = new SpeechSynthesisUtterance(phrases[idx]);
+                const currentPhrase = phrases[idx];
+                const utter = new SpeechSynthesisUtterance(currentPhrase);
                 utter.lang = 'vi-VN';
                 if (voice) utter.voice = voice;
                 utter.rate = 1.05;
                 utter.pitch = 1.0;
                 utter.volume = 1.0;
 
+                // Thời gian dự phòng cho riêng từng câu ngắn (tối thiểu 4.5s, mỗi ký tự thêm 90ms)
+                const phraseTimeout = setTimeout(() => {
+                    idx++;
+                    speakNext();
+                }, Math.max(4500, currentPhrase.length * 90));
+
                 utter.onend = () => {
+                    clearTimeout(phraseTimeout);
                     idx++;
                     setTimeout(speakNext, 120);
                 };
-                utter.onerror = () => resolve();
+                utter.onerror = () => {
+                    clearTimeout(phraseTimeout);
+                    idx++;
+                    setTimeout(speakNext, 80);
+                };
 
                 try {
                     synth.speak(utter);
                 } catch {
-                    resolve();
+                    clearTimeout(phraseTimeout);
+                    finishAll();
                 }
             };
 
-            // Đợi 150ms sau cancel() để tránh bug iOS Safari hủy luôn câu mới
             setTimeout(speakNext, 150);
         });
-    }
-
-    async function decodeAndPlayAudioBuffer(arrayBuffer) {
-        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-        if (!ttsPlaybackCtx && AudioContextClass) {
-            ttsPlaybackCtx = new AudioContextClass();
-        }
-        if (ttsPlaybackCtx && ttsPlaybackCtx.state === 'suspended') {
-            await ttsPlaybackCtx.resume();
-        }
-
-        const audioBuffer = await ttsPlaybackCtx.decodeAudioData(arrayBuffer);
-        if (ttsPlaybackCtx.state === 'suspended') {
-            await ttsPlaybackCtx.resume();
-        }
-
-        const speedRate = 1.15;
-        return new Promise((resolve) => {
-            const source = ttsPlaybackCtx.createBufferSource();
-            source.buffer = audioBuffer;
-            source.playbackRate.value = speedRate;
-            source.connect(ttsPlaybackCtx.destination);
-            activeTtsSource = source;
-
-            const fallbackTimer = setTimeout(() => {
-                activeTtsSource = null;
-                resolve();
-            }, Math.ceil((audioBuffer.duration / speedRate) * 1000) + 200);
-
-            source.onended = () => {
-                clearTimeout(fallbackTimer);
-                activeTtsSource = null;
-                setTimeout(resolve, 100);
-            };
-
-            source.start(0);
-        });
-    }
-
-    async function playWavBase64Async(base64Str) {
-        const binaryString = atob(base64Str);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
-        }
-        await decodeAndPlayAudioBuffer(bytes.buffer);
     }
 
     async function speakRobotWarmly(rawText, preloadedAudioBase64 = null) {
@@ -1532,13 +1511,16 @@
         stopRobotSpeaking();
         setRobotPose('speaking');
 
+        // Tính tổng thời gian tối đa theo độ dài văn bản (tối thiểu 10s, tối đa 25s) thay vì khóa cứng 6s
+        const dynamicMaxMs = Math.min(25000, Math.max(10000, rawText.length * 110));
+
         try {
             if (preloadedAudioBase64) {
                 await playWavBase64Async(preloadedAudioBase64);
             } else {
                 await Promise.race([
                     speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()),
-                    new Promise(r => setTimeout(r, 6000))
+                    new Promise(r => setTimeout(r, dynamicMaxMs))
                 ]);
             }
         } catch (err) {
@@ -1568,8 +1550,8 @@
     let recordingStartedAt = 0;
     let speechStopScheduled = false;
 
-    const VOICE_RMS_MIN = 0.012;
-    const VOICE_PEAK_MIN = 0.035;
+    const VOICE_RMS_MIN = 0.006;
+    const VOICE_PEAK_MIN = 0.018;
 
     function resetSpeechRecState(resetText = false) {
         clearTimeout(speechRecWatchdog);
@@ -1648,9 +1630,12 @@
             return;
         }
 
-        stopRobotSpeaking();
+       stopRobotSpeaking();
 
-        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+                      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const SpeechRec = !isIOS ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+
         if (SpeechRec) {
             try {
                 const rec = new SpeechRec();
