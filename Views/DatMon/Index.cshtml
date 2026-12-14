@@ -1618,8 +1618,6 @@
     }
 
     async function toggleVoiceRecognition() {
-        primeiOSSpeech();
-
         if (isSendingVoice) return;
 
         if (activeSpeechRec) {
@@ -1657,42 +1655,29 @@
             try {
                 const rec = new SpeechRec();
                 rec.lang = 'vi-VN';
-                rec.continuous = false;
-                rec.interimResults = false;
+                rec.continuous = true;
+                rec.interimResults = true;
                 rec.maxAlternatives = 1;
 
                 activeSpeechRec = rec;
                 isListening = true;
 
-                setRobotPose(
-                    'listening',
-                    isConfirmationFollowUp
-                        ? 'Đang chờ bạn nói “Đúng” hoặc “Không”...'
-                        : 'Đang nghe... (Chạm lần nữa để dừng)'
-                );
-                if (!isConfirmationFollowUp) {
-                    document.getElementById('robotSpeechText').textContent =
-                        'Bé Phin AI đang nghe đây... Bạn cứ nói tự nhiên nhé!';
-                }
-
-                // Tự mở khóa sau 8 giây nếu Safari iOS treo không trả sự kiện onend
-                speechRecWatchdog = setTimeout(() => {
-                    if (activeSpeechRec === rec) {
-                        resetSpeechRecState(!isConfirmationFollowUp);
-                    }
-                }, 8000);
-
+                let finalTranscript = '';
+                let interimTranscript = '';
                 let handled = false;
-                rec.onresult = async (ev) => {
+                let silenceSubmitTimer = null;
+
+                const submitCapturedSpeech = async () => {
+                    if (handled) return;
+                    const said = (finalTranscript || interimTranscript || '').trim();
+                    if (!said) return;
+
                     handled = true;
                     clearTimeout(speechRecWatchdog);
+                    clearTimeout(silenceSubmitTimer);
+                    try { rec.stop(); } catch (e) {}
                     activeSpeechRec = null;
                     isListening = false;
-                    const said = (ev.results[0][0].transcript || '').trim();
-                    if (!said) {
-                        setRobotPose('idle');
-                        return;
-                    }
 
                     if (isConfirmationFollowUp && activePendingToken) {
                         setRobotPose('thinking', 'Đang gửi đơn xuống quầy...');
@@ -1707,8 +1692,56 @@
                         await sendToRobot(said);
                     }
                 };
+
+                setRobotPose(
+                    'listening',
+                    isConfirmationFollowUp
+                        ? 'Đang chờ bạn nói “Đúng” hoặc “Không”...'
+                        : 'Đang nghe... Nói xong sẽ tự gửi'
+                );
+                if (!isConfirmationFollowUp) {
+                    document.getElementById('robotSpeechText').textContent =
+                        'Bé Phin AI đang nghe đây... Bạn cứ nói tự nhiên nhé!';
+                }
+
+                speechRecWatchdog = setTimeout(() => {
+                    if (activeSpeechRec === rec && !handled) {
+                        if ((finalTranscript || interimTranscript).trim()) {
+                            submitCapturedSpeech();
+                        } else {
+                            resetSpeechRecState(!isConfirmationFollowUp);
+                        }
+                    }
+                }, 10000);
+
+                rec.onresult = (ev) => {
+                    let tempFinal = '';
+                    let tempInterim = '';
+                    for (let i = 0; i < ev.results.length; i++) {
+                        const txt = ev.results[i][0].transcript || '';
+                        if (ev.results[i].isFinal) tempFinal += txt + ' ';
+                        else tempInterim += txt;
+                    }
+                    finalTranscript = tempFinal.trim();
+                    interimTranscript = tempInterim.trim();
+
+                    const liveText = (finalTranscript || interimTranscript).trim();
+                    if (liveText && !isConfirmationFollowUp) {
+                        document.getElementById('robotSpeechText').innerHTML =
+                            `<small class="text-muted d-block" style="font-size:0.72rem;">Đang nghe bạn nói:</small><span>"${escapeRobotHtml(liveText)}..."</span>`;
+                    }
+
+                    clearTimeout(silenceSubmitTimer);
+                    if (liveText) {
+                        silenceSubmitTimer = setTimeout(() => {
+                            submitCapturedSpeech();
+                        }, 1100);
+                    }
+                };
+
                 rec.onerror = (err) => {
                     clearTimeout(speechRecWatchdog);
+                    clearTimeout(silenceSubmitTimer);
                     activeSpeechRec = null;
                     isListening = false;
                     if (!handled) {
@@ -1719,13 +1752,21 @@
                         }
                     }
                 };
+
                 rec.onend = () => {
                     clearTimeout(speechRecWatchdog);
+                    clearTimeout(silenceSubmitTimer);
                     if (activeSpeechRec === rec) {
                         activeSpeechRec = null;
                     }
                     isListening = false;
-                    if (!handled) setRobotPose('idle');
+                    if (!handled) {
+                        if ((finalTranscript || interimTranscript).trim()) {
+                            submitCapturedSpeech();
+                        } else {
+                            setRobotPose('idle');
+                        }
+                    }
                 };
 
                 rec.start();
