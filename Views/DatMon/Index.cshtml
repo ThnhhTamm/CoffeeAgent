@@ -1201,9 +1201,13 @@
 
 </div>
 
+<audio id="robotAudioPlayer" playsinline preload="auto" style="display:none;"></audio>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
 <script>
     const maBanHienTai = @ban.MaBan;
+    const isIOSDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+                        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     let cart = [];
     let currentItem = null;
     let sheetQty = 1;
@@ -1363,13 +1367,28 @@
     // =========================================================================
     // 1. GIỌNG NÓI BÉ PHIN AI PHÁT TỨC THÌ + MỞ KHÓA ÂM THANH SAFARI iOS
     // =========================================================================
-    const robotAudioPlayer = new Audio();
+    const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+    let iosAudioUnlocked = false;
     let ttsPlaybackCtx = null;
     let activeTtsSource = null;
     let speechUnlocked = false;
 
     function primeiOSSpeech() {
         try {
+            const player = document.getElementById('robotAudioPlayer');
+            if (player && !iosAudioUnlocked) {
+                player.src = SILENT_WAV_DATA_URI;
+                player.volume = 1.0;
+                const p = player.play();
+                if (p && typeof p.then === 'function') {
+                    p.then(() => {
+                        player.pause();
+                        player.currentTime = 0;
+                        iosAudioUnlocked = true;
+                    }).catch(() => {});
+                }
+            }
+
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (AudioContextClass) {
                 if (!ttsPlaybackCtx) {
@@ -1384,13 +1403,33 @@
                 if (!speechUnlocked) {
                     window.speechSynthesis.cancel();
                     const silentUtter = new SpeechSynthesisUtterance(' ');
-                    silentUtter.volume = 0;
+                    silentUtter.lang = 'vi-VN';
+                    silentUtter.volume = 0.01;
                     silentUtter.rate = 2;
                     window.speechSynthesis.speak(silentUtter);
                     speechUnlocked = true;
                 }
             }
         } catch (e) {}
+    }
+
+    function playWavBase64Async(base64) {
+        return new Promise((resolve) => {
+            if (!base64) {
+                resolve();
+                return;
+            }
+            const player = document.getElementById('robotAudioPlayer') || new Audio();
+            player.onended = () => resolve();
+            player.onerror = () => resolve();
+            player.src = 'data:audio/wav;base64,' + base64;
+            player.volume = 1.0;
+
+            const playPromise = player.play();
+            if (playPromise && typeof playPromise.then === 'function') {
+                playPromise.catch(() => resolve());
+            }
+        });
     }
 
     function getBestVietnameseVoice() {
@@ -1432,7 +1471,8 @@
                 activeTtsSource = null;
             }
             if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-            robotAudioPlayer.pause();
+            const player = document.getElementById('robotAudioPlayer');
+            if (player) player.pause();
         } catch (e) {}
     }
 
@@ -1600,6 +1640,7 @@
     }
 
     async function toggleVoiceRecognition() {
+        primeiOSSpeech();
         if (isSendingVoice) return;
 
         if (activeSpeechRec) {
@@ -1630,11 +1671,9 @@
             return;
         }
 
-       stopRobotSpeaking();
+        stopRobotSpeaking();
 
-        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-                      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-        const SpeechRec = !isIOS ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+        const SpeechRec = !isIOSDevice ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
 
         if (SpeechRec) {
             try {
@@ -2236,7 +2275,13 @@
         }
 
         if (data.shouldListenNext || hasActivePendingOrder) {
-            await startVoiceRecognition(hasActivePendingOrder);
+            if (isIOSDevice) {
+                setRobotPose('idle', hasActivePendingOrder
+                    ? 'Chạm Bé Phin AI để nói “Đúng” hoặc bấm nút bên dưới'
+                    : 'Chạm vào Bé Phin AI để nói tiếp');
+            } else {
+                await startVoiceRecognition(hasActivePendingOrder);
+            }
         }
     }
 
