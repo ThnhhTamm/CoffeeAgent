@@ -1420,14 +1420,22 @@
                 return;
             }
             const player = document.getElementById('robotAudioPlayer') || new Audio();
-            player.onended = () => resolve();
-            player.onerror = () => resolve();
-            player.src = 'data:audio/wav;base64,' + base64;
+            const mime = base64.startsWith('UklGR') ? 'audio/wav' : 'audio/mpeg';
+
+            const cleanup = () => {
+                player.onended = null;
+                player.onerror = null;
+                resolve();
+            };
+
+            player.onended = cleanup;
+            player.onerror = cleanup;
+            player.src = `data:${mime};base64,${base64}`;
             player.volume = 1.0;
 
             const playPromise = player.play();
             if (playPromise && typeof playPromise.then === 'function') {
-                playPromise.catch(() => resolve());
+                playPromise.catch(() => cleanup());
             }
         });
     }
@@ -1487,7 +1495,6 @@
             synth.cancel();
             if (synth.paused) synth.resume();
 
-            // Giữ nhịp để Chrome/Safari không tự tạm dừng giữa chừng khi đọc câu dài
             const keepAliveTimer = setInterval(() => {
                 if (synth.speaking && !synth.paused) {
                     synth.pause();
@@ -1515,7 +1522,6 @@
                 utter.pitch = 1.0;
                 utter.volume = 1.0;
 
-                // Thời gian dự phòng cho riêng từng câu ngắn (tối thiểu 4.5s, mỗi ký tự thêm 90ms)
                 const phraseTimeout = setTimeout(() => {
                     idx++;
                     speakNext();
@@ -1551,7 +1557,6 @@
         stopRobotSpeaking();
         setRobotPose('speaking');
 
-        // Tính tổng thời gian tối đa theo độ dài văn bản (tối thiểu 10s, tối đa 25s) thay vì khóa cứng 6s
         const dynamicMaxMs = Math.min(25000, Math.max(10000, rawText.length * 110));
 
         try {
@@ -1937,20 +1942,22 @@
                 audioCtx = null;
             }
 
-            setRobotPose('idle');
-
-            let message = 'Không thể khởi động micro.';
-            if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
-                message = 'Bạn hãy cấp quyền sử dụng micro cho trình duyệt trong phần cài đặt trang web nhé!';
-            } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-                message = 'Không tìm thấy micro trên thiết bị của bạn.';
-            } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-                message = 'Micro đang bị ứng dụng khác sử dụng hoặc không thể khởi động.';
+            if (isConfirmationFollowUp && isIOSDevice) {
+                setRobotPose('idle', 'Chạm Bé Phin AI để nói “Đúng” hoặc bấm nút bên dưới');
             } else {
-                message = 'Lỗi micro: ' + (err.message || err.name || 'Không xác định');
+                setRobotPose('idle');
+                let message = 'Không thể khởi động micro.';
+                if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
+                    message = 'Bạn hãy cấp quyền sử dụng micro cho trình duyệt trong phần cài đặt trang web nhé!';
+                } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+                    message = 'Không tìm thấy micro trên thiết bị của bạn.';
+                } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+                    message = 'Micro đang bị ứng dụng khác sử dụng hoặc không thể khởi động.';
+                } else {
+                    message = 'Lỗi micro: ' + (err.message || err.name || 'Không xác định');
+                }
+                document.getElementById('robotSpeechText').textContent = message;
             }
-
-            document.getElementById('robotSpeechText').textContent = message;
         } finally {
             isStartingVoice = false;
         }
@@ -2201,10 +2208,25 @@
             hasActivePendingOrder = true;
             activePendingToken = data.pendingOrder.token;
             const draft = data.pendingOrder;
-            const name = escapeRobotHtml(draft.tenSanPham || 'Món được chọn');
-            const size = draft.size ? ` - Size ${escapeRobotHtml(draft.size)}` : '';
-            const note = draft.ghiChu ? escapeRobotHtml(draft.ghiChu) : '';
-            const quantity = Number(draft.soLuong || 1);
+            const items = Array.isArray(draft.items) && draft.items.length > 0
+                ? draft.items
+                : [{
+                    tenSanPham: draft.tenSanPham || 'Món được chọn',
+                    size: draft.size || '',
+                    soLuong: draft.soLuong || 1,
+                    ghiChu: draft.ghiChu || ''
+                }];
+
+            const itemsHtml = items.map(it => {
+                const sz = it.size ? ` - Size ${escapeRobotHtml(it.size)}` : '';
+                const nt = it.ghiChu ? `<div class="small text-muted">${escapeRobotHtml(it.ghiChu)}</div>` : '';
+                return `
+                    <div class="py-1 border-bottom" style="border-color: #F3E9DF !important;">
+                        <div class="fw-semibold">${Number(it.soLuong || 1)} x ${escapeRobotHtml(it.tenSanPham)}${sz}</div>
+                        ${nt}
+                    </div>`;
+            }).join('');
+
             const total = Number(draft.tongTienDuKien || 0).toLocaleString('vi-VN');
 
             box.innerHTML = `
@@ -2212,14 +2234,13 @@
                     <div class="d-flex justify-content-between align-items-center mb-2">
                         <div class="d-flex align-items-center gap-2">
                             <i class="bi bi-clipboard-check fs-5" style="color:var(--coffee-primary);"></i>
-                            <div class="fw-bold small" style="color:var(--espresso-dark);">Xác nhận đặt món</div>
+                            <div class="fw-bold small" style="color:var(--espresso-dark);">Xác nhận đặt món (${items.length} món)</div>
                         </div>
                         <span class="badge rounded-pill" style="background:#E8F5E4; color:#2D5A22; font-size:0.68rem;">
                             <i class="bi bi-mic-fill me-1"></i>Nói “Đúng” để gửi quầy
                         </span>
                     </div>
-                    <div class="fw-semibold">${quantity} x ${name}${size}</div>
-                    <div class="small text-muted mt-1">${note}</div>
+                    ${itemsHtml}
                     <div class="fw-bold mt-2" style="color:var(--coffee-primary);">Tạm tính: ${total}đ</div>
                     <div class="d-flex gap-2 mt-3">
                         <button type="button" class="btn btn-sm flex-fill rounded-3 text-white fw-semibold"
@@ -2275,13 +2296,7 @@
         }
 
         if (data.shouldListenNext || hasActivePendingOrder) {
-            if (isIOSDevice) {
-                setRobotPose('idle', hasActivePendingOrder
-                    ? 'Chạm Bé Phin AI để nói “Đúng” hoặc bấm nút bên dưới'
-                    : 'Chạm vào Bé Phin AI để nói tiếp');
-            } else {
-                await startVoiceRecognition(hasActivePendingOrder);
-            }
+            await startVoiceRecognition(hasActivePendingOrder);
         }
     }
 
