@@ -91,8 +91,15 @@ namespace CoffeeAgent.Controllers
                 ? configuredModel.Substring("models/".Length)
                 : configuredModel;
 
-            // Gemini 2.5 Flash đã được thay thế từ 01/12/2026; không để biến môi trường cũ
-            // vô tình giữ luồng nhận âm thanh ở model đời cũ.
+            // Không dùng nhầm model Live cho endpoint generateContent nhận WAV.
+            // Gemini Live và Gemini Flash là hai endpoint/luồng khác nhau.
+            if (configuredModel.Contains("live", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning("Gemini:Model đang trỏ tới model Live ({Model}); tự chuyển sang gemini-3.8-flash cho xử lý WAV.", configuredModel);
+                return "gemini-3.8-flash";
+            }
+
+            // Đưa cấu hình Gemini 2.5 Flash cũ về model Flash hiện tại.
             if (configuredModel.StartsWith("gemini-2.5-flash", StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning("Gemini:Model đang dùng model Gemini 2.5 cũ. Tự chuyển sang gemini-3.8-flash.");
@@ -904,223 +911,28 @@ namespace CoffeeAgent.Controllers
         }
 
         [HttpPost]
-        public async Task<IActionResult> CapTokenLive([FromBody] LiveTokenRequest req)
+        public IActionResult CapTokenLive([FromBody] LiveTokenRequest? req)
         {
-            if (req == null || req.MaBan <= 0)
-                return BadRequest(new { success = false, message = "Thiếu thông tin bàn." });
-
-            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
-            if (!auth.IsValid || auth.Ban == null)
-                return Unauthorized(new { success = false, message = auth.ErrorMessage });
-
-            string apiKey = (_config["Gemini:ApiKey"] ?? string.Empty).Trim();
-            if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Contains("DÁN_GEMINI", StringComparison.OrdinalIgnoreCase))
-                return Ok(new { success = false, fallback = true, message = "Chưa cấu hình Gemini API Key." });
-
-            try
+            // Gemini Live đã được tắt trong CoffeeAgent. Không cấp ephemeral token.
+            _logger.LogInformation("Blocked Gemini Live token request because Live is disabled.");
+            return StatusCode(StatusCodes.Status410Gone, new
             {
-                int maBan = auth.Ban.MaBan;
-                var sanPhams = await GetCachedMenuAsync();
-                var draft = await GetActivePendingOrderForTableAsync(maBan);
-                string context = BuildSessionContextSummary(maBan, sanPhams, draft);
-                string menu = string.Join("\n", sanPhams.Select(s =>
-                    $"- MaSanPham={s.MaSanPham}; Ten={s.TenSanPham}; DanhMuc={s.DanhMuc?.TenDanhMuc}; Loai={(LaMonAn(s) ? "Đồ ăn/bánh" : "Đồ uống")}; Gia={s.DonGia:0}đ"));
-
-                string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista ảo của CoffeeHub tại {auth.Ban.TenBan}.
-Bạn nói tiếng Việt tự nhiên, thân thiện, lịch sự và gọn trong 1-2 câu mỗi lượt.
-Bạn phải dùng đúng 5 công cụ nghiệp vụ khi cần tra cứu hoặc thao tác: tra_cuu_thuc_don, goi_y_mon, them_mon_vao_ban, goi_nhan_vien, yeu_cau_thanh_toan.
-Không tự bịa món, mã sản phẩm, giá hoặc trạng thái đơn. Chỉ chọn món có trong thực đơn dưới đây.
-Khi khách gọi món, hãy tạo đơn nháp bằng them_mon_vao_ban với che_do=replace hoặc append. Đọc lại món, số lượng, size và tổng tiền dự kiến; không tự chốt đơn.
-Chỉ gọi them_mon_vao_ban với che_do=confirm khi khách xác nhận rõ ràng như 'đúng', 'xác nhận', 'chốt đơn'. Nếu khách muốn sửa thì cập nhật đơn nháp trước.
-Khi hỏi giá, menu hoặc tiến độ đơn, dùng tra_cuu_thuc_don. Khi xin tư vấn, dùng goi_y_mon. Khi khách cần người phục vụ, dùng goi_nhan_vien. Khi muốn thanh toán, dùng yeu_cau_thanh_toan.
-Không nói đã đặt thành công khi đơn vẫn đang ở trạng thái nháp.
-
-NGỮ CẢNH PHIÊN BÀN:
-{context}
-
-THỰC ĐƠN ĐANG BÁN:
-{menu}";
-
-                string model = GetGeminiLiveModel();
-                var setup = new JsonObject
-                {
-                    ["model"] = model,
-                    ["generationConfig"] = new JsonObject
-                    {
-                        ["responseModalities"] = new JsonArray("AUDIO"),
-                        ["speechConfig"] = new JsonObject
-                        {
-                            ["voiceConfig"] = new JsonObject
-                            {
-                                ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = "Aoede" }
-                            }
-                        }
-                    },
-                    ["systemInstruction"] = new JsonObject
-                    {
-                        ["parts"] = new JsonArray(new JsonObject { ["text"] = systemPrompt })
-                    },
-                    ["tools"] = BuildGeminiToolsDeclaration(),
-                    ["inputAudioTranscription"] = new JsonObject(),
-                    ["outputAudioTranscription"] = new JsonObject(),
-                    ["sessionResumption"] = new JsonObject(),
-                    ["realtimeInputConfig"] = new JsonObject
-                    {
-                        ["automaticActivityDetection"] = new JsonObject
-                        {
-                            ["silenceDurationMs"] = 700
-                        }
-                    }
-                };
-
-                // Ephemeral token dùng v1beta. Khóa model trên server; API key không gửi xuống trình duyệt.
-                var tokenPayload = new JsonObject
-                {
-                    ["uses"] = 1,
-                    ["expireTime"] = DateTime.UtcNow.AddMinutes(30).ToString("yyyy-MM-ddTHH:mm:ssZ"),
-                    ["newSessionExpireTime"] = DateTime.UtcNow.AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ssZ"),
-                    ["liveConnectConstraints"] = new JsonObject
-                    {
-                        ["model"] = model,
-                        ["config"] = new JsonObject
-                        {
-                            ["responseModalities"] = new JsonArray("AUDIO")
-                        }
-                    }
-                };
-
-                using var request = new HttpRequestMessage(HttpMethod.Post, "https://generativelanguage.googleapis.com/v1beta/auth_tokens");
-                request.Headers.Add("x-goog-api-key", apiKey);
-                request.Content = new StringContent(tokenPayload.ToJsonString(), Encoding.UTF8, "application/json");
-
-                using var response = await _httpClient.SendAsync(request);
-                string responseBody = await response.Content.ReadAsStringAsync();
-                if (!response.IsSuccessStatusCode)
-                {
-                    _logger.LogWarning("Gemini Live token HTTP {Status}: {Body}", (int)response.StatusCode, responseBody);
-                    return Ok(new { success = false, fallback = true, message = "Không cấp được phiên Gemini Live." });
-                }
-
-                var tokenJson = JsonNode.Parse(responseBody);
-                string? ephemeralToken = tokenJson?["name"]?.GetValue<string>();
-                if (string.IsNullOrWhiteSpace(ephemeralToken))
-                    return Ok(new { success = false, fallback = true, message = "Gemini không trả về token hợp lệ." });
-
-                string wsUrl = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=" + Uri.EscapeDataString(ephemeralToken);
-                return Ok(new
-                {
-                    success = true,
-                    wsUrl,
-                    model,
-                    setup,
-                    expiresInSeconds = 60
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Không thể tạo Gemini Live ephemeral token.");
-                return Ok(new { success = false, fallback = true, message = "Không thể kết nối Gemini Live lúc này." });
-            }
+                success = false,
+                fallback = true,
+                liveEnabled = false,
+                message = "Gemini Live đã được tắt. Vui lòng sử dụng luồng giọng nói và tin nhắn thông thường."
+            });
         }
 
         [HttpPost]
-        public async Task<IActionResult> ThucThiCongCuLive([FromBody] LiveToolExecutionRequest req)
+        public IActionResult ThucThiCongCuLive([FromBody] LiveToolExecutionRequest? req)
         {
-            if (req == null || req.MaBan <= 0 || string.IsNullOrWhiteSpace(req.ToolName))
-                return BadRequest(new { success = false, message = "Yêu cầu công cụ không hợp lệ." });
-
-            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
-            if (!auth.IsValid || auth.Ban == null)
-                return Unauthorized(new { success = false, message = auth.ErrorMessage });
-
-            int maBan = auth.Ban.MaBan;
-            var sanPhams = await GetCachedMenuAsync();
-            if (!string.IsNullOrWhiteSpace(req.UserTranscript))
-                AppendSessionTurn(maBan, "user", req.UserTranscript);
-
-            JsonObject args;
-            try
+            _logger.LogInformation("Blocked Gemini Live tool request because Live is disabled.");
+            return StatusCode(StatusCodes.Status410Gone, new
             {
-                args = JsonNode.Parse(string.IsNullOrWhiteSpace(req.ArgsJson) ? "{}" : req.ArgsJson)?.AsObject() ?? new JsonObject();
-            }
-            catch
-            {
-                return BadRequest(new { success = false, message = "Tham số công cụ không đúng định dạng JSON." });
-            }
-
-            string toolName = req.ToolName.Trim().ToLowerInvariant();
-            var suggestedItems = new List<object>();
-            JsonNode? pendingOrder = null;
-            (object Result, string Action) exec;
-
-            if (toolName == "them_mon_vao_ban")
-            {
-                string mode = (args["che_do"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
-                if (mode is not ("replace" or "append" or "update" or "remove" or "confirm"))
-                    mode = "replace";
-
-                var existingDraft = await GetActivePendingOrderForTableAsync(maBan);
-                if (mode == "confirm")
-                {
-                    if (existingDraft == null)
-                    {
-                        return Ok(new
-                        {
-                            success = false,
-                            action = "NONE",
-                            toolResult = new { success = false, message = "Hiện không có đơn nháp để xác nhận." },
-                            suggestedItems,
-                            pendingOrder = (object?)null
-                        });
-                    }
-
-                    var confirmResult = await ThucThiChotDonBanNhap(existingDraft, sanPhams, req.UserTranscript ?? string.Empty);
-                    if (confirmResult is ObjectResult objectResult)
-                    {
-                        bool ok = objectResult.StatusCode == null || (objectResult.StatusCode >= 200 && objectResult.StatusCode < 300);
-                        JsonObject? confirmationNode = objectResult.Value == null
-                            ? null
-                            : JsonSerializer.SerializeToNode(objectResult.Value) as JsonObject;
-                        JsonNode toolResult = confirmationNode?["toolResult"]?.DeepClone()
-                            ?? new JsonObject { ["success"] = ok };
-
-                        return Ok(new
-                        {
-                            success = ok,
-                            action = ok ? "ORDER_ADDED" : "NONE",
-                            toolResult,
-                            suggestedItems,
-                            pendingOrder = (object?)null
-                        });
-                    }
-
-                    return Ok(new { success = false, action = "NONE", toolResult = new { success = false, message = "Không thể xác nhận đơn." }, suggestedItems, pendingOrder = (object?)null });
-                }
-
-                var items = ParseAiOrderItems(args["danh_sach_mon"]?.AsArray(), sanPhams);
-                exec = await CapNhatDonNhapTheoCheDoAsync(maBan, items, mode, existingDraft);
-                if (exec.Action == "ORDER_CONFIRMATION_REQUIRED")
-                    pendingOrder = JsonNode.Parse(JsonSerializer.Serialize(exec.Result));
-            }
-            else
-            {
-                exec = toolName switch
-                {
-                    "tra_cuu_thuc_don" => await ToolTraCuuThucDon(args, maBan, sanPhams, suggestedItems),
-                    "goi_y_mon" => ToolGoiYMon(args, maBan, sanPhams, suggestedItems),
-                    "goi_nhan_vien" => await ToolGoiNhanVien(args, maBan),
-                    "yeu_cau_thanh_toan" => await ToolYeuCauThanhToan(args, maBan),
-                    _ => (new { success = false, message = "Công cụ không được hỗ trợ." }, "NONE")
-                };
-            }
-
-            return Ok(new
-            {
-                success = true,
-                toolResult = exec.Result,
-                action = exec.Action,
-                suggestedItems,
-                pendingOrder
+                success = false,
+                liveEnabled = false,
+                message = "Gemini Live đã được tắt. Hãy sử dụng API trợ lý thông thường."
             });
         }
 
@@ -1602,6 +1414,35 @@ THỰC ĐƠN ĐANG BÁN:
             });
         }
 
+        private async Task<(bool Success, int StatusCode, string Body)> PostGeminiVoiceRequestAsync(
+            string model,
+            string apiKey,
+            JsonObject payload)
+        {
+            // Đưa API key qua header thay vì query string để không xuất hiện trong URL/log proxy.
+            string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+            request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+            request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+
+            using var response = await _httpClient.SendAsync(request);
+            string body = await response.Content.ReadAsStringAsync();
+            return (response.IsSuccessStatusCode, (int)response.StatusCode, body);
+        }
+
+        private static string ReadGeminiErrorMessage(string body)
+        {
+            try
+            {
+                var root = JsonNode.Parse(body);
+                return (root?["error"]?["message"]?.GetValue<string>() ?? string.Empty).Trim();
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
         // XỬ LÝ GIỌNG NÓI WAV ĐA LƯỢT VỚI NGỮ CẢNH PHIÊN BÀN
         [HttpPost]
         [RequestSizeLimit(12 * 1024 * 1024)]
@@ -1641,8 +1482,10 @@ THỰC ĐƠN ĐANG BÁN:
             {
                 return Ok(new
                 {
+                    success = false,
+                    errorCode = "API_KEY_MISSING",
                     transcript = "",
-                    reply = "Hệ thống chưa được cấu hình Gemini API Key. Bạn nhập tin nhắn bên dưới giúp mình nhé!",
+                    reply = "Hệ thống chưa được cấu hình Gemini API Key. Nhân viên cần kiểm tra cấu hình trên máy chủ nhé!",
                     action = "NONE",
                     shouldListenNext = false,
                     suggestedItems = Array.Empty<object>()
@@ -1720,8 +1563,6 @@ QUY TẮC ĐỒNG BỘ GỢI Ý VỚI THỰC ĐƠN:
 THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 {menuCompact}";
 
-                string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={Uri.EscapeDataString(apiKey)}";
-
                 var payload = new JsonObject
                 {
                     ["contents"] = new JsonArray
@@ -1750,28 +1591,96 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     }
                 };
 
-                using var res = await _httpClient.PostAsync(
-                    endpoint,
-                    new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"));
+                var geminiResponse = await PostGeminiVoiceRequestAsync(model, apiKey, payload);
+                string rawBody = geminiResponse.Body;
 
-                string rawBody = await res.Content.ReadAsStringAsync();
-                if (!res.IsSuccessStatusCode)
+                if (!geminiResponse.Success)
                 {
-                    int statusCode = (int)res.StatusCode;
-                    string logBody = rawBody.Length > 2500 ? rawBody.Substring(0, 2500) : rawBody;
-                    _logger.LogWarning("Gemini voice request failed. HTTP={Status}; Model={Model}; Body={Body}",
-                        statusCode, model, logBody);
+                    string upstreamMessage = ReadGeminiErrorMessage(rawBody);
+                    bool isInvalidKeyError = upstreamMessage.Contains("API_KEY_INVALID", StringComparison.OrdinalIgnoreCase) ||
+                        upstreamMessage.Contains("API key not valid", StringComparison.OrdinalIgnoreCase);
+                    bool isModelError = geminiResponse.StatusCode == 404 ||
+                        (geminiResponse.StatusCode == 400 && !isInvalidKeyError &&
+                         !upstreamMessage.Contains("PERMISSION_DENIED", StringComparison.OrdinalIgnoreCase));
 
-                    string errReply = statusCode switch
+                    // Nếu Render đang ghi đè bằng một model cũ/sai tên, thử đúng một lần
+                    // bằng model Flash mặc định. Không retry với lỗi API key/quota.
+                    if (isModelError && !string.Equals(model, "gemini-3.8-flash", StringComparison.OrdinalIgnoreCase))
                     {
-                        429 => "Dạ trợ lý đang chạm giới hạn lượt xử lý. Bạn đợi một chút rồi nói lại giúp mình nhé!",
-                        404 => "Dạ mô hình trợ lý đang được cấu hình chưa khả dụng. Bạn vui lòng báo nhân viên hỗ trợ giúp mình nhé!",
-                        401 or 403 => "Dạ trợ lý AI đang gặp lỗi xác thực. Bạn vui lòng báo nhân viên hỗ trợ giúp mình nhé!",
-                        _ => "Dạ đường truyền tới trợ lý đang gặp sự cố. Bạn thử nói lại giúp mình nhé!"
-                    };
+                        _logger.LogWarning("Gemini voice model {Model} failed with HTTP {Status}. Retrying once with gemini-3.8-flash.",
+                            model, geminiResponse.StatusCode);
+                        var fallbackResponse = await PostGeminiVoiceRequestAsync("gemini-3.8-flash", apiKey, payload);
+                        if (fallbackResponse.Success)
+                        {
+                            model = "gemini-3.8-flash";
+                            geminiResponse = fallbackResponse;
+                            rawBody = fallbackResponse.Body;
+                            _logger.LogInformation("Gemini voice fallback succeeded with gemini-3.8-flash.");
+                        }
+                        else
+                        {
+                            geminiResponse = fallbackResponse;
+                            rawBody = fallbackResponse.Body;
+                            upstreamMessage = ReadGeminiErrorMessage(rawBody);
+                        }
+                    }
+                }
+
+                if (!geminiResponse.Success)
+                {
+                    int statusCode = geminiResponse.StatusCode;
+                    string logBody = rawBody.Length > 2500 ? rawBody.Substring(0, 2500) : rawBody;
+                    string logId = Guid.NewGuid().ToString("N").Substring(0, 8);
+                    _logger.LogError(
+                        "Gemini voice request failed. RequestId={RequestId}; HTTP={Status}; Model={Model}; UpstreamMessage={Message}; Body={Body}",
+                        logId, statusCode, model, ReadGeminiErrorMessage(rawBody), logBody);
+
+                    string upstreamError = ReadGeminiErrorMessage(rawBody);
+                    bool invalidApiKey = upstreamError.Contains("API_KEY_INVALID", StringComparison.OrdinalIgnoreCase) ||
+                        upstreamError.Contains("API key not valid", StringComparison.OrdinalIgnoreCase);
+                    bool permissionDenied = statusCode == 401 || statusCode == 403 ||
+                        upstreamError.Contains("PERMISSION_DENIED", StringComparison.OrdinalIgnoreCase);
+
+                    string errorCode;
+                    string errReply;
+                    if (invalidApiKey)
+                    {
+                        errorCode = "API_KEY_INVALID";
+                        errReply = "Dạ khóa kết nối Gemini trên máy chủ chưa hợp lệ. Bạn vui lòng báo nhân viên kiểm tra cấu hình trợ lý nhé!";
+                    }
+                    else if (permissionDenied)
+                    {
+                        errorCode = "API_PERMISSION_DENIED";
+                        errReply = "Dạ khóa Gemini chưa có quyền sử dụng dịch vụ. Bạn vui lòng báo nhân viên hỗ trợ nhé!";
+                    }
+                    else if (statusCode == 429)
+                    {
+                        errorCode = "GEMINI_QUOTA_EXCEEDED";
+                        errReply = "Dạ trợ lý đang chạm giới hạn lượt xử lý. Bạn đợi một chút rồi nói lại giúp mình nhé!";
+                    }
+                    else if (statusCode == 404)
+                    {
+                        errorCode = "GEMINI_MODEL_NOT_FOUND";
+                        errReply = "Dạ mô hình trợ lý chưa khả dụng. Nhân viên cần kiểm tra cấu hình model Gemini nhé!";
+                    }
+                    else if (statusCode == 400)
+                    {
+                        errorCode = "GEMINI_BAD_REQUEST";
+                        errReply = "Dạ Gemini chưa chấp nhận dữ liệu âm thanh vừa gửi. Bạn thử nói một câu ngắn hơn giúp mình nhé!";
+                    }
+                    else
+                    {
+                        errorCode = "GEMINI_UPSTREAM_ERROR";
+                        errReply = "Dạ dịch vụ trợ lý AI đang tạm thời gặp sự cố. Bạn thử lại sau một chút nhé!";
+                    }
 
                     return Ok(new
                     {
+                        success = false,
+                        errorCode,
+                        requestId = logId,
+                        upstreamStatus = statusCode,
+                        model,
                         transcript = "",
                         reply = errReply,
                         audioBase64 = await SynthesizeTtsBase64Async(errReply),
@@ -2189,6 +2098,8 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 string timeoutReply = "Dạ trợ lý đang phản hồi chậm. Bạn đợi một chút rồi thử nói lại giúp mình nhé!";
                 return Ok(new
                 {
+                    success = false,
+                    errorCode = "GEMINI_TIMEOUT",
                     transcript = "",
                     reply = timeoutReply,
                     audioBase64 = await SynthesizeTtsBase64Async(timeoutReply),
@@ -2203,6 +2114,8 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 string connectionReply = "Dạ hiện tại mình chưa kết nối được với trợ lý AI. Bạn thử lại sau một chút nhé!";
                 return Ok(new
                 {
+                    success = false,
+                    errorCode = "GEMINI_CONNECTION_ERROR",
                     transcript = "",
                     reply = connectionReply,
                     audioBase64 = await SynthesizeTtsBase64Async(connectionReply),
@@ -2216,6 +2129,8 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 _logger.LogError(ex, "Unexpected error while processing multi-turn voice input.");
                 return Ok(new
                 {
+                    success = false,
+                    errorCode = "VOICE_PROCESSING_ERROR",
                     transcript = "",
                     reply = "Có lỗi khi xử lý âm thanh. Bạn thử lại hoặc nhập tin nhắn bên dưới nhé!",
                     action = "NONE",
