@@ -2072,12 +2072,9 @@
         primeiOSSpeech();
 
         if (liveSessionActive) {
-            if (!liveMicStream) {
-                await attachGeminiLiveMicrophone();
-                return;
-            }
+            // Không đợi WebSocket Live khi khách bấm micro. Đóng phiên Live (nếu
+            // đang mở từ chat chữ) và chuyển thẳng sang thu âm cục bộ/WAV.
             stopGeminiLiveSession();
-            return;
         }
 
         if (isRobotSpeaking) {
@@ -2118,11 +2115,10 @@
         }
 
         stopRobotSpeaking();
-
-        if (!isConfirmationFollowUp && !window.__disableGeminiLive) {
-            const liveStarted = await startGeminiLiveSession();
-            if (liveStarted) return;
-        }
+        // Khởi động trạng thái nghe ngay khi chạm. Không chờ CapTokenLive/WebSocket;
+        // iPhone Safari đi thẳng vào WAV recorder, Android/Chrome ưu tiên SpeechRecognition.
+        setRobotPose('listening', 'Đang bật micro...');
+        document.getElementById('robotSpeechText').textContent = 'Bé Phin AI đang bật micro...';
 
         const SpeechRec = !isIOSDevice ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
         if (SpeechRec && !window.__forceWavRecorder) {
@@ -2284,8 +2280,12 @@
         }
 
         isStartingVoice = true;
-        const silenceLimitMs = isConfirmationFollowUp ? 850 : 1050;
+        const silenceLimitMs = isConfirmationFollowUp ? 650 : 750;
         const maxRecordMs = isConfirmationFollowUp ? 5500 : 12000;
+        setRobotPose('listening', isConfirmationFollowUp ? 'Nói “Đúng”, hoặc đổi món...' : 'Đang bật micro...');
+        document.getElementById('robotSpeechText').textContent = isConfirmationFollowUp
+            ? 'Bé Phin AI đang chờ bạn xác nhận hoặc chỉnh sửa đơn...'
+            : 'Bé Phin AI đang bật micro...';
 
         try {
             micStream = await navigator.mediaDevices.getUserMedia({
@@ -2869,11 +2869,17 @@
         document.getElementById('robotSpeechText').innerHTML =
             `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nhắn: "${escapeRobotHtml(text)}"</small><span>Để Bé Phin AI kiểm tra giúp bạn nhé...</span>`;
 
-        if (!liveSessionActive && !window.__disableGeminiLive) {
+        // Tin nhắn được nhận diện từ micro đi thẳng tới endpoint xử lý thông thường,
+        // không mở/chờ WebSocket Live sau khi khách đã nói xong. Chat chữ vẫn có thể dùng Live.
+        if (fromVoice && liveSessionActive) {
+            stopGeminiLiveSession();
+        }
+
+        if (!fromVoice && !liveSessionActive && !window.__disableGeminiLive) {
             await startGeminiLiveSession(false);
         }
 
-        if (liveSessionActive && liveWs && liveWs.readyState === WebSocket.OPEN) {
+        if (!fromVoice && liveSessionActive && liveWs && liveWs.readyState === WebSocket.OPEN) {
             if (liveToolCallPending) {
                 document.getElementById('robotSpeechText').textContent = 'Bé Phin đang xử lý thao tác vừa rồi, bạn đợi một chút nhé!';
                 return;

@@ -644,10 +644,38 @@ namespace CoffeeAgent.Controllers
             return null;
         }
 
-        private async Task<string?> SynthesizeTtsBase64Async(string text)
+        private Task<string?> SynthesizeTtsBase64Async(string text)
         {
-            var bytes = await SynthesizeTtsWavBytesAsync(text);
-            return bytes != null ? Convert.ToBase64String(bytes) : null;
+            // Không gọi dịch vụ TTS mạng trong luồng hội thoại. Frontend sẽ đọc reply
+            // bằng speechSynthesis của thiết bị để API trả JSON ngay sau khi xử lý nghiệp vụ.
+            return Task.FromResult<string?>(null);
+        }
+
+        private static List<int> ReadSuggestedProductIds(JsonNode? node, int maxCount = 3)
+        {
+            var ids = new List<int>();
+            if (node is not JsonArray array) return ids;
+
+            foreach (var item in array)
+            {
+                int id = 0;
+                if (item is JsonValue value && value.TryGetValue<int>(out var intValue))
+                {
+                    id = intValue;
+                }
+                else if (item is JsonValue stringValue && stringValue.TryGetValue<string>(out var textValue))
+                {
+                    int.TryParse(textValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out id);
+                }
+
+                if (id > 0 && !ids.Contains(id))
+                {
+                    ids.Add(id);
+                    if (ids.Count >= maxCount) break;
+                }
+            }
+
+            return ids;
         }
 
         [HttpGet]
@@ -1666,19 +1694,26 @@ Nghe file âm thanh của khách kết hợp NGỮ CẢNH PHIÊN BÀN và THỰC
   ""ngan_sach"": 0,
   ""khau_vi"": """",
   ""noi_dung"": """",
+  ""suggested_ids"": [123, 456],
   ""reply"": ""câu trả lời tự nhiên, ấm áp, ngắn gọn (1-2 câu)""
 }}
 
 NGỮ CẢNH PHIÊN BÀN HIỆN TẠI:
 {sessionContext}
 
-QUY TẮC 5 CÔNG CỤ NGHIỆP VỤ:
+CÁC QUY TẮC PHÂN LOẠI YÊU CẦU:
 1. `confirm_yes`: Khi ĐƠN NHÁP đang có món và khách đồng ý xác nhận (đúng, vâng, ok, chốt, gửi đi, chuẩn...).
 2. `confirm_no`: Khi ĐƠN NHÁP đang có món và khách hủy toàn bộ (không, sai rồi, hủy đơn...).
 3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Nếu đang có đơn nháp và khách yêu cầu đổi size, số lượng, topping, ghi chú, thêm hoặc bỏ món thì BẮT BUỘC gọi `them_mon_vao_ban`, không được chọn `chat`. Chỉ được nói đã cập nhật sau khi công cụ trả kết quả thành công. Không bịa món ngoài thực đơn.
 4. `goi_y_mon`: Khi khách hỏi gợi ý theo ngân sách (VD: 'có 60 nghìn uống gì'), khẩu vị (ít ngọt, thanh mát, đậm cà phê), hoặc combo đồ uống + bánh. Điền ngan_sach (số tiền VND nếu có) và khau_vi.
 5. `tra_cuu_thuc_don`: Khi khách hỏi giá món, tình trạng đang bán, so sánh món, hoặc hỏi tiến độ đơn hàng đã đặt tại bàn ('đơn xong chưa', 'pha tới đâu rồi').
 6. `goi_nhan_vien`: Khi khách gọi phục vụ, xin thêm nước lọc, khăn giấy, thìa dĩa.
+
+QUY TẮC ĐỒNG BỘ GỢI Ý VỚI THỰC ĐƠN:
+- Nếu `tool` là `goi_y_mon` hoặc khách đang tra cứu/gợi ý các món trong thực đơn (không phải hỏi tiến độ đơn), hãy chọn từ 1 đến 3 `MaSanPham` CÓ THẬT trong THỰC ĐƠN và điền vào `suggested_ids` dưới dạng mảng số nguyên.
+- `reply` chỉ được nhắc đến đúng tên các món có trong `suggested_ids`; không tự nghĩ tên món, không nêu món khác.
+- Nếu khách hỏi tiến độ đơn hàng thì `suggested_ids` phải là [] vì không gợi ý món.
+- Nếu không có món phù hợp hoặc không chắc mã sản phẩm, trả `suggested_ids`: [] và không tự bịa món.
 7. `yeu_cau_thanh_toan`: Khi khách yêu cầu tính tiền / thanh toán.
 8. Nếu âm thanh không có tiếng người nói rõ: transcript="""", tool=""chat"".
 
@@ -1974,28 +2009,127 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 if (toolName == "goi_y_mon" || toolName == "tra_cuu_thuc_don")
                 {
                     var suggested = new List<object>();
+                    string tuKhoa = ai?["tu_khoa"]?.GetValue<string>() ?? "";
+                    string rawTaste = ai?["khau_vi"]?.GetValue<string>() ?? "";
+                    string normalizedTaste = NormalizeProductText(rawTaste);
+                    bool explicitlyWantsFood = new[] { "combo", "banh", "do an", "an vat", "snack" }
+                        .Any(term => normalizedTaste.Contains(term) || normalizedTranscript.Contains(term));
+                    string effectiveTaste = explicitlyWantsFood && !normalizedTaste.Contains("do an")
+                        ? (rawTaste + " do an").Trim()
+                        : rawTaste;
                     var toolArgs = new JsonObject
                     {
-                        ["tu_khoa"] = ai?["tu_khoa"]?.GetValue<string>() ?? "",
+                        ["tu_khoa"] = tuKhoa,
                         ["ngan_sach"] = ai?["ngan_sach"]?.GetValue<decimal>() ?? 0m,
-                        ["khau_vi"] = ai?["khau_vi"]?.GetValue<string>() ?? ""
+                        ["khau_vi"] = effectiveTaste
                     };
 
-                    var exec = toolName == "goi_y_mon"
-                        ? ToolGoiYMon(toolArgs, resolvedMaBan, sanPhams, suggested)
-                        : await ToolTraCuuThucDon(toolArgs, resolvedMaBan, sanPhams, suggested);
+                    string normalizedKeyword = NormalizeProductText(tuKhoa);
+                    bool isOrderStatusQuery = normalizedKeyword.Contains("don hang") ||
+                                              normalizedKeyword.Contains("pha che") ||
+                                              normalizedKeyword.Contains("xong chua") ||
+                                              normalizedKeyword.Contains("trang thai") ||
+                                              normalizedTranscript.Contains("don xong chua") ||
+                                              normalizedTranscript.Contains("don hang") ||
+                                              normalizedTranscript.Contains("pha toi dau");
 
-                    string finalSuggestReply = !string.IsNullOrWhiteSpace(reply)
-                        ? reply
-                        : BuildVoiceToolReply(exec.Action, exec.Result, tenBan);
+                    // Ưu tiên MaSanPham AI chọn, nhưng luôn đối chiếu lại với danh sách sản phẩm
+                    // thực tế trong CSDL. Không dùng tên món do AI tự sinh để dựng thẻ.
+                    var aiSuggestedIds = isOrderStatusQuery
+                        ? new List<int>()
+                        : ReadSuggestedProductIds(ai?["suggested_ids"], 3);
+                    decimal requestedBudget = ai?["ngan_sach"]?.GetValue<decimal>() ?? 0m;
+                    var matchedProducts = aiSuggestedIds
+                        .Select(id => sanPhams.FirstOrDefault(sp => sp.MaSanPham == id))
+                        .Where(sp => sp != null)
+                        .Cast<SanPham>()
+                        .Where(sp => requestedBudget <= 0 || sp.DonGia <= requestedBudget)
+                        .Where(sp => toolName != "goi_y_mon" || explicitlyWantsFood ||
+                            (!LaMonAn(sp) && !NormalizeProductText(sp.TenSanPham).Contains("huong duong")))
+                        .ToList();
+
+                    string execAction = "SUGGEST_ITEMS";
+                    if (matchedProducts.Count == 0)
+                    {
+                        var exec = toolName == "goi_y_mon"
+                            ? ToolGoiYMon(toolArgs, resolvedMaBan, sanPhams, suggested)
+                            : await ToolTraCuuThucDon(toolArgs, resolvedMaBan, sanPhams, suggested);
+                        execAction = exec.Action;
+
+                        // Fallback cũng lấy ID từ kết quả backend rồi truy ngược lại CSDL,
+                        // bảo đảm câu trả lời và danh sách thẻ luôn dùng cùng một nguồn dữ liệu.
+                        var fallbackIdsNode = JsonSerializer.SerializeToNode(suggested);
+                        if (fallbackIdsNode is JsonArray fallbackArray)
+                        {
+                            var fallbackIds = new List<int>();
+                            foreach (var item in fallbackArray)
+                            {
+                                if (item is JsonObject obj && obj["maSanPham"] is JsonValue idValue &&
+                                    idValue.TryGetValue<int>(out int productId) && productId > 0 &&
+                                    !fallbackIds.Contains(productId))
+                                {
+                                    fallbackIds.Add(productId);
+                                    if (fallbackIds.Count >= 3) break;
+                                }
+                            }
+
+                            matchedProducts = fallbackIds
+                                .Select(id => sanPhams.FirstOrDefault(sp => sp.MaSanPham == id))
+                                .Where(sp => sp != null)
+                                .Cast<SanPham>()
+                                .ToList();
+                        }
+                    }
+
+                    string finalSuggestReply;
+                    if (matchedProducts.Count > 0)
+                    {
+                        var session = GetOrCreateSession(resolvedMaBan);
+                        lock (session)
+                        {
+                            session.LastSuggestedProductIds = matchedProducts.Select(sp => sp.MaSanPham).ToList();
+                        }
+
+                        suggested.Clear();
+                        foreach (var sp in matchedProducts)
+                        {
+                            bool isFood = LaMonAn(sp);
+                            suggested.Add(new
+                            {
+                                maSanPham = sp.MaSanPham,
+                                tenSanPham = sp.TenSanPham,
+                                giaBan = sp.DonGia,
+                                hinhAnh = ResolveApiImage(sp.HinhAnh),
+                                size = isFood ? "" : "M",
+                                ghiChu = isFood ? "Phục vụ ngay" : "Đường thường, Đá thường"
+                            });
+                        }
+
+                        // Dùng tên và giá từ CSDL để tránh trường hợp lời AI nêu món A
+                        // nhưng giao diện lại hiển thị các món B, C.
+                        string productSummary = string.Join(", ", matchedProducts.Select(sp =>
+                            $"{sp.TenSanPham} ({sp.DonGia.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))}đ)"));
+                        finalSuggestReply = matchedProducts.Count == 1
+                            ? $"Dạ, món phù hợp là {productSummary}. Bạn muốn mình thêm món này vào đơn không ạ?"
+                            : $"Dạ, mình gợi ý bạn thử {productSummary}. Bạn muốn chọn món nào để mình thêm vào đơn ạ?";
+                        execAction = "SUGGEST_ITEMS";
+                    }
+                    else
+                    {
+                        // Truy vấn tiến độ được giữ câu trả lời nghiệp vụ; còn truy vấn món
+                        // không có sản phẩm hợp lệ thì không dùng lại lời AI có thể đang nêu món bịa.
+                        finalSuggestReply = isOrderStatusQuery && !string.IsNullOrWhiteSpace(reply)
+                            ? reply
+                            : "Dạ mình chưa tìm thấy món phù hợp trong thực đơn đang bán. Bạn cho mình biết tên món, khẩu vị hoặc mức giá mong muốn nhé!";
+                    }
+
                     AppendSessionTurn(resolvedMaBan, "assistant", finalSuggestReply);
-
                     return Ok(new
                     {
                         transcript = transcript,
                         reply = finalSuggestReply,
-                        audioBase64 = await SynthesizeTtsBase64Async(finalSuggestReply),
-                        action = exec.Action,
+                        audioBase64 = (string?)null,
+                        action = execAction,
                         shouldListenNext = false,
                         suggestedItems = suggested
                     });
@@ -2626,9 +2760,18 @@ THỰC ĐƠN ĐANG BÁN:
                 query = query.Where(s => s.DonGia <= budget);
             }
 
-            bool wantCombo = khauVi.Contains("combo") || khauVi.Contains("banh") || khauVi.Contains("an kem");
+            bool wantCombo = khauVi.Contains("combo") || khauVi.Contains("banh") || khauVi.Contains("an kem") ||
+                             khauVi.Contains("do an") || khauVi.Contains("an vat") || khauVi.Contains("snack");
             bool wantLightSweet = khauVi.Contains("it ngot") || khauVi.Contains("thanh") || khauVi.Contains("tra");
             bool wantCoffee = khauVi.Contains("ca phe") || khauVi.Contains("tinh tao") || khauVi.Contains("sua");
+
+            // Mặc định chỉ gợi ý đồ uống. Đồ ăn vặt như hướng dương chỉ xuất hiện
+            // khi khách chủ động hỏi bánh, đồ ăn, ăn vặt hoặc combo.
+            if (!wantCombo)
+            {
+                query = query.Where(s => !LaMonAn(s) &&
+                    !NormalizeProductText(s.TenSanPham).Contains("huong duong"));
+            }
 
             var ranked = query
                 .OrderByDescending(s =>
@@ -2640,13 +2783,22 @@ THỰC ĐƠN ĐANG BÁN:
                     if (wantCombo && LaMonAn(s)) score += 2;
                     return score;
                 })
-                .ThenBy(s => s.DonGia)
+                .ThenByDescending(s => s.DonGia)
                 .Take(3)
                 .ToList();
 
             if (!ranked.Any())
             {
-                ranked = sanPhams.OrderBy(s => s.DonGia).Take(3).ToList();
+                IEnumerable<SanPham> fallbackQuery = sanPhams;
+                if (!wantCombo)
+                {
+                    fallbackQuery = fallbackQuery.Where(s => !LaMonAn(s) &&
+                        !NormalizeProductText(s.TenSanPham).Contains("huong duong"));
+                }
+                if (budget > 0)
+                    fallbackQuery = fallbackQuery.Where(s => s.DonGia <= budget);
+
+                ranked = fallbackQuery.OrderByDescending(s => s.DonGia).Take(3).ToList();
             }
 
             var session = GetOrCreateSession(maBan);
