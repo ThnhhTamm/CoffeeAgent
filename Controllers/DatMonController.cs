@@ -42,7 +42,23 @@ namespace CoffeeAgent.Controllers
             public decimal TongTienDuKien => Items.Sum(i => i.DonGia * i.SoLuong);
         }
 
+        private sealed class ChatTurn
+        {
+            public string Role { get; set; } = "user";
+            public string Text { get; set; } = "";
+            public DateTime Timestamp { get; set; } = DateTime.UtcNow;
+        }
+
+        private sealed class TableConversationSession
+        {
+            public int MaBan { get; set; }
+            public List<ChatTurn> History { get; } = new();
+            public List<int> LastSuggestedProductIds { get; set; } = new();
+            public DateTime LastUpdatedUtc { get; set; } = DateTime.UtcNow;
+        }
+
         private static readonly ConcurrentDictionary<string, PendingRobotOrder> PendingRobotOrders = new();
+        private static readonly ConcurrentDictionary<int, TableConversationSession> TableSessions = new();
 
         public DatMonController(
             AppDbContext context,
@@ -89,6 +105,101 @@ namespace CoffeeAgent.Controllers
             }
         }
 
+        private static TableConversationSession GetOrCreateSession(int maBan)
+        {
+            foreach (var oldKey in TableSessions
+                .Where(x => (DateTime.UtcNow - x.Value.LastUpdatedUtc).TotalMinutes > 20)
+                .Select(x => x.Key)
+                .ToList())
+            {
+                TableSessions.TryRemove(oldKey, out _);
+            }
+
+            var session = TableSessions.GetOrAdd(maBan, id => new TableConversationSession { MaBan = id });
+            if ((DateTime.UtcNow - session.LastUpdatedUtc).TotalMinutes > 20)
+            {
+                lock (session)
+                {
+                    session.History.Clear();
+                    session.LastSuggestedProductIds.Clear();
+                }
+            }
+            session.LastUpdatedUtc = DateTime.UtcNow;
+            return session;
+        }
+
+        private static void AppendSessionTurn(int maBan, string role, string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            var session = GetOrCreateSession(maBan);
+            lock (session)
+            {
+                session.History.Add(new ChatTurn
+                {
+                    Role = role,
+                    Text = text.Trim(),
+                    Timestamp = DateTime.UtcNow
+                });
+                while (session.History.Count > 10)
+                    session.History.RemoveAt(0);
+                session.LastUpdatedUtc = DateTime.UtcNow;
+            }
+        }
+
+        private static string BuildSessionContextSummary(int maBan, List<SanPham> sanPhams, PendingRobotOrder? draft)
+        {
+            var session = GetOrCreateSession(maBan);
+            var sb = new StringBuilder();
+
+            lock (session)
+            {
+                if (session.LastSuggestedProductIds.Count > 0)
+                {
+                    var suggestedNames = session.LastSuggestedProductIds
+                        .Select((id, idx) =>
+                        {
+                            var sp = sanPhams.FirstOrDefault(p => p.MaSanPham == id);
+                            return sp != null ? $"Lựa chọn {idx + 1}: MaSanPham={sp.MaSanPham} ({sp.TenSanPham} - {sp.DonGia:0}đ)" : null;
+                        })
+                        .Where(x => x != null)
+                        .ToList();
+
+                    if (suggestedNames.Count > 0)
+                    {
+                        sb.AppendLine("MÓN BÉ PHIN VỪA GỢI Ý Ở LƯỢT TRƯỚC:");
+                        foreach (var line in suggestedNames) sb.AppendLine("- " + line);
+                    }
+                }
+
+                if (draft != null && draft.Items.Count > 0)
+                {
+                    sb.AppendLine("ĐƠN NHÁP ĐANG CHỜ KHÁCH XÁC NHẬN:");
+                    foreach (var it in draft.Items)
+                    {
+                        string sz = string.IsNullOrWhiteSpace(it.Size) ? "" : $", Size {it.Size}";
+                        sb.AppendLine($"- MaSanPham={it.MaSanPham} | {it.SoLuong} x {it.TenSanPham}{sz} | Ghi chú: {it.GhiChu} | Đơn giá: {it.DonGia:0}đ");
+                    }
+                    sb.AppendLine($"Tổng tạm tính đơn nháp: {draft.TongTienDuKien:0}đ");
+                }
+                else
+                {
+                    sb.AppendLine("ĐƠN NHÁP HIỆN TẠI: Chưa có món nào.");
+                }
+
+                if (session.History.Count > 0)
+                {
+                    sb.AppendLine("LỊCH SỬ HỘI THOẠI GẦN ĐÂY:");
+                    foreach (var turn in session.History.TakeLast(6))
+                    {
+                        string speaker = turn.Role == "user" ? "Khách" : "Bé Phin AI";
+                        sb.AppendLine($"{speaker}: {turn.Text}");
+                    }
+                }
+            }
+
+            return sb.ToString();
+        }
+
         private static bool IsWavFile(byte[] data)
         {
             return data.Length >= 44 &&
@@ -129,7 +240,7 @@ namespace CoffeeAgent.Controllers
 
             return Regex.IsMatch(
                 norm,
-                @"^(dung|dung roi|da dung|da dung roi|ok|okay|oke|duoc|chot|chot don|gui|gui di|gui luon|len don|u|vang|da vang|chuan|chuan roi|chinh xac)$");
+                @"^(dung|dung roi|da dung|da dung roi|ok|okay|oke|duoc|chot|chot don|xac nhan|xac nhan don|gui|gui di|gui luon|gui xuong quay|len don|u|vang|da vang|chuan|chuan roi|chinh xac)$");
         }
 
         private static bool IsNegativeSpeech(string text)
@@ -139,7 +250,7 @@ namespace CoffeeAgent.Controllers
 
             return Regex.IsMatch(
                 norm,
-                @"^(khong|khong dung|khong phai|sai|sai roi|chua dung|huy|bo|doi lai|noi lai|nham roi)$");
+                @"^(khong|khong dung|khong phai|sai|sai roi|chua dung|huy|huy don|bo|doi lai|noi lai|nham roi)$");
         }
 
         private static int ParseVietnameseQuantity(string prefix)
@@ -339,7 +450,7 @@ namespace CoffeeAgent.Controllers
                 "ORDER_CONFIRMATION_REQUIRED" => BuildOrderConfirmationReply(node, tenBan),
                 "STAFF_CALLED" => $"Dạ vâng, mình đã báo nhân viên phục vụ đến {tenBan ?? "bàn của bạn"} ngay rồi ạ!",
                 "OPEN_PAYMENT" => "Dạ vâng, mình đã gửi yêu cầu thanh toán tới thu ngân rồi ạ. Bạn đợi nhân viên hỗ trợ trong giây lát nhé!",
-                "SUGGEST_ITEMS" => "Dạ, quán mình có mấy món này rất được ưa chuộng. Bạn xem gợi ý bên dưới hoặc nói tên món mình thích để mình lên đơn nhé!",
+                "SUGGEST_ITEMS" => "Dạ, quán mình có mấy món này rất hợp với nhu cầu của bạn. Bạn xem gợi ý bên dưới hoặc nói tên món để mình lên đơn nhé!",
                 _ => "Dạ, mình đã tiếp nhận yêu cầu của bạn. Bạn cần mình hỗ trợ thêm gì không ạ?"
             };
         }
@@ -348,6 +459,8 @@ namespace CoffeeAgent.Controllers
         {
             string tableText = string.IsNullOrWhiteSpace(tenBan) ? "" : $" cho {tenBan}";
             var itemsArray = node?["items"]?.AsArray();
+            decimal total = node?["tongTienDuKien"]?.GetValue<decimal>() ?? 0m;
+            string totalText = total > 0 ? $", tạm tính {total:N0}đ" : "";
 
             if (itemsArray != null && itemsArray.Count > 1)
             {
@@ -366,7 +479,7 @@ namespace CoffeeAgent.Controllers
                     return $"{qty} {itemName}{szTxt}";
                 });
 
-                return $"Dạ Bé Phin đã thêm {string.Join(", ", summaryParts)} vào bản nháp{tableText} rồi ạ. Đúng các món này để mình gửi xuống quầy luôn bạn nhé?";
+                return $"Dạ đơn nháp{tableText} hiện có {string.Join(", ", summaryParts)}{totalText}. Đúng các món này để mình gửi xuống quầy luôn bạn nhé?";
             }
 
             string name = node?["tenSanPham"]?.GetValue<string>() ?? "món bạn chọn";
@@ -383,7 +496,7 @@ namespace CoffeeAgent.Controllers
             };
             string noteText = string.IsNullOrWhiteSpace(note) ? "" : $", {note}";
 
-            return $"Dạ Bé Phin đã thêm {quantity} {name}{sizeText}{noteText} vào bản nháp{tableText} rồi ạ. Đúng món này để mình gửi xuống quầy luôn bạn nhé?";
+            return $"Dạ Bé Phin đã tạo đơn nháp {quantity} {name}{sizeText}{noteText}{tableText}{totalText}. Đúng món này để mình gửi xuống quầy luôn bạn nhé?";
         }
 
         private static string BuildOrderAddedReply(JsonNode? node, string? tenBan = null)
@@ -528,7 +641,7 @@ namespace CoffeeAgent.Controllers
             return Ok(new { success = true, maHoaDon = hoaDon.MaHoaDon, tongTien = hoaDon.TongTien });
         }
 
-        // 3. API AI AGENT ROBOT BARISTA (Tin nhắn văn bản + khớp nhanh 1 hoặc nhiều món tức thì)
+        // 3. API AI AGENT BARISTA ĐA LƯỢT (Tin nhắn văn bản + Bộ nhớ ngữ cảnh phiên bàn)
         [HttpPost]
         public async Task<IActionResult> TuVanRobot([FromBody] RobotChatRequest req)
         {
@@ -552,18 +665,21 @@ namespace CoffeeAgent.Controllers
             string tenBanHienThi = ban?.TenBan ?? $"Bàn {maBan:D2}";
 
             var sanPhams = await GetCachedMenuAsync();
-
             var pendingDraft = GetActivePendingOrderForTable(maBan);
+
             if (pendingDraft != null)
             {
                 if (IsAffirmativeSpeech(msg))
                 {
+                    AppendSessionTurn(maBan, "user", msg);
                     return await ThucThiChotDonBanNhap(pendingDraft, sanPhams, msg);
                 }
                 if (IsNegativeSpeech(msg))
                 {
+                    AppendSessionTurn(maBan, "user", msg);
                     ClearPendingOrdersForTable(maBan);
-                    string cancelReply = "Dạ không sao ạ, mình đã hủy món vừa rồi. Bạn muốn đổi sang món gì thì nói hoặc nhắn lại giúp mình nhé!";
+                    string cancelReply = "Dạ không sao ạ, mình đã hủy bản nháp vừa rồi. Bạn muốn đổi sang món gì thì nói hoặc nhắn lại giúp mình nhé!";
+                    AppendSessionTurn(maBan, "assistant", cancelReply);
                     return Ok(new
                     {
                         transcript = msg,
@@ -577,18 +693,27 @@ namespace CoffeeAgent.Controllers
                 }
             }
 
+            // Khớp nhanh khi khách gọi thẳng tên món mới (không phải câu sửa đơn nháp hay câu hỏi)
             string normMsg = NormalizeProductText(msg);
+            bool isModificationOrContext = normMsg.Contains("doi ") || normMsg.Contains("sua ") ||
+                                           normMsg.Contains("bo ") || normMsg.Contains("xoa ") ||
+                                           normMsg.Contains("vua roi") || normMsg.Contains("mon do") ||
+                                           normMsg.Contains("thu ") || normMsg.Contains("nua");
             bool isQuestionOrSuggest = normMsg.Contains("goi y") || normMsg.Contains("tu van") ||
                                        normMsg.Contains("co gi") || normMsg.Contains("menu") ||
-                                       normMsg.Contains("bao nhieu") || normMsg.Contains("gia");
+                                       normMsg.Contains("bao nhieu") || normMsg.Contains("gia") ||
+                                       normMsg.Contains("ngan sach") || normMsg.Contains("it ngot") ||
+                                       normMsg.Contains("don hang") || normMsg.Contains("xong chua");
 
-            if (!isQuestionOrSuggest)
+            if (!isQuestionOrSuggest && !isModificationOrContext && pendingDraft == null)
             {
                 var extractedItems = ExtractOrderedItems(msg, sanPhams);
                 if (extractedItems.Count > 0)
                 {
-                    var fastExec = TaoDonChoXacNhanNhieuMon(extractedItems, maBan);
+                    AppendSessionTurn(maBan, "user", msg);
+                    var fastExec = TaoDonChoXacNhanNhieuMon(extractedItems, maBan, mergeWithExisting: false);
                     string fastReply = BuildVoiceToolReply(fastExec.Action, fastExec.Result, tenBanHienThi);
+                    AppendSessionTurn(maBan, "assistant", fastReply);
                     var pendingNode = JsonNode.Parse(JsonSerializer.Serialize(fastExec.Result));
                     return Ok(new
                     {
@@ -739,6 +864,7 @@ namespace CoffeeAgent.Controllers
             };
 
             string replyText = BuildVoiceToolReply("ORDER_ADDED", orderResult, tenBan);
+            AppendSessionTurn(removedDraft.MaBan, "assistant", replyText);
 
             return Ok(new
             {
@@ -764,6 +890,8 @@ namespace CoffeeAgent.Controllers
             }
 
             string replyText = "Dạ không sao ạ, mình chưa thêm món vào đơn. Bạn nói lại món muốn gọi giúp mình nhé!";
+            if (req != null) AppendSessionTurn(req.MaBan, "assistant", replyText);
+
             return Ok(new
             {
                 success = true,
@@ -775,7 +903,7 @@ namespace CoffeeAgent.Controllers
             });
         }
 
-        // XỬ LÝ GIỌNG NÓI WAV (HỖ TRỢ GỌI 1 HOẶC NHIỀU MÓN + PHÁT AUDIO TRÊN iPHONE)
+        // XỬ LÝ GIỌNG NÓI WAV ĐA LƯỢT VỚI NGỮ CẢNH PHIÊN BÀN
         [HttpPost]
         [RequestSizeLimit(12 * 1024 * 1024)]
         public async Task<IActionResult> TuVanRobotGiongNoi(
@@ -840,16 +968,17 @@ namespace CoffeeAgent.Controllers
                 }
 
                 var existingDraft = GetActivePendingOrderForTable(resolvedMaBan);
-                bool hasPending = existingDraft != null;
+                string sessionContext = BuildSessionContextSummary(resolvedMaBan, sanPhams, existingDraft);
 
                 string menuCompact = string.Join("\n", sanPhams.Select(s =>
-                    $"{s.MaSanPham}|{s.TenSanPham}|{(LaMonAn(s) ? "Food" : "Drink")}|{s.DonGia:0}"));
+                    $"{s.MaSanPham}|{s.TenSanPham}|{s.DanhMuc?.TenDanhMuc}|{(LaMonAn(s) ? "Food" : "Drink")}|{s.DonGia:0}"));
 
-                string singleStepPrompt = $@"Bạn là Bé Phin AI – trợ lý đặt món thông minh và dễ thương tại {tenBan}.
-Nghe file âm thanh của khách và trả về DUY NHẤT 1 JSON hợp lệ (không markdown):
+                string singleStepPrompt = $@"Bạn là Bé Phin AI – nhân viên Barista ảo thông minh, bán hàng tinh tế tại {tenBan} (CoffeeHub).
+Nghe file âm thanh của khách kết hợp NGỮ CẢNH PHIÊN BÀN và THỰC ĐƠN để trả về DUY NHẤT 1 JSON hợp lệ (không markdown):
 {{
   ""transcript"": ""câu khách vừa nói bằng tiếng Việt"",
-  ""intent"": ""ORDER | CONFIRM_YES | CONFIRM_NO | SUGGEST | STAFF | PAYMENT | CHAT"",
+  ""tool"": ""tra_cuu_thuc_don | goi_y_mon | them_mon_vao_ban | goi_nhan_vien | yeu_cau_thanh_toan | confirm_yes | confirm_no | chat"",
+  ""draft_mode"": ""replace | append | update | remove"",
   ""items"": [
     {{
       ""ma_san_pham"": 0,
@@ -858,24 +987,27 @@ Nghe file âm thanh của khách và trả về DUY NHẤT 1 JSON hợp lệ (kh
       ""ghi_chu"": """"
     }}
   ],
-  ""ma_san_pham"": 0,
-  ""so_luong"": 1,
-  ""size"": ""M"",
-  ""ghi_chu"": """",
   ""tu_khoa"": """",
+  ""ngan_sach"": 0,
+  ""khau_vi"": """",
   ""noi_dung"": """",
-  ""reply"": ""câu trả lời ngắn gọn, ấm áp dưới 22 từ""
+  ""reply"": ""câu trả lời tự nhiên, ấm áp, ngắn gọn (1-2 câu)""
 }}
-Quy tắc:
-1. Trạng thái bàn hiện tại: {(hasPending ? $"ĐANG CHỜ KHÁCH XÁC NHẬN ĐƠN '{string.Join(", ", existingDraft!.Items.Select(x => $"{x.SoLuong} {x.TenSanPham}"))}'" : "CHƯA CÓ ĐƠN NHÁP")}.
-2. Nếu đang chờ xác nhận và khách nói đồng ý (đúng, vâng, ok, chốt, gửi đi, chuẩn...): intent=""CONFIRM_YES"".
-3. Nếu đang chờ xác nhận và khách từ chối/đổi ý (không, sai rồi, đổi lại...): intent=""CONFIRM_NO"".
-4. Nếu khách gọi 1 hoặc NHIỀU món có trong thực đơn (VD: 'một bạc xỉu một ly cà phê đen một ly trà đào cam sả'): intent=""ORDER"", liệt kê TẤT CẢ các món khách gọi vào mảng ""items"" với đúng ma_san_pham, so_luong, size (S/M/L, để trống nếu là Food), ghi_chu riêng của từng món. Không bịa món ngoài thực đơn.
-5. Nếu khách xin gợi ý món: intent=""SUGGEST"", tu_khoa phù hợp.
-6. Nếu khách gọi nhân viên/xin nước/khăn: intent=""STAFF"", noi_dung yêu cầu.
-7. Nếu khách đòi tính tiền/thanh toán: intent=""PAYMENT"".
-8. Nếu âm thanh không có tiếng người nói rõ: transcript="""", intent=""CHAT"".
-Thực đơn (MaSanPham|Ten|Loai|Gia):
+
+NGỮ CẢNH PHIÊN BÀN HIỆN TẠI:
+{sessionContext}
+
+QUY TẮC 5 CÔNG CỤ NGHIỆP VỤ:
+1. `confirm_yes`: Khi ĐƠN NHÁP đang có món và khách đồng ý xác nhận (đúng, vâng, ok, chốt, gửi đi, chuẩn...).
+2. `confirm_no`: Khi ĐƠN NHÁP đang có món và khách hủy toàn bộ (không, sai rồi, hủy đơn...).
+3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Không bịa món ngoài thực đơn.
+4. `goi_y_mon`: Khi khách hỏi gợi ý theo ngân sách (VD: 'có 60 nghìn uống gì'), khẩu vị (ít ngọt, thanh mát, đậm cà phê), hoặc combo đồ uống + bánh. Điền ngan_sach (số tiền VND nếu có) và khau_vi.
+5. `tra_cuu_thuc_don`: Khi khách hỏi giá món, tình trạng đang bán, so sánh món, hoặc hỏi tiến độ đơn hàng đã đặt tại bàn ('đơn xong chưa', 'pha tới đâu rồi').
+6. `goi_nhan_vien`: Khi khách gọi phục vụ, xin thêm nước lọc, khăn giấy, thìa dĩa.
+7. `yeu_cau_thanh_toan`: Khi khách yêu cầu tính tiền / thanh toán.
+8. Nếu âm thanh không có tiếng người nói rõ: transcript="""", tool=""chat"".
+
+THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 {menuCompact}";
 
                 string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={Uri.EscapeDataString(apiKey)}";
@@ -903,7 +1035,7 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                     },
                     ["generationConfig"] = new JsonObject
                     {
-                        ["temperature"] = 0.1,
+                        ["temperature"] = 0.15,
                         ["responseMimeType"] = "application/json"
                     }
                 };
@@ -915,7 +1047,7 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 string rawBody = await res.Content.ReadAsStringAsync();
                 if (!res.IsSuccessStatusCode)
                 {
-                    _logger.LogWarning("Gemini single-step voice HTTP {Status}: {Body}", (int)res.StatusCode, rawBody);
+                    _logger.LogWarning("Gemini voice HTTP {Status}: {Body}", (int)res.StatusCode, rawBody);
                     string errReply = "Dạ đường truyền tới trợ lý đang hơi chậm. Bạn thử nói lại giúp mình nhé!";
                     return Ok(new
                     {
@@ -933,13 +1065,14 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 var ai = JsonNode.Parse(jsonText);
 
                 string transcript = (ai?["transcript"]?.GetValue<string>() ?? "").Trim();
-                string intent = (ai?["intent"]?.GetValue<string>() ?? "CHAT").Trim().ToUpperInvariant();
-                string reply = (ai?["reply"]?.GetValue<string>() ?? "").Trim();
+                string toolName = (ai?["tool"]?.GetValue<string>() ?? "chat").Trim().ToLowerInvariant();
+                string draftMode = (ai?["draft_mode"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
+                string reply = Regex.Replace((ai?["reply"]?.GetValue<string>() ?? "").Trim(), @"[*#_`]", "");
 
                 if (string.IsNullOrWhiteSpace(transcript))
                 {
                     string unclearReply = existingDraft != null
-                        ? $"Mình chưa nghe rõ câu trả lời. Nếu đúng đơn vừa rồi thì bạn nói Đúng giúp mình nhé!"
+                        ? "Mình chưa nghe rõ câu trả lời. Nếu đúng đơn vừa rồi thì bạn nói Đúng giúp mình nhé!"
                         : "Dạ mình chưa nghe rõ lời bạn. Bạn nói gần micro hơn và thử lại nhé!";
                     return Ok(new
                     {
@@ -952,15 +1085,18 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                     });
                 }
 
-                if (existingDraft != null && (intent == "CONFIRM_YES" || IsAffirmativeSpeech(transcript)))
+                AppendSessionTurn(resolvedMaBan, "user", transcript);
+
+                if (existingDraft != null && (toolName == "confirm_yes" || IsAffirmativeSpeech(transcript)))
                 {
                     return await ThucThiChotDonBanNhap(existingDraft, sanPhams, transcript);
                 }
 
-                if (existingDraft != null && (intent == "CONFIRM_NO" || IsNegativeSpeech(transcript)))
+                if (existingDraft != null && (toolName == "confirm_no" || IsNegativeSpeech(transcript)))
                 {
                     ClearPendingOrdersForTable(resolvedMaBan);
-                    string cancelReply = "Dạ không sao ạ, mình đã hủy món vừa rồi. Bạn muốn gọi món gì thì nói lại giúp mình nhé!";
+                    string cancelReply = "Dạ không sao ạ, mình đã hủy đơn nháp vừa rồi. Bạn muốn gọi món gì thì nói lại giúp mình nhé!";
+                    AppendSessionTurn(resolvedMaBan, "assistant", cancelReply);
                     return Ok(new
                     {
                         transcript = transcript,
@@ -973,149 +1109,96 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                     });
                 }
 
-                if (existingDraft == null && (intent == "CONFIRM_YES" || IsAffirmativeSpeech(transcript)))
+                if (toolName == "them_mon_vao_ban")
                 {
-                    string noPendingReply = "Dạ hiện chưa có món nào đang chờ xác nhận. Bạn nói tên món muốn gọi giúp mình nhé!";
-                    return Ok(new
+                    var parsedItems = ParseAiOrderItems(ai?["items"]?.AsArray(), sanPhams);
+                    if (parsedItems.Count == 0 && draftMode != "remove")
                     {
-                        transcript = transcript,
-                        reply = noPendingReply,
-                        audioBase64 = await SynthesizeTtsBase64Async(noPendingReply),
-                        action = "NONE",
-                        shouldListenNext = true,
-                        suggestedItems = Array.Empty<object>()
-                    });
-                }
-
-                var extractedFromTranscript = ExtractOrderedItems(transcript, sanPhams);
-
-                if (intent == "ORDER" || extractedFromTranscript.Count > 0)
-                {
-                    var finalItems = new List<PendingOrderItem>();
-
-                    if (extractedFromTranscript.Count > 0)
-                    {
-                        finalItems.AddRange(extractedFromTranscript);
-                    }
-                    else
-                    {
-                        var aiItemsArray = ai?["items"]?.AsArray();
-                        if (aiItemsArray != null && aiItemsArray.Count > 0)
-                        {
-                            foreach (var itemNode in aiItemsArray)
-                            {
-                                int itemMaSp = itemNode?["ma_san_pham"]?.GetValue<int>() ?? 0;
-                                int itemQty = Math.Clamp(itemNode?["so_luong"]?.GetValue<int>() ?? 1, 1, 20);
-                                var sp = sanPhams.FirstOrDefault(s => s.MaSanPham == itemMaSp);
-                                if (sp == null || !TranscriptClearlyNamesProduct(transcript, sp, sanPhams))
-                                    continue;
-
-                                bool isFood = LaMonAn(sp);
-                                string sz = isFood ? "" : (itemNode?["size"]?.GetValue<string>() ?? "M").Trim().ToUpperInvariant();
-                                if (!isFood && sz is not ("S" or "M" or "L")) sz = "M";
-                                string rawNt = (itemNode?["ghi_chu"]?.GetValue<string>() ?? "").Trim();
-                                string note = isFood
-                                    ? (string.IsNullOrWhiteSpace(rawNt) ? "Phục vụ ngay" : rawNt)
-                                    : (string.IsNullOrWhiteSpace(rawNt) ? "Đường thường, Đá thường" : rawNt);
-
-                                finalItems.Add(new PendingOrderItem
-                                {
-                                    MaSanPham = sp.MaSanPham,
-                                    TenSanPham = sp.TenSanPham,
-                                    Size = sz,
-                                    SoLuong = itemQty,
-                                    DonGia = sp.DonGia + ((!isFood && sz == "L") ? 10000m : 0m),
-                                    GhiChu = note
-                                });
-                            }
-                        }
-
-                        if (finalItems.Count == 0)
-                        {
-                            var args = new JsonObject
-                            {
-                                ["ma_san_pham"] = ai?["ma_san_pham"]?.GetValue<int>() ?? 0,
-                                ["so_luong"] = ai?["so_luong"]?.GetValue<int>() ?? 1,
-                                ["size"] = ai?["size"]?.GetValue<string>() ?? "M",
-                                ["ghi_chu"] = ai?["ghi_chu"]?.GetValue<string>() ?? ""
-                            };
-                            var singleExec = ToolTaoDonChoXacNhan(args, resolvedMaBan, sanPhams, transcript, isVoiceInput: true);
-                            string singleReply = BuildVoiceToolReply(singleExec.Action, singleExec.Result, tenBan);
-                            JsonNode? singlePendingNode = singleExec.Action == "ORDER_CONFIRMATION_REQUIRED"
-                                ? JsonNode.Parse(JsonSerializer.Serialize(singleExec.Result))
-                                : null;
-
-                            return Ok(new
-                            {
-                                transcript = transcript,
-                                reply = singleReply,
-                                audioBase64 = await SynthesizeTtsBase64Async(singleReply),
-                                action = singleExec.Action,
-                                shouldListenNext = singleExec.Action == "ORDER_CONFIRMATION_REQUIRED",
-                                suggestedItems = Array.Empty<object>(),
-                                pendingOrder = singlePendingNode
-                            });
-                        }
+                        parsedItems = ExtractOrderedItems(transcript, sanPhams);
                     }
 
-                    var multiExec = TaoDonChoXacNhanNhieuMon(finalItems, resolvedMaBan);
-                    string replyText = BuildVoiceToolReply(multiExec.Action, multiExec.Result, tenBan);
-                    JsonNode? pendingNode = JsonNode.Parse(JsonSerializer.Serialize(multiExec.Result));
-
-                    return Ok(new
+                    if (parsedItems.Count > 0 || (draftMode == "remove" && existingDraft != null))
                     {
-                        transcript = transcript,
-                        reply = replyText,
-                        audioBase64 = await SynthesizeTtsBase64Async(replyText),
-                        action = multiExec.Action,
-                        shouldListenNext = true,
-                        suggestedItems = Array.Empty<object>(),
-                        pendingOrder = pendingNode
-                    });
+                        var draftExec = CapNhatDonNhapTheoCheDo(resolvedMaBan, parsedItems, draftMode, existingDraft);
+                        string draftReply = !string.IsNullOrWhiteSpace(reply)
+                            ? reply
+                            : BuildVoiceToolReply(draftExec.Action, draftExec.Result, tenBan);
+                        AppendSessionTurn(resolvedMaBan, "assistant", draftReply);
+
+                        JsonNode? pendingNode = draftExec.Action == "ORDER_CONFIRMATION_REQUIRED"
+                            ? JsonNode.Parse(JsonSerializer.Serialize(draftExec.Result))
+                            : null;
+
+                        return Ok(new
+                        {
+                            transcript = transcript,
+                            reply = draftReply,
+                            audioBase64 = await SynthesizeTtsBase64Async(draftReply),
+                            action = draftExec.Action,
+                            shouldListenNext = draftExec.Action == "ORDER_CONFIRMATION_REQUIRED",
+                            suggestedItems = Array.Empty<object>(),
+                            pendingOrder = pendingNode
+                        });
+                    }
                 }
 
-                if (intent == "SUGGEST")
+                if (toolName == "goi_y_mon" || toolName == "tra_cuu_thuc_don")
                 {
                     var suggested = new List<object>();
-                    var args = new JsonObject { ["tu_khoa"] = ai?["tu_khoa"]?.GetValue<string>() ?? "" };
-                    var exec = ToolTimMon(args, sanPhams, suggested);
-                    string replyText = BuildVoiceToolReply(exec.Action, exec.Result, tenBan);
+                    var toolArgs = new JsonObject
+                    {
+                        ["tu_khoa"] = ai?["tu_khoa"]?.GetValue<string>() ?? "",
+                        ["ngan_sach"] = ai?["ngan_sach"]?.GetValue<decimal>() ?? 0m,
+                        ["khau_vi"] = ai?["khau_vi"]?.GetValue<string>() ?? ""
+                    };
+
+                    var exec = toolName == "goi_y_mon"
+                        ? ToolGoiYMon(toolArgs, resolvedMaBan, sanPhams, suggested)
+                        : await ToolTraCuuThucDon(toolArgs, resolvedMaBan, sanPhams, suggested);
+
+                    string finalSuggestReply = !string.IsNullOrWhiteSpace(reply)
+                        ? reply
+                        : BuildVoiceToolReply(exec.Action, exec.Result, tenBan);
+                    AppendSessionTurn(resolvedMaBan, "assistant", finalSuggestReply);
+
                     return Ok(new
                     {
                         transcript = transcript,
-                        reply = replyText,
-                        audioBase64 = await SynthesizeTtsBase64Async(replyText),
+                        reply = finalSuggestReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(finalSuggestReply),
                         action = exec.Action,
                         shouldListenNext = false,
                         suggestedItems = suggested
                     });
                 }
 
-                if (intent == "STAFF")
+                if (toolName == "goi_nhan_vien")
                 {
                     var args = new JsonObject { ["noi_dung"] = ai?["noi_dung"]?.GetValue<string>() ?? transcript };
                     var exec = await ToolGoiNhanVien(args, resolvedMaBan);
-                    string replyText = BuildVoiceToolReply(exec.Action, exec.Result, tenBan);
+                    string staffReply = BuildVoiceToolReply(exec.Action, exec.Result, tenBan);
+                    AppendSessionTurn(resolvedMaBan, "assistant", staffReply);
                     return Ok(new
                     {
                         transcript = transcript,
-                        reply = replyText,
-                        audioBase64 = await SynthesizeTtsBase64Async(replyText),
+                        reply = staffReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(staffReply),
                         action = exec.Action,
                         shouldListenNext = false,
                         suggestedItems = Array.Empty<object>()
                     });
                 }
 
-                if (intent == "PAYMENT")
+                if (toolName == "yeu_cau_thanh_toan")
                 {
                     var exec = await ToolYeuCauThanhToan(new JsonObject(), resolvedMaBan);
-                    string replyText = BuildVoiceToolReply(exec.Action, exec.Result, tenBan);
+                    string payReply = BuildVoiceToolReply(exec.Action, exec.Result, tenBan);
+                    AppendSessionTurn(resolvedMaBan, "assistant", payReply);
                     return Ok(new
                     {
                         transcript = transcript,
-                        reply = replyText,
-                        audioBase64 = await SynthesizeTtsBase64Async(replyText),
+                        reply = payReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(payReply),
                         action = exec.Action,
                         shouldListenNext = false,
                         suggestedItems = Array.Empty<object>()
@@ -1123,8 +1206,9 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 }
 
                 string cleanReply = string.IsNullOrWhiteSpace(reply)
-                    ? "Dạ Bé Phin AI nghe rõ rồi ạ. Bạn muốn gọi món gì để em lên đơn nhé?"
-                    : Regex.Replace(reply, @"[*#_`]", "");
+                    ? "Dạ Bé Phin AI nghe rõ rồi ạ. Bạn muốn gọi món hay cần mình gợi ý đồ uống theo khẩu vị nào ạ?"
+                    : reply;
+                AppendSessionTurn(resolvedMaBan, "assistant", cleanReply);
 
                 return Ok(new
                 {
@@ -1138,7 +1222,7 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Unexpected error while processing fast voice input.");
+                _logger.LogError(ex, "Unexpected error while processing multi-turn voice input.");
                 return Ok(new
                 {
                     transcript = "",
@@ -1150,16 +1234,21 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
             }
         }
 
+        // AI AGENT ĐA LƯỢT VỚI 5 CÔNG CỤ CHUẨN ĐỀ CƯƠNG
         private async Task<IActionResult> XuLyAiAgent(
             Ban? ban,
             int maBan,
             List<SanPham> sanPhams,
             string apiKey,
             string model,
-            string textInput,
-            bool isVoiceInput = false)
+            string textInput)
         {
             string tenBan = ban?.TenBan ?? $"Bàn {maBan:D2}";
+            var existingDraft = GetActivePendingOrderForTable(maBan);
+            string sessionContext = BuildSessionContextSummary(maBan, sanPhams, existingDraft);
+
+            AppendSessionTurn(maBan, "user", textInput);
+
             try
             {
                 var suggestedItems = new List<object>();
@@ -1168,16 +1257,23 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                 string menuContext = string.Join("\n", sanPhams.Select(s =>
                     $"- MaSanPham={s.MaSanPham} | Ten='{s.TenSanPham}' | DanhMuc='{s.DanhMuc?.TenDanhMuc}' | Loai='{(LaMonAn(s) ? "DoAn/Banh" : "DoUong")}' | Gia={s.DonGia:0}đ"));
 
-                string systemPrompt = $@"Bạn là Bé Phin AI nhân viên ảo thân thiện, ấm áp của quán cà phê CoffeeHub, đang phục vụ khách tại {tenBan}.
-Nhiệm vụ của bạn:
-1. Tư vấn thực đơn, giải đáp đồ uống/bánh ngọt dựa ĐÚNG trên danh sách thực đơn đang bán bên dưới. Không bịa ra món ngoài thực đơn.
-2. Khi khách hỏi gợi ý món theo nhu cầu, hãy gọi công cụ `tim_mon` với từ khóa phù hợp.
-3. Khi khách yêu cầu đặt 1 hoặc nhiều món cụ thể, hãy gọi công cụ `them_mon_vao_ban` cho từng món (hoặc danh sách món) để TẠO BẢN NHÁP chờ khách xác nhận. Món thuộc Loai='DoAn/Banh' không có size và không có đường/đá.
-4. Khi khách cần gặp phục vụ, xin thêm nước lọc, khăn giấy, hãy gọi công cụ `goi_nhan_vien`.
-5. Khi khách yêu cầu tính tiền hoặc thanh toán, hãy gọi công cụ `yeu_cau_thanh_toan`.
-6. Trả lời bằng tiếng Việt ấm áp, tự nhiên, ngắn gọn (2 câu), không dùng markdown.
+                string systemPrompt = $@"Bạn là Bé Phin AI – nhân viên Barista ảo thông minh, bán hàng tinh tế của quán CoffeeHub, đang phục vụ tại {tenBan}.
+Bạn có đúng 5 công cụ nghiệp vụ sau để phục vụ khách từ đầu đến cuối:
+1. `tra_cuu_thuc_don`: Tra cứu món theo tên/danh mục/giá tối đa, so sánh món, hoặc kiểm tra trạng thái đơn hàng đã gửi xuống quầy của bàn.
+2. `goi_y_mon`: Gợi ý đồ uống/bánh ngọt hoặc combo phù hợp với ngân sách và khẩu vị của khách, kèm lý do đề xuất.
+3. `them_mon_vao_ban`: Tạo mới hoặc cập nhật bản nháp đặt món (`che_do`: 'replace' tạo mới, 'append' thêm món vào nháp hiện tại, 'update' sửa size/số lượng/đường đá của món trong nháp, 'remove' xóa món khỏi nháp). Chỉ lưu đơn thật khi khách xác nhận. Món thuộc Loai='DoAn/Banh' không có size và đường/đá.
+4. `goi_nhan_vien`: Gửi yêu cầu gọi nhân viên phục vụ ra bàn.
+5. `yeu_cau_thanh_toan`: Gửi yêu cầu thanh toán hóa đơn tới thu ngân.
 
-DANH SÁCH THỰC ĐƠN HIỆN CÓ:
+Quy tắc giao tiếp:
+- Tận dụng NGỮ CẢNH PHIÊN BÀN để hiểu câu nối tiếp ('lấy món thứ 2', 'thêm 1 ly nữa', 'đổi sang size L ít đá', 'kèm thêm bánh').
+- Chủ động gợi ý nhẹ bánh dùng kèm hoặc nâng size khi phù hợp, không ép buộc.
+- Trả lời tiếng Việt ấm áp, súc tích (1-3 câu), không dùng ký tự markdown (*, #, `).
+
+NGỮ CẢNH PHIÊN BÀN:
+{sessionContext}
+
+THỰC ĐƠN ĐANG BÁN:
 {menuContext}";
 
                 var toolsDeclaration = new JsonArray
@@ -1188,33 +1284,61 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         {
                             new JsonObject
                             {
-                                ["name"] = "tim_mon",
-                                ["description"] = "Tìm kiếm món đồ uống hoặc bánh ngọt trong thực đơn của quán để gợi ý cho khách.",
+                                ["name"] = "tra_cuu_thuc_don",
+                                ["description"] = "Tra cứu món theo tên, danh mục, giá tối đa hoặc kiểm tra trạng thái pha chế đơn hiện tại của bàn.",
                                 ["parameters"] = new JsonObject
                                 {
                                     ["type"] = "OBJECT",
                                     ["properties"] = new JsonObject
                                     {
-                                        ["tu_khoa"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên món hoặc nhóm hương vị" }
-                                    },
-                                    ["required"] = new JsonArray { "tu_khoa" }
+                                        ["tu_khoa"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên món, danh mục hoặc từ 'don_hang' để kiểm tra tiến độ đơn tại bàn" },
+                                        ["gia_toi_da"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Mức giá tối đa (VND) nếu khách hỏi theo giá" }
+                                    }
+                                }
+                            },
+                            new JsonObject
+                            {
+                                ["name"] = "goi_y_mon",
+                                ["description"] = "Tìm và đề xuất đồ uống, bánh dùng kèm hoặc combo phù hợp ngân sách và khẩu vị khách.",
+                                ["parameters"] = new JsonObject
+                                {
+                                    ["type"] = "OBJECT",
+                                    ["properties"] = new JsonObject
+                                    {
+                                        ["khau_vi"] = new JsonObject { ["type"] = "STRING", ["description"] = "Khẩu vị hoặc nhu cầu (ít ngọt, thanh mát, cà phê sữa, bánh ngọt, combo...)" },
+                                        ["ngan_sach"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Ngân sách tối đa khách muốn chi (VND)" }
+                                    }
                                 }
                             },
                             new JsonObject
                             {
                                 ["name"] = "them_mon_vao_ban",
-                                ["description"] = "Tạo bản nháp đặt món để khách kiểm tra và xác nhận.",
+                                ["description"] = "Tạo mới hoặc cập nhật bản nháp đặt món của bàn trước khi khách xác nhận.",
                                 ["parameters"] = new JsonObject
                                 {
                                     ["type"] = "OBJECT",
                                     ["properties"] = new JsonObject
                                     {
-                                        ["ma_san_pham"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Mã sản phẩm (MaSanPham)" },
-                                        ["so_luong"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Số lượng khách đặt" },
-                                        ["size"] = new JsonObject { ["type"] = "STRING", ["description"] = "S, M hoặc L" },
-                                        ["ghi_chu"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tùy chọn đường, đá, topping" }
+                                        ["che_do"] = new JsonObject { ["type"] = "STRING", ["description"] = "replace | append | update | remove" },
+                                        ["danh_sach_mon"] = new JsonObject
+                                        {
+                                            ["type"] = "ARRAY",
+                                            ["description"] = "Danh sách món cần tạo/thêm/sửa/xóa trong bản nháp",
+                                            ["items"] = new JsonObject
+                                            {
+                                                ["type"] = "OBJECT",
+                                                ["properties"] = new JsonObject
+                                                {
+                                                    ["ma_san_pham"] = new JsonObject { ["type"] = "INTEGER" },
+                                                    ["so_luong"] = new JsonObject { ["type"] = "INTEGER" },
+                                                    ["size"] = new JsonObject { ["type"] = "STRING", ["description"] = "S, M hoặc L" },
+                                                    ["ghi_chu"] = new JsonObject { ["type"] = "STRING", ["description"] = "Đường, đá, topping" }
+                                                },
+                                                ["required"] = new JsonArray { "ma_san_pham", "so_luong" }
+                                            }
+                                        }
                                     },
-                                    ["required"] = new JsonArray { "ma_san_pham", "so_luong" }
+                                    ["required"] = new JsonArray { "danh_sach_mon" }
                                 }
                             },
                             new JsonObject
@@ -1260,7 +1384,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
 
                 string finalReply = "";
-                string voiceToolReply = "";
                 JsonNode? pendingOrder = null;
 
                 for (int turn = 0; turn < 3; turn++)
@@ -1298,7 +1421,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         break;
                     }
 
-                    var accumulatedOrderItems = new List<PendingOrderItem>();
                     var functionResponseParts = new JsonArray();
 
                     foreach (var fcPart in functionCalls)
@@ -1310,39 +1432,23 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         (object Result, string Action) exec;
                         if (fnName == "them_mon_vao_ban")
                         {
-                            int maSp = args["ma_san_pham"]?.GetValue<int>() ?? 0;
-                            int qty = Math.Clamp(args["so_luong"]?.GetValue<int>() ?? 1, 1, 20);
-                            var sp = sanPhams.FirstOrDefault(s => s.MaSanPham == maSp);
-                            if (sp != null)
+                            string mode = (args["che_do"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
+                            var listItems = ParseAiOrderItems(args["danh_sach_mon"]?.AsArray(), sanPhams);
+                            exec = CapNhatDonNhapTheoCheDo(maBan, listItems, mode, GetActivePendingOrderForTable(maBan));
+                            if (exec.Action == "ORDER_CONFIRMATION_REQUIRED")
                             {
-                                bool isFood = LaMonAn(sp);
-                                string sz = isFood ? "" : (args["size"]?.GetValue<string>() ?? "M").Trim().ToUpperInvariant();
-                                if (!isFood && sz is not ("S" or "M" or "L")) sz = "M";
-                                string rawNt = (args["ghi_chu"]?.GetValue<string>() ?? "").Trim();
-                                string note = isFood
-                                    ? (string.IsNullOrWhiteSpace(rawNt) ? "Phục vụ ngay" : rawNt)
-                                    : (string.IsNullOrWhiteSpace(rawNt) ? "Đường thường, Đá thường" : rawNt);
-
-                                accumulatedOrderItems.Add(new PendingOrderItem
-                                {
-                                    MaSanPham = sp.MaSanPham,
-                                    TenSanPham = sp.TenSanPham,
-                                    Size = sz,
-                                    SoLuong = qty,
-                                    DonGia = sp.DonGia + ((!isFood && sz == "L") ? 10000m : 0m),
-                                    GhiChu = note
-                                });
+                                pendingOrder = JsonNode.Parse(JsonSerializer.Serialize(exec.Result));
                             }
-                            exec = ToolTaoDonChoXacNhan(args, maBan, sanPhams, textInput, isVoiceInput);
                         }
                         else
                         {
                             exec = fnName switch
                             {
-                                "tim_mon" => ToolTimMon(args, sanPhams, suggestedItems),
+                                "tra_cuu_thuc_don" => await ToolTraCuuThucDon(args, maBan, sanPhams, suggestedItems),
+                                "goi_y_mon" => ToolGoiYMon(args, maBan, sanPhams, suggestedItems),
                                 "goi_nhan_vien" => await ToolGoiNhanVien(args, maBan),
                                 "yeu_cau_thanh_toan" => await ToolYeuCauThanhToan(args, maBan),
-                                _ => (new { status = "error", message = "Hàm không tồn tại" }, clientAction)
+                                _ => (new { status = "error", message = "Công cụ không tồn tại" }, clientAction)
                             };
                         }
 
@@ -1369,28 +1475,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                         });
                     }
 
-                    if (accumulatedOrderItems.Count > 0)
-                    {
-                        var multiExec = TaoDonChoXacNhanNhieuMon(accumulatedOrderItems, maBan);
-                        clientAction = multiExec.Action;
-                        pendingOrder = JsonNode.Parse(JsonSerializer.Serialize(multiExec.Result));
-                        voiceToolReply = BuildVoiceToolReply(multiExec.Action, multiExec.Result, tenBan);
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(voiceToolReply) && clientAction == "ORDER_CONFIRMATION_REQUIRED")
-                    {
-                        return Ok(new
-                        {
-                            transcript = textInput,
-                            reply = voiceToolReply,
-                            audioBase64 = await SynthesizeTtsBase64Async(voiceToolReply),
-                            action = clientAction,
-                            shouldListenNext = true,
-                            suggestedItems = suggestedItems,
-                            pendingOrder = pendingOrder
-                        });
-                    }
-
                     contents.Add(new JsonObject
                     {
                         ["role"] = "user",
@@ -1400,10 +1484,13 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
 
                 if (string.IsNullOrWhiteSpace(finalReply))
                 {
-                    finalReply = "Dạ mình đã tiếp nhận yêu cầu cho bạn rồi ạ! Bạn cần mình hỗ trợ thêm món gì nữa không?";
+                    finalReply = pendingOrder != null
+                        ? BuildVoiceToolReply("ORDER_CONFIRMATION_REQUIRED", JsonSerializer.Deserialize<object>(pendingOrder.ToJsonString())!, tenBan)
+                        : "Dạ mình đã tiếp nhận yêu cầu cho bạn rồi ạ! Bạn cần mình hỗ trợ thêm món gì nữa không?";
                 }
 
                 finalReply = Regex.Replace(finalReply, @"[*#_`]", "");
+                AppendSessionTurn(maBan, "assistant", finalReply);
 
                 return Ok(new
                 {
@@ -1418,33 +1505,194 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Unexpected error inside Gemini AI Agent.");
+                _logger.LogError(ex, "Unexpected error inside Gemini AI Barista Agent.");
                 return await XuLyDuPhongKhongCoKey(textInput, maBan, sanPhams);
             }
         }
 
-        private (object Result, string Action) ToolTimMon(JsonObject args, List<SanPham> sanPhams, List<object> suggestedItems)
+        private static List<PendingOrderItem> ParseAiOrderItems(JsonArray? itemsArray, List<SanPham> sanPhams)
         {
-            string kw = (args["tu_khoa"]?.GetValue<string>() ?? "").ToLower().Trim();
+            var result = new List<PendingOrderItem>();
+            if (itemsArray == null) return result;
+
+            foreach (var itemNode in itemsArray)
+            {
+                int maSp = itemNode?["ma_san_pham"]?.GetValue<int>() ?? 0;
+                int qty = Math.Clamp(itemNode?["so_luong"]?.GetValue<int>() ?? 1, 1, 20);
+                var sp = sanPhams.FirstOrDefault(s => s.MaSanPham == maSp);
+                if (sp == null) continue;
+
+                bool isFood = LaMonAn(sp);
+                string sz = isFood ? "" : (itemNode?["size"]?.GetValue<string>() ?? "M").Trim().ToUpperInvariant();
+                if (!isFood && sz is not ("S" or "M" or "L")) sz = "M";
+
+                string rawNt = (itemNode?["ghi_chu"]?.GetValue<string>() ?? "").Trim();
+                string note = isFood
+                    ? (string.IsNullOrWhiteSpace(rawNt) ? "Phục vụ ngay" : rawNt)
+                    : (string.IsNullOrWhiteSpace(rawNt) ? "Đường thường, Đá thường" : rawNt);
+
+                result.Add(new PendingOrderItem
+                {
+                    MaSanPham = sp.MaSanPham,
+                    TenSanPham = sp.TenSanPham,
+                    Size = sz,
+                    SoLuong = qty,
+                    DonGia = sp.DonGia + ((!isFood && sz == "L") ? 10000m : 0m),
+                    GhiChu = note
+                });
+            }
+
+            return result;
+        }
+
+        private (object Result, string Action) CapNhatDonNhapTheoCheDo(
+            int maBan,
+            List<PendingOrderItem> incomingItems,
+            string mode,
+            PendingRobotOrder? existingDraft)
+        {
+            var workingItems = existingDraft != null
+                ? existingDraft.Items.Select(x => new PendingOrderItem
+                {
+                    MaSanPham = x.MaSanPham,
+                    TenSanPham = x.TenSanPham,
+                    Size = x.Size,
+                    SoLuong = x.SoLuong,
+                    DonGia = x.DonGia,
+                    GhiChu = x.GhiChu
+                }).ToList()
+                : new List<PendingOrderItem>();
+
+            if (mode == "remove")
+            {
+                if (incomingItems.Count == 0 && workingItems.Count > 0)
+                {
+                    workingItems.RemoveAt(workingItems.Count - 1);
+                }
+                else
+                {
+                    var removeIds = incomingItems.Select(i => i.MaSanPham).ToHashSet();
+                    workingItems.RemoveAll(w => removeIds.Contains(w.MaSanPham));
+                }
+
+                if (workingItems.Count == 0)
+                {
+                    ClearPendingOrdersForTable(maBan);
+                    return (new { success = true, message = "Đã xóa hết món khỏi đơn nháp. Bạn muốn chọn món nào khác ạ?" }, "NONE");
+                }
+
+                return TaoDonChoXacNhanNhieuMon(workingItems, maBan, mergeWithExisting: false);
+            }
+
+            if (mode == "update" && workingItems.Count > 0)
+            {
+                foreach (var upd in incomingItems)
+                {
+                    var target = workingItems.FirstOrDefault(w => w.MaSanPham == upd.MaSanPham)
+                                 ?? workingItems.Last();
+                    target.SoLuong = upd.SoLuong;
+                    if (!string.IsNullOrWhiteSpace(upd.Size))
+                    {
+                        decimal basePrice = target.DonGia - (target.Size == "L" ? 10000m : 0m);
+                        target.Size = upd.Size;
+                        target.DonGia = basePrice + (upd.Size == "L" ? 10000m : 0m);
+                    }
+                    if (!string.IsNullOrWhiteSpace(upd.GhiChu))
+                    {
+                        target.GhiChu = upd.GhiChu;
+                    }
+                }
+                return TaoDonChoXacNhanNhieuMon(workingItems, maBan, mergeWithExisting: false);
+            }
+
+            if (mode == "append" && workingItems.Count > 0)
+            {
+                foreach (var add in incomingItems)
+                {
+                    var same = workingItems.FirstOrDefault(w =>
+                        w.MaSanPham == add.MaSanPham &&
+                        w.Size == add.Size &&
+                        string.Equals(w.GhiChu, add.GhiChu, StringComparison.OrdinalIgnoreCase));
+
+                    if (same != null)
+                        same.SoLuong += add.SoLuong;
+                    else
+                        workingItems.Add(add);
+                }
+                return TaoDonChoXacNhanNhieuMon(workingItems, maBan, mergeWithExisting: false);
+            }
+
+            return TaoDonChoXacNhanNhieuMon(incomingItems, maBan, mergeWithExisting: false);
+        }
+
+        // CÔNG CỤ 1: tra_cuu_thuc_don (Tra cứu giá, món đang bán, so sánh & kiểm tra tiến độ đơn tại bàn)
+        private async Task<(object Result, string Action)> ToolTraCuuThucDon(
+            JsonObject args,
+            int maBan,
+            List<SanPham> sanPhams,
+            List<object> suggestedItems)
+        {
+            string kw = NormalizeProductText(args["tu_khoa"]?.GetValue<string>() ?? "");
+            decimal maxPrice = args["gia_toi_da"]?.GetValue<decimal>() ?? 0m;
+
+            if (kw.Contains("don hang") || kw.Contains("pha che") || kw.Contains("xong chua") || kw.Contains("trang thai"))
+            {
+                var hoaDon = await _context.HoaDons
+                    .AsNoTracking()
+                    .Include(h => h.ChiTietHoaDons!)
+                    .ThenInclude(c => c.SanPham)
+                    .FirstOrDefaultAsync(h => h.MaBan == maBan && h.TrangThai == "DangPhucVu");
+
+                if (hoaDon == null || hoaDon.ChiTietHoaDons == null || !hoaDon.ChiTietHoaDons.Any())
+                {
+                    return (new
+                    {
+                        hasActiveOrder = false,
+                        message = "Bàn hiện chưa có đơn nào được gửi xuống quầy pha chế."
+                    }, "NONE");
+                }
+
+                var orderItems = hoaDon.ChiTietHoaDons.Select(c => new
+                {
+                    tenSanPham = c.SanPham?.TenSanPham ?? "Món",
+                    soLuong = c.SoLuong,
+                    trangThai = c.TrangThaiMon == "DaLenMon" ? "Đã hoàn thành & lên món" : "Đang pha chế"
+                }).ToList();
+
+                return (new
+                {
+                    hasActiveOrder = true,
+                    tongTien = hoaDon.TongTien,
+                    items = orderItems
+                }, "NONE");
+            }
+
             var matched = sanPhams
-                .Where(s => string.IsNullOrEmpty(kw) || kw == "tất cả" || kw == "best seller"
-                            || s.TenSanPham.ToLower().Contains(kw)
-                            || (s.DanhMuc?.TenDanhMuc?.ToLower().Contains(kw) ?? false))
-                .Take(3)
+                .Where(s =>
+                {
+                    bool matchPrice = maxPrice <= 0 || s.DonGia <= maxPrice;
+                    if (!matchPrice) return false;
+                    if (string.IsNullOrWhiteSpace(kw)) return true;
+                    string normName = NormalizeProductText(s.TenSanPham);
+                    string normCat = NormalizeProductText(s.DanhMuc?.TenDanhMuc ?? "");
+                    return normName.Contains(kw) || normCat.Contains(kw) ||
+                           kw.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(t => t.Length >= 2 && (normName.Contains(t) || normCat.Contains(t)));
+                })
+                .Take(4)
                 .ToList();
 
             if (!matched.Any())
             {
-                return (
-                    new
-                    {
-                        found = 0,
-                        message = "Không tìm thấy món khớp với từ khóa trong thực đơn đang bán."
-                    },
-                    "NONE");
+                return (new { found = 0, message = "Không tìm thấy món phù hợp trong thực đơn đang bán." }, "NONE");
             }
 
-            foreach (var sp in matched)
+            var session = GetOrCreateSession(maBan);
+            lock (session)
+            {
+                session.LastSuggestedProductIds = matched.Select(m => m.MaSanPham).ToList();
+            }
+
+            foreach (var sp in matched.Take(3))
             {
                 bool isFood = LaMonAn(sp);
                 suggestedItems.Add(new
@@ -1458,12 +1706,91 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
                 });
             }
 
-            var result = new
+            return (new
             {
                 found = matched.Count,
-                items = matched.Select(s => new { s.MaSanPham, s.TenSanPham, Gia = s.DonGia })
-            };
-            return (result, "SUGGEST_ITEMS");
+                items = matched.Select(s => new
+                {
+                    s.MaSanPham,
+                    s.TenSanPham,
+                    DanhMuc = s.DanhMuc?.TenDanhMuc ?? "",
+                    Gia = s.DonGia,
+                    Loai = LaMonAn(s) ? "Bánh / Đồ ăn kèm" : "Đồ uống"
+                })
+            }, "SUGGEST_ITEMS");
+        }
+
+        // CÔNG CỤ 2: goi_y_mon (Gợi ý theo ngân sách, khẩu vị, combo đồ uống + bánh ngọt)
+        private (object Result, string Action) ToolGoiYMon(
+            JsonObject args,
+            int maBan,
+            List<SanPham> sanPhams,
+            List<object> suggestedItems)
+        {
+            string khauVi = NormalizeProductText(args["khau_vi"]?.GetValue<string>() ?? "");
+            decimal budget = args["ngan_sach"]?.GetValue<decimal>() ?? 0m;
+
+            IEnumerable<SanPham> query = sanPhams;
+            if (budget > 0)
+            {
+                query = query.Where(s => s.DonGia <= budget);
+            }
+
+            bool wantCombo = khauVi.Contains("combo") || khauVi.Contains("banh") || khauVi.Contains("an kem");
+            bool wantLightSweet = khauVi.Contains("it ngot") || khauVi.Contains("thanh") || khauVi.Contains("tra");
+            bool wantCoffee = khauVi.Contains("ca phe") || khauVi.Contains("tinh tao") || khauVi.Contains("sua");
+
+            var ranked = query
+                .OrderByDescending(s =>
+                {
+                    int score = 0;
+                    string n = NormalizeProductText($"{s.TenSanPham} {s.DanhMuc?.TenDanhMuc}");
+                    if (wantLightSweet && (n.Contains("tra") || n.Contains("dao") || n.Contains("vai") || n.Contains("sen"))) score += 3;
+                    if (wantCoffee && (n.Contains("ca phe") || n.Contains("bac xiu") || n.Contains("latte") || n.Contains("phin"))) score += 3;
+                    if (wantCombo && LaMonAn(s)) score += 2;
+                    return score;
+                })
+                .ThenBy(s => s.DonGia)
+                .Take(3)
+                .ToList();
+
+            if (!ranked.Any())
+            {
+                ranked = sanPhams.OrderBy(s => s.DonGia).Take(3).ToList();
+            }
+
+            var session = GetOrCreateSession(maBan);
+            lock (session)
+            {
+                session.LastSuggestedProductIds = ranked.Select(r => r.MaSanPham).ToList();
+            }
+
+            foreach (var sp in ranked)
+            {
+                bool isFood = LaMonAn(sp);
+                suggestedItems.Add(new
+                {
+                    maSanPham = sp.MaSanPham,
+                    tenSanPham = sp.TenSanPham,
+                    giaBan = sp.DonGia,
+                    hinhAnh = ResolveApiImage(sp.HinhAnh),
+                    size = isFood ? "" : "M",
+                    ghiChu = isFood ? "Phục vụ ngay" : (wantLightSweet ? "Ít đường, Đá thường" : "Đường thường, Đá thường")
+                });
+            }
+
+            return (new
+            {
+                found = ranked.Count,
+                budgetApplied = budget,
+                items = ranked.Select(s => new
+                {
+                    s.MaSanPham,
+                    s.TenSanPham,
+                    Gia = s.DonGia,
+                    Loai = LaMonAn(s) ? "Bánh / Đồ ăn kèm" : "Đồ uống"
+                })
+            }, "SUGGEST_ITEMS");
         }
 
         private static string NormalizeProductText(string? value)
@@ -1490,49 +1817,13 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             return Regex.Replace(builder.ToString(), @"\s+", " ").Trim();
         }
 
-        private static bool TranscriptClearlyNamesProduct(
-            string transcript,
-            SanPham selectedProduct,
-            List<SanPham> sanPhams)
-        {
-            string normalizedTranscript = NormalizeProductText(transcript);
-            string selectedName = NormalizeProductText(selectedProduct.TenSanPham);
-
-            if (string.IsNullOrWhiteSpace(normalizedTranscript) ||
-                string.IsNullOrWhiteSpace(selectedName))
-            {
-                return false;
-            }
-
-            string paddedTranscript = " " + normalizedTranscript + " ";
-
-            if (paddedTranscript.Contains(" " + selectedName + " ", StringComparison.Ordinal))
-                return true;
-
-            var stopWords = new HashSet<string>
-            {
-                "da", "nong", "sua", "tuoi", "size", "ly", "coc", "mot", "hai", "ba",
-                "cho", "minh", "toi", "xin", "lay", "it", "khong", "duong", "nhieu"
-            };
-
-            var productTokens = selectedName.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Where(t => t.Length >= 2 && !stopWords.Contains(t))
-                .ToList();
-
-            if (productTokens.Count == 0)
-                return false;
-
-            int matchedTokens = productTokens.Count(t =>
-                paddedTranscript.Contains(" " + t + " ", StringComparison.Ordinal));
-
-            return matchedTokens >= Math.Max(1, (int)Math.Ceiling(productTokens.Count * 0.5));
-        }
-
         private (object Result, string Action) TaoDonChoXacNhanNhieuMon(
             List<PendingOrderItem> items,
-            int maBan)
+            int maBan,
+            bool mergeWithExisting = false)
         {
-            ClearPendingOrdersForTable(maBan);
+            if (!mergeWithExisting)
+                ClearPendingOrdersForTable(maBan);
 
             string token = Guid.NewGuid().ToString("N");
             var draft = new PendingRobotOrder(token, maBan, items, DateTime.UtcNow.AddMinutes(15));
@@ -1564,62 +1855,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             };
 
             return (result, "ORDER_CONFIRMATION_REQUIRED");
-        }
-
-        private (object Result, string Action) ToolTaoDonChoXacNhan(
-            JsonObject args,
-            int maBan,
-            List<SanPham> sanPhams,
-            string transcript,
-            bool isVoiceInput)
-        {
-            int maSp = args["ma_san_pham"]?.GetValue<int>() ?? 0;
-            int soLuong = args["so_luong"]?.GetValue<int>() ?? 1;
-
-            if (soLuong < 1 || soLuong > 20)
-                return (new { success = false, message = "Số lượng mỗi lần đặt phải từ 1 đến 20. Bạn xác nhận lại số lượng nhé!" }, "NONE");
-
-            var sp = sanPhams.FirstOrDefault(s => s.MaSanPham == maSp);
-            if (sp == null)
-                return (new { success = false, message = "Mình chưa tìm thấy đúng món đó trong thực đơn đang bán. Bạn nói lại tên món giúp mình nhé!" }, "NONE");
-
-            if (isVoiceInput && !TranscriptClearlyNamesProduct(transcript, sp, sanPhams))
-            {
-                return (
-                    new
-                    {
-                        success = false,
-                        message = $"Mình nghe được câu: \"{transcript}\" nhưng chưa khớp chắc chắn với món {sp.TenSanPham} trong thực đơn. Bạn nói lại chính xác tên món nhé!"
-                    },
-                    "NONE");
-            }
-
-            bool isFood = LaMonAn(sp);
-            string size = isFood ? "" : (args["size"]?.GetValue<string>() ?? "M").Trim().ToUpperInvariant();
-            if (!isFood && size is not ("S" or "M" or "L"))
-                return (new { success = false, message = "Size món chưa hợp lệ. Bạn chọn size S, M hoặc L nhé!" }, "NONE");
-
-            string rawNote = (args["ghi_chu"]?.GetValue<string>() ?? "").Trim();
-            string fullNote = isFood
-                ? (string.IsNullOrWhiteSpace(rawNote) ? "Phục vụ ngay" : rawNote)
-                : (string.IsNullOrWhiteSpace(rawNote) ? "Đường thường, Đá thường" : rawNote);
-
-            decimal estimatedUnitPrice = sp.DonGia + ((!isFood && size == "L") ? 10000 : 0);
-
-            var singleItemList = new List<PendingOrderItem>
-            {
-                new PendingOrderItem
-                {
-                    MaSanPham = sp.MaSanPham,
-                    TenSanPham = sp.TenSanPham,
-                    Size = size,
-                    SoLuong = soLuong,
-                    DonGia = estimatedUnitPrice,
-                    GhiChu = fullNote
-                }
-            };
-
-            return TaoDonChoXacNhanNhieuMon(singleItemList, maBan);
         }
 
         private async Task<(object Result, string Action)> ToolGoiNhanVien(JsonObject args, int maBan)
@@ -1864,7 +2099,8 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             if (hoaDon == null)
                 return Ok(new { hasOrder = false, tongTien = 0, items = Array.Empty<object>() });
 
-var items = (hoaDon.ChiTietHoaDons ?? new List<ChiTietHoaDon>()).Select(c => new            {
+            var items = (hoaDon.ChiTietHoaDons ?? new List<ChiTietHoaDon>()).Select(c => new
+            {
                 tenSanPham = c.SanPham?.TenSanPham ?? "Đồ uống",
                 hinhAnh = ResolveApiImage(c.SanPham?.HinhAnh),
                 soLuong = c.SoLuong,
@@ -1893,15 +2129,6 @@ var items = (hoaDon.ChiTietHoaDons ?? new List<ChiTietHoaDon>()).Select(c => new
         public int SoLuong { get; set; } = 1;
         public decimal DonGia { get; set; }
         public string GhiChu { get; set; } = "";
-    }
-
-    public class PendingOrderDraft
-    {
-        public string Token { get; set; } = Guid.NewGuid().ToString("N");
-        public int MaBan { get; set; }
-        public List<PendingOrderItem> Items { get; set; } = new();
-        public decimal TongTienDuKien => Items.Sum(i => i.DonGia * i.SoLuong);
-        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     }
 
     public class DatMonRequest
