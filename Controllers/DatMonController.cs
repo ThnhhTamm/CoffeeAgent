@@ -84,12 +84,22 @@ namespace CoffeeAgent.Controllers
         {
             string configuredModel = (_config["Gemini:Model"] ?? "").Trim();
             if (string.IsNullOrWhiteSpace(configuredModel))
-                return "gemini-3.5-flash-lite";
+                return "gemini-3.8-flash";
 
             // GenerateContent endpoint đã có sẵn /models/ trong URL.
-            return configuredModel.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+            configuredModel = configuredModel.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
                 ? configuredModel.Substring("models/".Length)
                 : configuredModel;
+
+            // Gemini 2.5 Flash đã được thay thế từ 01/12/2026; không để biến môi trường cũ
+            // vô tình giữ luồng nhận âm thanh ở model đời cũ.
+            if (configuredModel.StartsWith("gemini-2.5-flash", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning("Gemini:Model đang dùng model Gemini 2.5 cũ. Tự chuyển sang gemini-3.8-flash.");
+                return "gemini-3.8-flash";
+            }
+
+            return configuredModel;
         }
 
         private string GetGeminiLiveModel()
@@ -98,9 +108,18 @@ namespace CoffeeAgent.Controllers
             if (string.IsNullOrWhiteSpace(configuredLive))
                 return "models/gemini-3.8-live";
 
-            return configuredLive.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+            configuredLive = configuredLive.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
                 ? configuredLive
                 : "models/" + configuredLive;
+
+            // Dùng model Live ổn định hiện tại thay cho cấu hình 2.5 preview cũ.
+            if (configuredLive.Contains("gemini-2.5", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning("Gemini:LiveModel đang dùng model Gemini 2.5 cũ. Tự chuyển sang models/gemini-3.8-live.");
+                return "models/gemini-3.8-live";
+            }
+
+            return configuredLive;
         }
 
         private async Task<(bool IsValid, Ban? Ban, string ErrorMessage)> ValidateTableQrAccessAsync(
@@ -525,6 +544,55 @@ namespace CoffeeAgent.Controllers
                 .OrderBy(s => s.Start)
                 .Select(s => s.Item)
                 .ToList();
+        }
+
+        private static bool TryGetExplicitSizeFromTranscript(string normalizedTranscript, out string size)
+        {
+            size = string.Empty;
+            if (string.IsNullOrWhiteSpace(normalizedTranscript)) return false;
+
+            if (Regex.IsMatch(normalizedTranscript, @"\b(size\s*l|co\s*lon|ly\s*lon|sang\s*l|len\s*l)\b"))
+            {
+                size = "L";
+                return true;
+            }
+
+            if (Regex.IsMatch(normalizedTranscript, @"\b(size\s*s|co\s*nho|ly\s*nho|sang\s*s|len\s*s)\b"))
+            {
+                size = "S";
+                return true;
+            }
+
+            if (Regex.IsMatch(normalizedTranscript, @"\b(size\s*m|co\s*vua|ly\s*vua|sang\s*m|len\s*m)\b"))
+            {
+                size = "M";
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsLikelyDraftChangeRequest(string normalizedTranscript)
+        {
+            if (string.IsNullOrWhiteSpace(normalizedTranscript)) return false;
+
+            bool hasChangeVerb = Regex.IsMatch(normalizedTranscript, @"\b(doi|sua|thay|chuyen|bo|xoa|them)\b");
+            if (hasChangeVerb) return true;
+
+            bool hasSize = TryGetExplicitSizeFromTranscript(normalizedTranscript, out _);
+            return hasSize && Regex.IsMatch(normalizedTranscript, @"\b(cho toi|giup toi|sang|thanh|len|nhe|voi|di|nha|thoi|de)\b");
+        }
+
+        private static string InferDraftEditMode(string normalizedTranscript)
+        {
+            if (Regex.IsMatch(normalizedTranscript, @"\b(bo|xoa|huy)\b"))
+                return "remove";
+
+            bool hasExplicitSize = TryGetExplicitSizeFromTranscript(normalizedTranscript, out _);
+            if (!hasExplicitSize && Regex.IsMatch(normalizedTranscript, @"\b(them|goi them|lay them|mua them)\b"))
+                return "append";
+
+            return "update";
         }
 
         private static string PrepareSpeechText(string text)
@@ -1607,7 +1675,7 @@ NGỮ CẢNH PHIÊN BÀN HIỆN TẠI:
 QUY TẮC 5 CÔNG CỤ NGHIỆP VỤ:
 1. `confirm_yes`: Khi ĐƠN NHÁP đang có món và khách đồng ý xác nhận (đúng, vâng, ok, chốt, gửi đi, chuẩn...).
 2. `confirm_no`: Khi ĐƠN NHÁP đang có món và khách hủy toàn bộ (không, sai rồi, hủy đơn...).
-3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Không bịa món ngoài thực đơn.
+3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Nếu đang có đơn nháp và khách yêu cầu đổi size, số lượng, topping, ghi chú, thêm hoặc bỏ món thì BẮT BUỘC gọi `them_mon_vao_ban`, không được chọn `chat`. Chỉ được nói đã cập nhật sau khi công cụ trả kết quả thành công. Không bịa món ngoài thực đơn.
 4. `goi_y_mon`: Khi khách hỏi gợi ý theo ngân sách (VD: 'có 60 nghìn uống gì'), khẩu vị (ít ngọt, thanh mát, đậm cà phê), hoặc combo đồ uống + bánh. Điền ngan_sach (số tiền VND nếu có) và khau_vi.
 5. `tra_cuu_thuc_don`: Khi khách hỏi giá món, tình trạng đang bán, so sánh món, hoặc hỏi tiến độ đơn hàng đã đặt tại bàn ('đơn xong chưa', 'pha tới đâu rồi').
 6. `goi_nhan_vien`: Khi khách gọi phục vụ, xin thêm nước lọc, khăn giấy, thìa dĩa.
@@ -1654,8 +1722,19 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 string rawBody = await res.Content.ReadAsStringAsync();
                 if (!res.IsSuccessStatusCode)
                 {
-                    _logger.LogWarning("Gemini voice HTTP {Status}: {Body}", (int)res.StatusCode, rawBody);
-                    string errReply = "Dạ đường truyền tới trợ lý đang hơi chậm. Bạn thử nói lại giúp mình nhé!";
+                    int statusCode = (int)res.StatusCode;
+                    string logBody = rawBody.Length > 2500 ? rawBody.Substring(0, 2500) : rawBody;
+                    _logger.LogWarning("Gemini voice request failed. HTTP={Status}; Model={Model}; Body={Body}",
+                        statusCode, model, logBody);
+
+                    string errReply = statusCode switch
+                    {
+                        429 => "Dạ trợ lý đang chạm giới hạn lượt xử lý. Bạn đợi một chút rồi nói lại giúp mình nhé!",
+                        404 => "Dạ mô hình trợ lý đang được cấu hình chưa khả dụng. Bạn vui lòng báo nhân viên hỗ trợ giúp mình nhé!",
+                        401 or 403 => "Dạ trợ lý AI đang gặp lỗi xác thực. Bạn vui lòng báo nhân viên hỗ trợ giúp mình nhé!",
+                        _ => "Dạ đường truyền tới trợ lý đang gặp sự cố. Bạn thử nói lại giúp mình nhé!"
+                    };
+
                     return Ok(new
                     {
                         transcript = "",
@@ -1675,6 +1754,19 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 string toolName = (ai?["tool"]?.GetValue<string>() ?? "chat").Trim().ToLowerInvariant();
                 string draftMode = (ai?["draft_mode"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
                 string reply = Regex.Replace((ai?["reply"]?.GetValue<string>() ?? "").Trim(), @"[*#_`]", "");
+                string normalizedTranscript = NormalizeProductText(transcript);
+
+                // Không để AI chỉ trả lời chat khi khách đang yêu cầu sửa đơn nháp.
+                // Việc ép tool chỉ áp dụng khi bàn thực sự đang có đơn nháp.
+                if (existingDraft != null && IsLikelyDraftChangeRequest(normalizedTranscript) &&
+                    toolName != "confirm_yes" && toolName != "confirm_no" &&
+                    toolName != "goi_nhan_vien" && toolName != "yeu_cau_thanh_toan")
+                {
+                    toolName = "them_mon_vao_ban";
+                    draftMode = InferDraftEditMode(normalizedTranscript);
+                    _logger.LogInformation("Ép voice intent thành sửa đơn nháp. Table={MaBan}; Mode={Mode}; Transcript={Transcript}",
+                        resolvedMaBan, draftMode, transcript);
+                }
 
                 if (string.IsNullOrWhiteSpace(transcript))
                 {
@@ -1693,6 +1785,25 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 }
 
                 AppendSessionTurn(resolvedMaBan, "user", transcript);
+
+                // Không có đơn nháp thì không được giả vờ sửa đơn đã gửi xuống quầy.
+                // Việc sửa hóa đơn/đơn đã chốt cần nhân viên xử lý ở hệ thống nghiệp vụ.
+                string inferredDraftMode = InferDraftEditMode(normalizedTranscript);
+                if (existingDraft == null && IsLikelyDraftChangeRequest(normalizedTranscript) &&
+                    (inferredDraftMode == "update" || inferredDraftMode == "remove"))
+                {
+                    string noDraftEditReply = "Dạ hiện tại mình không tìm thấy đơn nháp đang chờ xác nhận. Có thể đơn đã được gửi xuống quầy rồi ạ, nên Bé Phin chưa thể tự đổi món hoặc size đã gửi. Bạn vui lòng gọi nhân viên hỗ trợ điều chỉnh giúp mình nhé!";
+                    AppendSessionTurn(resolvedMaBan, "assistant", noDraftEditReply);
+                    return Ok(new
+                    {
+                        transcript = transcript,
+                        reply = noDraftEditReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(noDraftEditReply),
+                        action = "NONE",
+                        shouldListenNext = false,
+                        suggestedItems = Array.Empty<object>()
+                    });
+                }
 
                 if (existingDraft != null && (toolName == "confirm_yes" || IsAffirmativeSpeech(transcript)))
                 {
@@ -1719,17 +1830,98 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 if (toolName == "them_mon_vao_ban")
                 {
                     var parsedItems = ParseAiOrderItems(ai?["items"]?.AsArray(), sanPhams);
-                    if (parsedItems.Count == 0 && draftMode != "remove")
-                    {
+                    if (parsedItems.Count == 0)
                         parsedItems = ExtractOrderedItems(transcript, sanPhams);
+
+                    // Với chế độ update, chỉ coi size/topping là thay đổi khi khách thật sự nói ra.
+                    // Tránh việc AI tự điền size M hoặc co_tran_chau=false rồi ghi đè lựa chọn cũ.
+                    if (draftMode == "update" && parsedItems.Count > 0)
+                    {
+                        bool hasExplicitSize = TryGetExplicitSizeFromTranscript(normalizedTranscript, out string spokenSize);
+                        bool mentionsPearl = Regex.IsMatch(normalizedTranscript, @"\btran chau\b");
+                        bool rejectsPearl = Regex.IsMatch(normalizedTranscript, @"\b(khong|bo|huy)\s+tran chau\b");
+                        bool hasExplicitDrinkPreference = Regex.IsMatch(normalizedTranscript,
+                            @"\b(it duong|nhieu duong|khong duong|duong thuong|it da|nhieu da|khong da|da thuong)\b");
+
+                        foreach (var updateItem in parsedItems)
+                        {
+                            var matchedProduct = sanPhams.FirstOrDefault(x => x.MaSanPham == updateItem.MaSanPham);
+                            bool isFood = matchedProduct != null && LaMonAn(matchedProduct);
+                            updateItem.HasExplicitSize = !isFood && hasExplicitSize;
+                            if (updateItem.HasExplicitSize)
+                                updateItem.Size = spokenSize;
+
+                            updateItem.HasExplicitTopping = !isFood && mentionsPearl;
+                            if (updateItem.HasExplicitTopping)
+                                updateItem.CoTranChau = mentionsPearl && !rejectsPearl;
+
+                            if (!isFood && !hasExplicitDrinkPreference)
+                                updateItem.GhiChu = string.Empty;
+                        }
+                    }
+
+                    // Nếu khách chỉ nói đổi size/topping mà không nhắc tên món,
+                    // chỉ tự suy ra món khi đơn nháp có đúng một món. Không để AI đoán nhầm
+                    // một món khác trong thực đơn rồi cập nhật sai đơn đang chờ.
+                    if (draftMode == "update" && existingDraft != null)
+                    {
+                        bool hasExplicitSize = TryGetExplicitSizeFromTranscript(normalizedTranscript, out string spokenSize);
+                        bool hasExplicitTopping = Regex.IsMatch(normalizedTranscript, @"\btran chau\b");
+
+                        if (hasExplicitSize || hasExplicitTopping)
+                        {
+                            bool transcriptMentionsMenuProduct = sanPhams.Any(x =>
+                                !string.IsNullOrWhiteSpace(x.TenSanPham) &&
+                                normalizedTranscript.Contains(NormalizeProductText(x.TenSanPham), StringComparison.Ordinal));
+
+                            var mentionedDraftItems = existingDraft.Items
+                                .Where(x => !string.IsNullOrWhiteSpace(x.TenSanPham) &&
+                                    normalizedTranscript.Contains(NormalizeProductText(x.TenSanPham), StringComparison.Ordinal))
+                                .ToList();
+
+                            PendingOrderItem? targetDraftItem = mentionedDraftItems.Count == 1
+                                ? mentionedDraftItems[0]
+                                : (!transcriptMentionsMenuProduct && existingDraft.Items.Count == 1
+                                    ? existingDraft.Items[0]
+                                    : null);
+
+                            if (targetDraftItem == null && !transcriptMentionsMenuProduct && existingDraft.Items.Count > 1)
+                            {
+                                // Nhiều món trong đơn mà khách không nêu tên: không cập nhật theo phỏng đoán của AI.
+                                parsedItems.Clear();
+                            }
+                            else if (targetDraftItem != null && !parsedItems.Any(x => x.MaSanPham == targetDraftItem.MaSanPham))
+                            {
+                                // Bỏ mã món AI tự đoán; dùng đúng món đã có trong đơn nháp.
+                                parsedItems.Clear();
+                                var targetProduct = sanPhams.FirstOrDefault(x => x.MaSanPham == targetDraftItem.MaSanPham);
+                                bool isFood = targetProduct != null && LaMonAn(targetProduct);
+                                if (!isFood)
+                                {
+                                    bool rejectsPearl = Regex.IsMatch(normalizedTranscript, @"\b(khong|bo|huy)\s+tran chau\b");
+                                    parsedItems.Add(new PendingOrderItem
+                                    {
+                                        MaSanPham = targetDraftItem.MaSanPham,
+                                        TenSanPham = targetDraftItem.TenSanPham,
+                                        Size = hasExplicitSize ? spokenSize : targetDraftItem.Size,
+                                        HasExplicitSize = hasExplicitSize,
+                                        SoLuong = targetDraftItem.SoLuong,
+                                        DonGiaCoBan = targetDraftItem.DonGiaCoBan,
+                                        DonGia = targetDraftItem.DonGia,
+                                        CoTranChau = hasExplicitTopping ? !rejectsPearl : targetDraftItem.CoTranChau,
+                                        HasExplicitTopping = hasExplicitTopping,
+                                        GhiChu = string.Empty
+                                    });
+                                }
+                            }
+                        }
                     }
 
                     if (parsedItems.Count > 0 || (draftMode == "remove" && existingDraft != null))
                     {
                         var draftExec = await CapNhatDonNhapTheoCheDoAsync(resolvedMaBan, parsedItems, draftMode, existingDraft);
-                        string draftReply = !string.IsNullOrWhiteSpace(reply)
-                            ? reply
-                            : BuildVoiceToolReply(draftExec.Action, draftExec.Result, tenBan);
+                        // Câu trả lời phải phản ánh kết quả backend, không dùng câu AI tự nhận đã sửa đơn.
+                        string draftReply = BuildVoiceToolReply(draftExec.Action, draftExec.Result, tenBan);
                         AppendSessionTurn(resolvedMaBan, "assistant", draftReply);
 
                         JsonNode? pendingNode = draftExec.Action == "ORDER_CONFIRMATION_REQUIRED"
@@ -1747,6 +1939,36 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                             pendingOrder = pendingNode
                         });
                     }
+
+                    // Không có dữ liệu backend xác nhận được thì tuyệt đối không phát lại lời AI tự nhận đã sửa.
+                    string fallbackAsk;
+                    if (existingDraft == null)
+                    {
+                        fallbackAsk = "Dạ hiện tại mình không tìm thấy đơn nháp đang chờ xác nhận ở bàn này. Có thể đơn đã được gửi xuống quầy rồi ạ. Bạn muốn gọi thêm món mới hay nhờ nhân viên hỗ trợ đổi món?";
+                    }
+                    else if (existingDraft.Items.Count > 1)
+                    {
+                        fallbackAsk = "Dạ đơn nháp đang có nhiều món. Bạn nói rõ tên món muốn đổi giúp mình nhé!";
+                    }
+                    else if (TryGetExplicitSizeFromTranscript(normalizedTranscript, out _))
+                    {
+                        fallbackAsk = "Dạ món trong đơn nháp hiện tại chưa hỗ trợ đổi size, hoặc mình chưa xác định được món cần sửa. Bạn nhờ nhân viên hỗ trợ giúp mình nhé!";
+                    }
+                    else
+                    {
+                        fallbackAsk = "Dạ mình chưa xác định được món hoặc nội dung cần sửa. Bạn nói rõ hơn giúp mình nhé!";
+                    }
+
+                    AppendSessionTurn(resolvedMaBan, "assistant", fallbackAsk);
+                    return Ok(new
+                    {
+                        transcript = transcript,
+                        reply = fallbackAsk,
+                        audioBase64 = await SynthesizeTtsBase64Async(fallbackAsk),
+                        action = "NONE",
+                        shouldListenNext = existingDraft != null,
+                        suggestedItems = Array.Empty<object>()
+                    });
                 }
 
                 if (toolName == "goi_y_mon" || toolName == "tra_cuu_thuc_don")
@@ -1822,6 +2044,34 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     transcript = transcript,
                     reply = cleanReply,
                     audioBase64 = await SynthesizeTtsBase64Async(cleanReply),
+                    action = "NONE",
+                    shouldListenNext = false,
+                    suggestedItems = Array.Empty<object>()
+                });
+            }
+            catch (TaskCanceledException ex)
+            {
+                _logger.LogWarning(ex, "Gemini voice request timed out. Model={Model}", model);
+                string timeoutReply = "Dạ trợ lý đang phản hồi chậm. Bạn đợi một chút rồi thử nói lại giúp mình nhé!";
+                return Ok(new
+                {
+                    transcript = "",
+                    reply = timeoutReply,
+                    audioBase64 = await SynthesizeTtsBase64Async(timeoutReply),
+                    action = "NONE",
+                    shouldListenNext = false,
+                    suggestedItems = Array.Empty<object>()
+                });
+            }
+            catch (HttpRequestException ex)
+            {
+                _logger.LogWarning(ex, "Cannot connect to Gemini voice API. Model={Model}", model);
+                string connectionReply = "Dạ hiện tại mình chưa kết nối được với trợ lý AI. Bạn thử lại sau một chút nhé!";
+                return Ok(new
+                {
+                    transcript = "",
+                    reply = connectionReply,
+                    audioBase64 = await SynthesizeTtsBase64Async(connectionReply),
                     action = "NONE",
                     shouldListenNext = false,
                     suggestedItems = Array.Empty<object>()
