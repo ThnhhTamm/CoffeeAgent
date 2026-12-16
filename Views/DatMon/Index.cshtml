@@ -1473,9 +1473,9 @@
         return String(text || '')
             .replace(/[*_#`~]/g, '')
             .replace(/\b(\d+)\.000đ\b/gi, '$1 nghìn đồng')
-            .replace(/\bsize\s*M\b/gi, 'cỡ vừa')
-            .replace(/\bsize\s*L\b/gi, 'cỡ lớn')
-            .replace(/\bsize\s*S\b/gi, 'cỡ nhỏ')
+            .replace(/\bsize\s*M\b/gi, 'Size M')
+            .replace(/\bsize\s*L\b/gi, 'Size L')
+            .replace(/\bsize\s*S\b/gi, 'Size S')
             .split(/(?<=[.!?])\s+/)
             .map(s => s.trim())
             .filter(Boolean);

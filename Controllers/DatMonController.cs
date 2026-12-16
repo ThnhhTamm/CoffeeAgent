@@ -602,18 +602,14 @@ namespace CoffeeAgent.Controllers
             return "update";
         }
 
-        private static string PrepareSpeechText(string text)
-        {
-            string clean = Regex.Replace(text ?? "", @"[*_#`~""“”]", "")
-                .Replace("size M", "cỡ vừa", StringComparison.OrdinalIgnoreCase)
-                .Replace("size L", "cỡ lớn", StringComparison.OrdinalIgnoreCase)
-                .Replace("size S", "cỡ nhỏ", StringComparison.OrdinalIgnoreCase)
-                .Trim();
-            clean = Regex.Replace(clean, @"\b(\d+)\.000đ\b", "$1 nghìn đồng", RegexOptions.IgnoreCase);
-            if (clean.Length > 450)
-                clean = clean.Substring(0, 450);
-            return clean;
-        }
+       private static string PrepareSpeechText(string text)
+{
+    string clean = Regex.Replace(text ?? "", @"[*_#`~""“”]", "").Trim();
+    clean = Regex.Replace(clean, @"\b(\d+)\.000đ\b", "$1 nghìn đồng", RegexOptions.IgnoreCase);
+    if (clean.Length > 450)
+        clean = clean.Substring(0, 450);
+    return clean;
+}
 
         private async Task<byte[]?> SynthesizeTtsWavBytesAsync(string text)
         {
