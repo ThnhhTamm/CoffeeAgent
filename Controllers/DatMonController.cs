@@ -25,9 +25,17 @@ namespace CoffeeAgent.Controllers
         private static readonly HttpClient _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
 
         private static readonly ConcurrentDictionary<string, byte[]> TtsWavCache = new();
-        private static List<SanPham>? _cachedMenu;
+        private sealed record MenuItemDto(
+            int MaSanPham,
+            string TenSanPham,
+            decimal DonGia,
+            string? HinhAnh,
+            string? TenDanhMuc);
+
+        private static List<MenuItemDto>? _cachedMenu;
         private static DateTime _menuCacheExpiresAt = DateTime.MinValue;
         private static readonly SemaphoreSlim _menuCacheLock = new(1, 1);
+        private static readonly ConcurrentDictionary<int, SemaphoreSlim> TableOrderLocks = new();
 
         private sealed record PendingRobotOrder(
             string Token,
@@ -75,29 +83,83 @@ namespace CoffeeAgent.Controllers
         private string GetGeminiModel()
         {
             string configuredModel = (_config["Gemini:Model"] ?? "").Trim();
-            return string.IsNullOrWhiteSpace(configuredModel) ? "gemini-3.5-flash-lite" : configuredModel;
+            if (string.IsNullOrWhiteSpace(configuredModel))
+                return "gemini-3.5-flash-lite";
+
+            // GenerateContent endpoint đã có sẵn /models/ trong URL.
+            return configuredModel.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+                ? configuredModel.Substring("models/".Length)
+                : configuredModel;
+        }
+
+        private string GetGeminiLiveModel()
+        {
+            string configuredLive = (_config["Gemini:LiveModel"] ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(configuredLive))
+                return "models/gemini-3.8-live";
+
+            return configuredLive.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+                ? configuredLive
+                : "models/" + configuredLive;
+        }
+
+        private async Task<(bool IsValid, Ban? Ban, string ErrorMessage)> ValidateTableQrAccessAsync(
+            int maBan,
+            string? qrToken)
+        {
+            var ban = await _context.Bans.FirstOrDefaultAsync(b => b.MaBan == maBan);
+            if (ban == null)
+                return (false, null, "Không tìm thấy thông tin bàn hợp lệ.");
+
+            string expected = (ban.MaQR ?? string.Empty).Trim();
+            string incoming = (qrToken ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(expected) || string.IsNullOrWhiteSpace(incoming) ||
+                !string.Equals(expected, incoming, StringComparison.Ordinal))
+            {
+                return (false, ban, "Mã QR không hợp lệ hoặc đã hết hạn. Vui lòng quét lại mã QR tại bàn!");
+            }
+
+            return (true, ban, string.Empty);
+        }
+
+        private static List<SanPham> MaterializeMenuItems(IEnumerable<MenuItemDto> items)
+        {
+            return items.Select(x => new SanPham
+            {
+                MaSanPham = x.MaSanPham,
+                TenSanPham = x.TenSanPham,
+                DonGia = x.DonGia,
+                HinhAnh = x.HinhAnh,
+                DangBan = true,
+                DanhMuc = x.TenDanhMuc == null ? null : new DanhMuc { TenDanhMuc = x.TenDanhMuc }
+            }).ToList();
         }
 
         private async Task<List<SanPham>> GetCachedMenuAsync()
         {
             if (_cachedMenu != null && DateTime.UtcNow < _menuCacheExpiresAt)
-                return _cachedMenu;
+                return MaterializeMenuItems(_cachedMenu);
 
             await _menuCacheLock.WaitAsync();
             try
             {
                 if (_cachedMenu != null && DateTime.UtcNow < _menuCacheExpiresAt)
-                    return _cachedMenu;
+                    return MaterializeMenuItems(_cachedMenu);
 
-                var list = await _context.SanPhams
+                var cachedDtos = await _context.SanPhams
                     .AsNoTracking()
-                    .Include(s => s.DanhMuc)
                     .Where(s => s.DangBan)
+                    .Select(s => new MenuItemDto(
+                        s.MaSanPham,
+                        s.TenSanPham,
+                        s.DonGia,
+                        s.HinhAnh,
+                        s.DanhMuc != null ? s.DanhMuc.TenDanhMuc : null))
                     .ToListAsync();
 
-                _cachedMenu = list;
+                _cachedMenu = cachedDtos;
                 _menuCacheExpiresAt = DateTime.UtcNow.AddSeconds(60);
-                return list;
+                return MaterializeMenuItems(cachedDtos);
             }
             finally
             {
@@ -207,30 +269,132 @@ namespace CoffeeAgent.Controllers
                    Encoding.ASCII.GetString(data, 8, 4) == "WAVE";
         }
 
-        private static PendingRobotOrder? GetActivePendingOrderForTable(int maBan, string? token = null)
+        // Lưu đơn nháp vào SQLite để có thể khôi phục khi ứng dụng trên Render khởi động lại.
+        private async Task<bool> PersistPendingDraftAsync(PendingRobotOrder draft)
         {
-            foreach (var expired in PendingRobotOrders.Where(x => x.Value.ExpiresAt < DateTime.UtcNow).Select(x => x.Key).ToList())
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var oldRecords = await _context.YeuCauHoTros
+                    .Where(x => x.MaBan == draft.MaBan && x.LoaiYeuCau == "RobotDraft")
+                    .ToListAsync();
+                if (oldRecords.Count > 0)
+                    _context.YeuCauHoTros.RemoveRange(oldRecords);
+
+                _context.YeuCauHoTros.Add(new YeuCauHoTro
+                {
+                    MaBan = draft.MaBan,
+                    LoaiYeuCau = "RobotDraft",
+                    NoiDung = JsonSerializer.Serialize(draft),
+                    ThoiGianTao = DateTime.Now,
+                    TrangThai = "Draft"
+                });
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                try { await transaction.RollbackAsync(); } catch { }
+                _logger.LogError(ex, "Không thể lưu đơn nháp SQLite cho bàn {MaBan}.", draft.MaBan);
+                return false;
+            }
+        }
+
+        private async Task<bool> RemovePersistedDraftsForTableAsync(int maBan)
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var records = await _context.YeuCauHoTros
+                    .Where(x => x.MaBan == maBan && x.LoaiYeuCau == "RobotDraft")
+                    .ToListAsync();
+                if (records.Count > 0)
+                {
+                    _context.YeuCauHoTros.RemoveRange(records);
+                    await _context.SaveChangesAsync();
+                }
+                await transaction.CommitAsync();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                try { await transaction.RollbackAsync(); } catch { }
+                _logger.LogError(ex, "Không thể xóa đơn nháp SQLite cho bàn {MaBan}.", maBan);
+                return false;
+            }
+        }
+
+        private async Task<PendingRobotOrder?> GetActivePendingOrderForTableAsync(int maBan, string? token = null)
+        {
+            foreach (var expired in PendingRobotOrders
+                .Where(x => x.Value.ExpiresAt < DateTime.UtcNow)
+                .Select(x => x.Key).ToList())
             {
                 PendingRobotOrders.TryRemove(expired, out _);
             }
 
-            if (!string.IsNullOrWhiteSpace(token) && PendingRobotOrders.TryGetValue(token, out var byToken))
+            // Nếu client truyền token thì chỉ chấp nhận đúng token đó, tuyệt đối không fallback sang đơn khác.
+            if (!string.IsNullOrWhiteSpace(token))
             {
-                return byToken.MaBan == maBan && byToken.ExpiresAt >= DateTime.UtcNow ? byToken : null;
+                if (PendingRobotOrders.TryGetValue(token, out var memoryDraft))
+                    return memoryDraft.MaBan == maBan && memoryDraft.ExpiresAt >= DateTime.UtcNow ? memoryDraft : null;
+            }
+            else
+            {
+                var memoryDraft = PendingRobotOrders.Values
+                    .Where(x => x.MaBan == maBan && x.ExpiresAt >= DateTime.UtcNow)
+                    .OrderByDescending(x => x.ExpiresAt)
+                    .FirstOrDefault();
+                if (memoryDraft != null) return memoryDraft;
             }
 
-            return PendingRobotOrders.Values
-                .Where(x => x.MaBan == maBan && x.ExpiresAt >= DateTime.UtcNow)
-                .OrderByDescending(x => x.ExpiresAt)
-                .FirstOrDefault();
+            try
+            {
+                var record = await _context.YeuCauHoTros
+                    .AsNoTracking()
+                    .Where(x => x.MaBan == maBan && x.LoaiYeuCau == "RobotDraft" && x.TrangThai == "Draft")
+                    .OrderByDescending(x => x.ThoiGianTao)
+                    .FirstOrDefaultAsync();
+
+                if (record == null || string.IsNullOrWhiteSpace(record.NoiDung))
+                    return null;
+
+                var restored = JsonSerializer.Deserialize<PendingRobotOrder>(record.NoiDung);
+                if (restored == null || restored.MaBan != maBan || restored.ExpiresAt < DateTime.UtcNow)
+                {
+                    await RemovePersistedDraftsForTableAsync(maBan);
+                    return null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(token) &&
+                    !string.Equals(restored.Token, token, StringComparison.Ordinal))
+                    return null;
+
+                PendingRobotOrders[restored.Token] = restored;
+                return restored;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể khôi phục đơn nháp từ SQLite cho bàn {MaBan}.", maBan);
+                return null;
+            }
         }
 
-        private static void ClearPendingOrdersForTable(int maBan)
+        private async Task<bool> ClearPendingOrdersForTableAsync(int maBan)
         {
-            foreach (var key in PendingRobotOrders.Where(x => x.Value.MaBan == maBan).Select(x => x.Key).ToList())
+            // Xóa bản ghi bền vững trước; nếu DB lỗi thì không xóa bản nháp trong RAM.
+            if (!await RemovePersistedDraftsForTableAsync(maBan))
+                return false;
+
+            foreach (var key in PendingRobotOrders
+                .Where(x => x.Value.MaBan == maBan)
+                .Select(x => x.Key).ToList())
             {
                 PendingRobotOrders.TryRemove(key, out _);
             }
+            return true;
         }
 
         private static bool IsAffirmativeSpeech(string text)
@@ -293,10 +457,13 @@ namespace CoffeeAgent.Controllers
             if (string.IsNullOrWhiteSpace(userText)) return results;
 
             string lowerText = userText.ToLowerInvariant();
+            bool hasExplicitSize = Regex.IsMatch(lowerText, @"\b(size\s*[sml]|cỡ\s*(?:lớn|nhỏ|vừa)|ly\s*(?:lớn|nhỏ|vừa))\b");
             string size = Regex.IsMatch(lowerText, @"\b(size\s*l|cỡ\s*lớn|ly\s*lớn)\b") ? "L"
                         : Regex.IsMatch(lowerText, @"\b(size\s*s|cỡ\s*nhỏ|ly\s*nhỏ)\b") ? "S"
                         : "M";
             decimal extraSize = size == "L" ? 10000m : 0m;
+            bool hasPearl = lowerText.Contains("trân châu") || lowerText.Contains("tran chau");
+            decimal extraPearl = hasPearl ? 10000m : 0m;
 
             string sugar = lowerText.Contains("ít đường") ? "Ít đường"
                          : lowerText.Contains("nhiều đường") ? "Nhiều đường"
@@ -343,8 +510,12 @@ namespace CoffeeAgent.Controllers
                         MaSanPham = sp.MaSanPham,
                         TenSanPham = sp.TenSanPham,
                         Size = isFood ? "" : size,
+                        HasExplicitSize = !isFood && hasExplicitSize,
                         SoLuong = qty,
-                        DonGia = sp.DonGia + (isFood ? 0m : extraSize),
+                        DonGiaCoBan = sp.DonGia,
+                        DonGia = sp.DonGia + (isFood ? 0m : extraSize + extraPearl),
+                        CoTranChau = !isFood && hasPearl,
+                        HasExplicitTopping = !isFood && hasPearl,
                         GhiChu = note
                     }));
                 }
@@ -382,7 +553,7 @@ namespace CoffeeAgent.Controllers
             {
                 string ttsText = cleanText.Length > 200 ? cleanText.Substring(0, 200) : cleanText;
                 string fallbackUrl = $"https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q={Uri.EscapeDataString(ttsText)}";
-                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2200));
+                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(5000));
                 using var req = new HttpRequestMessage(HttpMethod.Get, fallbackUrl);
                 req.Headers.UserAgent.ParseAdd("Mozilla/5.0");
                 using var fbRes = await _httpClient.SendAsync(req, cts.Token);
@@ -531,6 +702,332 @@ namespace CoffeeAgent.Controllers
             return $"Dạ vâng, Bé Phin đã chuyển {quantity} {name}{sizeText}{tableText} thẳng xuống quầy pha chế rồi ạ. Bạn muốn gọi thêm món gì nữa không?";
         }
 
+        // =====================================================================
+        // GEMINI LIVE API: CẤP EPHEMERAL TOKEN CHO KẾT NỐI WEBSOCKET TỪ TRÌNH DUYỆT
+        // =====================================================================
+        private static JsonArray BuildGeminiToolsDeclaration()
+        {
+            var declarations = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["name"] = "tra_cuu_thuc_don",
+                    ["description"] = "Tra cứu món đang bán, giá, danh mục hoặc tình trạng đơn hàng của bàn hiện tại.",
+                    ["parameters"] = new JsonObject
+                    {
+                        ["type"] = "OBJECT",
+                        ["properties"] = new JsonObject
+                        {
+                            ["tu_khoa"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên món, loại đồ uống, bánh hoặc từ khóa về đơn hàng." },
+                            ["gia_toi_da"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Ngân sách tối đa, nếu khách có nêu." }
+                        }
+                    }
+                },
+                new JsonObject
+                {
+                    ["name"] = "goi_y_mon",
+                    ["description"] = "Gợi ý đồ uống, bánh hoặc combo dựa trên ngân sách và khẩu vị khách.",
+                    ["parameters"] = new JsonObject
+                    {
+                        ["type"] = "OBJECT",
+                        ["properties"] = new JsonObject
+                        {
+                            ["khau_vi"] = new JsonObject { ["type"] = "STRING", ["description"] = "Khẩu vị, sở thích hoặc yêu cầu của khách, ví dụ ít ngọt, cà phê, combo bánh." },
+                            ["ngan_sach"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Ngân sách tối đa bằng đồng Việt Nam." }
+                        }
+                    }
+                },
+                new JsonObject
+                {
+                    ["name"] = "them_mon_vao_ban",
+                    ["description"] = "Tạo hoặc cập nhật đơn nháp. Chỉ dùng che_do=confirm khi khách xác nhận rõ ràng đơn nháp hiện tại.",
+                    ["parameters"] = new JsonObject
+                    {
+                        ["type"] = "OBJECT",
+                        ["properties"] = new JsonObject
+                        {
+                            ["che_do"] = new JsonObject
+                            {
+                                ["type"] = "STRING",
+                                ["enum"] = new JsonArray("replace", "append", "update", "remove", "confirm"),
+                                ["description"] = "replace: tạo đơn nháp mới; append: thêm món; update: sửa số lượng/size/ghi chú; remove: bỏ món; confirm: chốt đơn nháp đã có."
+                            },
+                            ["danh_sach_mon"] = new JsonObject
+                            {
+                                ["type"] = "ARRAY",
+                                ["items"] = new JsonObject
+                                {
+                                    ["type"] = "OBJECT",
+                                    ["properties"] = new JsonObject
+                                    {
+                                        ["ma_san_pham"] = new JsonObject { ["type"] = "INTEGER" },
+                                        ["so_luong"] = new JsonObject { ["type"] = "INTEGER" },
+                                        ["size"] = new JsonObject { ["type"] = "STRING", ["enum"] = new JsonArray("S", "M", "L") },
+                                        ["co_tran_chau"] = new JsonObject { ["type"] = "BOOLEAN", ["description"] = "Có thêm topping trân châu hay không." },
+                                        ["ghi_chu"] = new JsonObject { ["type"] = "STRING" }
+                                    },
+                                    ["required"] = new JsonArray("ma_san_pham", "so_luong")
+                                }
+                            }
+                        },
+                        ["required"] = new JsonArray("che_do")
+                    }
+                },
+                new JsonObject
+                {
+                    ["name"] = "goi_nhan_vien",
+                    ["description"] = "Gửi yêu cầu để nhân viên phục vụ đến bàn hỗ trợ khách.",
+                    ["parameters"] = new JsonObject
+                    {
+                        ["type"] = "OBJECT",
+                        ["properties"] = new JsonObject
+                        {
+                            ["noi_dung"] = new JsonObject { ["type"] = "STRING", ["description"] = "Lý do cần nhân viên hỗ trợ." }
+                        }
+                    }
+                },
+                new JsonObject
+                {
+                    ["name"] = "yeu_cau_thanh_toan",
+                    ["description"] = "Gửi yêu cầu thanh toán đến thu ngân cho bàn hiện tại.",
+                    ["parameters"] = new JsonObject
+                    {
+                        ["type"] = "OBJECT",
+                        ["properties"] = new JsonObject
+                        {
+                            ["phuong_thuc"] = new JsonObject { ["type"] = "STRING", ["description"] = "Phương thức thanh toán khách dự định sử dụng, nếu có." }
+                        }
+                    }
+                }
+            };
+
+            return new JsonArray
+            {
+                new JsonObject { ["functionDeclarations"] = declarations }
+            };
+        }
+
+        [HttpPost]
+        public async Task<IActionResult> CapTokenLive([FromBody] LiveTokenRequest req)
+        {
+            if (req == null || req.MaBan <= 0)
+                return BadRequest(new { success = false, message = "Thiếu thông tin bàn." });
+
+            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, message = auth.ErrorMessage });
+
+            string apiKey = (_config["Gemini:ApiKey"] ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Contains("DÁN_GEMINI", StringComparison.OrdinalIgnoreCase))
+                return Ok(new { success = false, fallback = true, message = "Chưa cấu hình Gemini API Key." });
+
+            try
+            {
+                int maBan = auth.Ban.MaBan;
+                var sanPhams = await GetCachedMenuAsync();
+                var draft = await GetActivePendingOrderForTableAsync(maBan);
+                string context = BuildSessionContextSummary(maBan, sanPhams, draft);
+                string menu = string.Join("\n", sanPhams.Select(s =>
+                    $"- MaSanPham={s.MaSanPham}; Ten={s.TenSanPham}; DanhMuc={s.DanhMuc?.TenDanhMuc}; Loai={(LaMonAn(s) ? "Đồ ăn/bánh" : "Đồ uống")}; Gia={s.DonGia:0}đ"));
+
+                string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista ảo của CoffeeHub tại {auth.Ban.TenBan}.
+Bạn nói tiếng Việt tự nhiên, thân thiện, lịch sự và gọn trong 1-2 câu mỗi lượt.
+Bạn phải dùng đúng 5 công cụ nghiệp vụ khi cần tra cứu hoặc thao tác: tra_cuu_thuc_don, goi_y_mon, them_mon_vao_ban, goi_nhan_vien, yeu_cau_thanh_toan.
+Không tự bịa món, mã sản phẩm, giá hoặc trạng thái đơn. Chỉ chọn món có trong thực đơn dưới đây.
+Khi khách gọi món, hãy tạo đơn nháp bằng them_mon_vao_ban với che_do=replace hoặc append. Đọc lại món, số lượng, size và tổng tiền dự kiến; không tự chốt đơn.
+Chỉ gọi them_mon_vao_ban với che_do=confirm khi khách xác nhận rõ ràng như 'đúng', 'xác nhận', 'chốt đơn'. Nếu khách muốn sửa thì cập nhật đơn nháp trước.
+Khi hỏi giá, menu hoặc tiến độ đơn, dùng tra_cuu_thuc_don. Khi xin tư vấn, dùng goi_y_mon. Khi khách cần người phục vụ, dùng goi_nhan_vien. Khi muốn thanh toán, dùng yeu_cau_thanh_toan.
+Không nói đã đặt thành công khi đơn vẫn đang ở trạng thái nháp.
+
+NGỮ CẢNH PHIÊN BÀN:
+{context}
+
+THỰC ĐƠN ĐANG BÁN:
+{menu}";
+
+                string model = GetGeminiLiveModel();
+                var setup = new JsonObject
+                {
+                    ["model"] = model,
+                    ["generationConfig"] = new JsonObject
+                    {
+                        ["responseModalities"] = new JsonArray("AUDIO"),
+                        ["speechConfig"] = new JsonObject
+                        {
+                            ["voiceConfig"] = new JsonObject
+                            {
+                                ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = "Aoede" }
+                            }
+                        }
+                    },
+                    ["systemInstruction"] = new JsonObject
+                    {
+                        ["parts"] = new JsonArray(new JsonObject { ["text"] = systemPrompt })
+                    },
+                    ["tools"] = BuildGeminiToolsDeclaration(),
+                    ["inputAudioTranscription"] = new JsonObject(),
+                    ["outputAudioTranscription"] = new JsonObject(),
+                    ["sessionResumption"] = new JsonObject(),
+                    ["realtimeInputConfig"] = new JsonObject
+                    {
+                        ["automaticActivityDetection"] = new JsonObject
+                        {
+                            ["silenceDurationMs"] = 700
+                        }
+                    }
+                };
+
+                // Ephemeral token dùng v1beta. Khóa model trên server; API key không gửi xuống trình duyệt.
+                var tokenPayload = new JsonObject
+                {
+                    ["uses"] = 1,
+                    ["expireTime"] = DateTime.UtcNow.AddMinutes(30).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                    ["newSessionExpireTime"] = DateTime.UtcNow.AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                    ["liveConnectConstraints"] = new JsonObject
+                    {
+                        ["model"] = model,
+                        ["config"] = new JsonObject
+                        {
+                            ["responseModalities"] = new JsonArray("AUDIO")
+                        }
+                    }
+                };
+
+                using var request = new HttpRequestMessage(HttpMethod.Post, "https://generativelanguage.googleapis.com/v1beta/auth_tokens");
+                request.Headers.Add("x-goog-api-key", apiKey);
+                request.Content = new StringContent(tokenPayload.ToJsonString(), Encoding.UTF8, "application/json");
+
+                using var response = await _httpClient.SendAsync(request);
+                string responseBody = await response.Content.ReadAsStringAsync();
+                if (!response.IsSuccessStatusCode)
+                {
+                    _logger.LogWarning("Gemini Live token HTTP {Status}: {Body}", (int)response.StatusCode, responseBody);
+                    return Ok(new { success = false, fallback = true, message = "Không cấp được phiên Gemini Live." });
+                }
+
+                var tokenJson = JsonNode.Parse(responseBody);
+                string? ephemeralToken = tokenJson?["name"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(ephemeralToken))
+                    return Ok(new { success = false, fallback = true, message = "Gemini không trả về token hợp lệ." });
+
+                string wsUrl = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=" + Uri.EscapeDataString(ephemeralToken);
+                return Ok(new
+                {
+                    success = true,
+                    wsUrl,
+                    model,
+                    setup,
+                    expiresInSeconds = 60
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Không thể tạo Gemini Live ephemeral token.");
+                return Ok(new { success = false, fallback = true, message = "Không thể kết nối Gemini Live lúc này." });
+            }
+        }
+
+        [HttpPost]
+        public async Task<IActionResult> ThucThiCongCuLive([FromBody] LiveToolExecutionRequest req)
+        {
+            if (req == null || req.MaBan <= 0 || string.IsNullOrWhiteSpace(req.ToolName))
+                return BadRequest(new { success = false, message = "Yêu cầu công cụ không hợp lệ." });
+
+            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, message = auth.ErrorMessage });
+
+            int maBan = auth.Ban.MaBan;
+            var sanPhams = await GetCachedMenuAsync();
+            if (!string.IsNullOrWhiteSpace(req.UserTranscript))
+                AppendSessionTurn(maBan, "user", req.UserTranscript);
+
+            JsonObject args;
+            try
+            {
+                args = JsonNode.Parse(string.IsNullOrWhiteSpace(req.ArgsJson) ? "{}" : req.ArgsJson)?.AsObject() ?? new JsonObject();
+            }
+            catch
+            {
+                return BadRequest(new { success = false, message = "Tham số công cụ không đúng định dạng JSON." });
+            }
+
+            string toolName = req.ToolName.Trim().ToLowerInvariant();
+            var suggestedItems = new List<object>();
+            JsonNode? pendingOrder = null;
+            (object Result, string Action) exec;
+
+            if (toolName == "them_mon_vao_ban")
+            {
+                string mode = (args["che_do"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
+                if (mode is not ("replace" or "append" or "update" or "remove" or "confirm"))
+                    mode = "replace";
+
+                var existingDraft = await GetActivePendingOrderForTableAsync(maBan);
+                if (mode == "confirm")
+                {
+                    if (existingDraft == null)
+                    {
+                        return Ok(new
+                        {
+                            success = false,
+                            action = "NONE",
+                            toolResult = new { success = false, message = "Hiện không có đơn nháp để xác nhận." },
+                            suggestedItems,
+                            pendingOrder = (object?)null
+                        });
+                    }
+
+                    var confirmResult = await ThucThiChotDonBanNhap(existingDraft, sanPhams, req.UserTranscript ?? string.Empty);
+                    if (confirmResult is ObjectResult objectResult)
+                    {
+                        bool ok = objectResult.StatusCode == null || (objectResult.StatusCode >= 200 && objectResult.StatusCode < 300);
+                        JsonObject? confirmationNode = objectResult.Value == null
+                            ? null
+                            : JsonSerializer.SerializeToNode(objectResult.Value) as JsonObject;
+                        JsonNode toolResult = confirmationNode?["toolResult"]?.DeepClone()
+                            ?? new JsonObject { ["success"] = ok };
+
+                        return Ok(new
+                        {
+                            success = ok,
+                            action = ok ? "ORDER_ADDED" : "NONE",
+                            toolResult,
+                            suggestedItems,
+                            pendingOrder = (object?)null
+                        });
+                    }
+
+                    return Ok(new { success = false, action = "NONE", toolResult = new { success = false, message = "Không thể xác nhận đơn." }, suggestedItems, pendingOrder = (object?)null });
+                }
+
+                var items = ParseAiOrderItems(args["danh_sach_mon"]?.AsArray(), sanPhams);
+                exec = await CapNhatDonNhapTheoCheDoAsync(maBan, items, mode, existingDraft);
+                if (exec.Action == "ORDER_CONFIRMATION_REQUIRED")
+                    pendingOrder = JsonNode.Parse(JsonSerializer.Serialize(exec.Result));
+            }
+            else
+            {
+                exec = toolName switch
+                {
+                    "tra_cuu_thuc_don" => await ToolTraCuuThucDon(args, maBan, sanPhams, suggestedItems),
+                    "goi_y_mon" => ToolGoiYMon(args, maBan, sanPhams, suggestedItems),
+                    "goi_nhan_vien" => await ToolGoiNhanVien(args, maBan),
+                    "yeu_cau_thanh_toan" => await ToolYeuCauThanhToan(args, maBan),
+                    _ => (new { success = false, message = "Công cụ không được hỗ trợ." }, "NONE")
+                };
+            }
+
+            return Ok(new
+            {
+                success = true,
+                toolResult = exec.Result,
+                action = exec.Action,
+                suggestedItems,
+                pendingOrder
+            });
+        }
+
         // 1. Mở trang đặt món từ QR: /DatMon?maBan=2&token=...
         public async Task<IActionResult> Index(int? id, [FromQuery] int? maBan, [FromQuery] string? token)
         {
@@ -558,33 +1055,30 @@ namespace CoffeeAgent.Controllers
                     ban = allBans.FirstOrDefault(b => b.MaBan == resolvedId.Value);
                 }
 
-                if (ban == null && resolvedId.Value > 0 && resolvedId.Value <= 50)
-                {
-                    ban = new Ban
-                    {
-                        TenBan = "Bàn " + paddedStr,
-                        TrangThai = "Trong",
-                        MaQR = Guid.NewGuid().ToString("N").Substring(0, 8)
-                    };
-                    _context.Bans.Add(ban);
-                    await _context.SaveChangesAsync();
-                }
             }
 
+            if (ban == null && resolvedId.HasValue)
+                return NotFound("Không tìm thấy bàn tương ứng với mã QR. Vui lòng quét lại mã QR tại bàn.");
+
             if (ban == null)
-            {
                 ban = allBans.FirstOrDefault(b => Regex.IsMatch(b.TenBan, @"0*1$")) ?? allBans.FirstOrDefault();
-            }
 
             if (ban == null)
             {
                 return Content("Chưa có dữ liệu bàn trong hệ thống. Vui lòng tạo bàn ở trang Admin.");
             }
 
-            bool hopLeToken = string.IsNullOrEmpty(token) || string.IsNullOrEmpty(ban.MaQR) || ban.MaQR == token || ban.MaBan.ToString() == token;
-            if (!hopLeToken)
+            // Trang đặt món và toàn bộ API dùng chung một mã QR xác thực.
+            if (string.IsNullOrWhiteSpace(ban.MaQR))
             {
-                return Content("Mã QR này đã hết hiệu lực hoặc đã được làm mới. Vui lòng quét lại mã QR mới tại bàn!");
+                ban.MaQR = Guid.NewGuid().ToString("N").Substring(0, 8);
+                await _context.SaveChangesAsync();
+            }
+
+            var qrAccess = await ValidateTableQrAccessAsync(ban.MaBan, token);
+            if (!qrAccess.IsValid)
+            {
+                return Content(qrAccess.ErrorMessage);
             }
 
             var danhMucs = await _context.DanhMucs.AsNoTracking().ToListAsync();
@@ -596,6 +1090,7 @@ namespace CoffeeAgent.Controllers
                 .FirstOrDefaultAsync(h => h.MaBan == ban.MaBan && h.TrangThai == "DangPhucVu");
 
             ViewBag.Ban = ban;
+            ViewBag.QrToken = ban.MaQR;
             ViewBag.DanhMucs = danhMucs;
             ViewBag.HoaDonHienTai = hoaDonHienTai;
 
@@ -606,46 +1101,113 @@ namespace CoffeeAgent.Controllers
         [HttpPost]
         public async Task<IActionResult> XacNhanDatMon([FromBody] DatMonRequest req)
         {
-            if (req == null || req.Items == null || !req.Items.Any())
+            if (req == null || req.Items == null || req.Items.Count == 0)
                 return BadRequest(new { success = false, message = "Giỏ hàng đang trống!" });
 
-            var ban = await _context.Bans.FindAsync(req.MaBan);
-            if (ban == null)
-                return NotFound(new { success = false, message = "Không tìm thấy thông tin bàn!" });
+            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, message = auth.ErrorMessage });
+            if (req.Items.Count > 50)
+                return BadRequest(new { success = false, message = "Giỏ hàng có quá nhiều dòng món." });
 
-            var hoaDon = await LayHoacTaoHoaDonBan(ban);
+            if (req.Items.Any(x => x.SoLuong <= 0 || x.SoLuong > 50 || x.MaSanPham <= 0))
+                return BadRequest(new { success = false, message = "Số lượng hoặc mã sản phẩm trong giỏ hàng không hợp lệ." });
 
-            decimal tongCongThem = 0;
-            foreach (var item in req.Items)
+            var tableLock = TableOrderLocks.GetOrAdd(req.MaBan, _ => new SemaphoreSlim(1, 1));
+            await tableLock.WaitAsync();
+            try
             {
-                var sp = await _context.SanPhams.FindAsync(item.MaSanPham);
-                if (sp == null || !sp.DangBan) continue;
+                await using var transaction = await _context.Database.BeginTransactionAsync();
+                try
+                {
+                    var ban = auth.Ban;
+                    var productIds = req.Items.Select(x => x.MaSanPham).Distinct().ToList();
+                    var products = await _context.SanPhams
+                        .Include(x => x.DanhMuc)
+                        .Where(x => productIds.Contains(x.MaSanPham) && x.DangBan)
+                        .ToDictionaryAsync(x => x.MaSanPham);
 
-                decimal donGiaThucTe = item.DonGia > 0 ? item.DonGia : sp.DonGia;
-                tongCongThem += donGiaThucTe * item.SoLuong;
+                    var unavailable = req.Items
+                        .Where(x => !products.ContainsKey(x.MaSanPham))
+                        .Select(x => x.MaSanPham)
+                        .Distinct()
+                        .ToList();
+                    if (unavailable.Count > 0)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { success = false, message = "Một số món trong giỏ không còn bán. Bạn tải lại thực đơn và chọn lại nhé!", unavailableProductIds = unavailable });
+                    }
 
-                await ThemHoacCongDonChiTietHoaDon(hoaDon.MaHoaDon, sp.MaSanPham, item.SoLuong, donGiaThucTe, item.GhiChu);
+                    var hoaDon = await LayHoacTaoHoaDonBan(ban);
+                    decimal tongCongThem = 0m;
+                    int tongSoLuongHopLe = 0;
+
+                    foreach (var item in req.Items)
+                    {
+                        var sp = products[item.MaSanPham];
+                        bool isFood = LaMonAn(sp);
+                        string size = "";
+                        if (!isFood)
+                        {
+                            string requestedSize = (item.Size ?? "").Trim().ToUpperInvariant();
+                            size = requestedSize is "S" or "M" or "L" ? requestedSize : "M";
+                        }
+
+                        bool hasPearl = !isFood && item.CoTranChau;
+                        decimal donGia = sp.DonGia + (!isFood && size == "L" ? 10000m : 0m) + (hasPearl ? 10000m : 0m);
+
+                        string note = (item.GhiChu ?? "").Trim();
+                        note = Regex.Replace(note, @"(^|,\s*)Size\s*[SML]\s*(,\s*)?", "", RegexOptions.IgnoreCase).Trim(' ', ',');
+                        if (hasPearl && !note.Contains("trân châu", StringComparison.OrdinalIgnoreCase))
+                            note = string.IsNullOrWhiteSpace(note) ? "Trân châu" : note + ", Trân châu";
+                        if (!isFood)
+                            note = $"Size {size}, {(string.IsNullOrWhiteSpace(note) ? "Đường thường, Đá thường" : note)}";
+                        else if (string.IsNullOrWhiteSpace(note))
+                            note = "Phục vụ ngay";
+
+                        tongCongThem += donGia * item.SoLuong;
+                        tongSoLuongHopLe += item.SoLuong;
+                        await ThemHoacCongDonChiTietHoaDon(hoaDon.MaHoaDon, sp.MaSanPham, item.SoLuong, donGia, note);
+                    }
+
+                    hoaDon.TongTien += tongCongThem;
+                    if (ban.TrangThai == "Trong") ban.TrangThai = "DangSuDung";
+                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+
+                    await _hubContext.Clients.All.SendAsync("NhanDonMoi", ban.TenBan, $"{ban.TenBan} vừa đặt {tongSoLuongHopLe} món mới!");
+                    await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
+                    return Ok(new { success = true, maHoaDon = hoaDon.MaHoaDon, tongTien = hoaDon.TongTien });
+                }
+                catch
+                {
+                    await transaction.RollbackAsync();
+                    throw;
+                }
             }
-
-            hoaDon.TongTien += tongCongThem;
-            if (ban.TrangThai == "Trong")
+            catch (Exception ex)
             {
-                ban.TrangThai = "DangSuDung";
+                _logger.LogError(ex, "Lỗi lưu giỏ hàng cho bàn {MaBan}.", req.MaBan);
+                return StatusCode(500, new { success = false, message = "Chưa lưu được đơn hàng. Bạn thử gửi lại nhé!" });
             }
-
-            await _context.SaveChangesAsync();
-
-            await _hubContext.Clients.All.SendAsync("NhanDonMoi", ban.TenBan, $"{ban.TenBan} vừa đặt {req.Items.Sum(x => x.SoLuong)} món mới!");
-            await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
-
-            return Ok(new { success = true, maHoaDon = hoaDon.MaHoaDon, tongTien = hoaDon.TongTien });
+            finally
+            {
+                tableLock.Release();
+            }
         }
 
         // 3. API AI AGENT BARISTA ĐA LƯỢT (Tin nhắn văn bản + Bộ nhớ ngữ cảnh phiên bàn)
         [HttpPost]
         public async Task<IActionResult> TuVanRobot([FromBody] RobotChatRequest req)
         {
-            string msg = (req?.TinNhan ?? "").Trim();
+            if (req == null)
+                return BadRequest(new { success = false, reply = "Thiếu nội dung yêu cầu." });
+
+            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, reply = auth.ErrorMessage, action = "NONE" });
+
+            string msg = (req.TinNhan ?? "").Trim();
             if (string.IsNullOrEmpty(msg))
             {
                 string emptyReply = "Dạ chào bạn! Bạn muốn dùng đồ uống gì hôm nay để mình tư vấn hoặc lên đơn giúp bạn nhé?";
@@ -659,13 +1221,12 @@ namespace CoffeeAgent.Controllers
                 });
             }
 
-            var ban = await _context.Bans.FindAsync(req!.MaBan)
-                      ?? await _context.Bans.OrderBy(b => b.MaBan).FirstOrDefaultAsync();
-            int maBan = ban?.MaBan ?? 1;
-            string tenBanHienThi = ban?.TenBan ?? $"Bàn {maBan:D2}";
+            var ban = auth.Ban;
+            int maBan = ban.MaBan;
+            string tenBanHienThi = ban.TenBan;
 
             var sanPhams = await GetCachedMenuAsync();
-            var pendingDraft = GetActivePendingOrderForTable(maBan);
+            var pendingDraft = await GetActivePendingOrderForTableAsync(maBan);
 
             if (pendingDraft != null)
             {
@@ -677,7 +1238,7 @@ namespace CoffeeAgent.Controllers
                 if (IsNegativeSpeech(msg))
                 {
                     AppendSessionTurn(maBan, "user", msg);
-                    ClearPendingOrdersForTable(maBan);
+                    await ClearPendingOrdersForTableAsync(maBan);
                     string cancelReply = "Dạ không sao ạ, mình đã hủy bản nháp vừa rồi. Bạn muốn đổi sang món gì thì nói hoặc nhắn lại giúp mình nhé!";
                     AppendSessionTurn(maBan, "assistant", cancelReply);
                     return Ok(new
@@ -711,7 +1272,7 @@ namespace CoffeeAgent.Controllers
                 if (extractedItems.Count > 0)
                 {
                     AppendSessionTurn(maBan, "user", msg);
-                    var fastExec = TaoDonChoXacNhanNhieuMon(extractedItems, maBan, mergeWithExisting: false);
+                    var fastExec = await TaoDonChoXacNhanNhieuMonAsync(extractedItems, maBan, mergeWithExisting: false);
                     string fastReply = BuildVoiceToolReply(fastExec.Action, fastExec.Result, tenBanHienThi);
                     AppendSessionTurn(maBan, "assistant", fastReply);
                     var pendingNode = JsonNode.Parse(JsonSerializer.Serialize(fastExec.Result));
@@ -746,7 +1307,11 @@ namespace CoffeeAgent.Controllers
             if (req == null)
                 return BadRequest(new { success = false, reply = "Không tìm thấy đơn cần xác nhận.", action = "NONE" });
 
-            var draft = GetActivePendingOrderForTable(req.MaBan, req.Token);
+            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, reply = auth.ErrorMessage, action = "NONE" });
+
+            var draft = await GetActivePendingOrderForTableAsync(req.MaBan, req.Token);
             if (draft == null)
                 return BadRequest(new { success = false, reply = "Yêu cầu xác nhận đã hết hạn. Bạn vui lòng gọi món lại nhé!", action = "NONE" });
 
@@ -760,137 +1325,175 @@ namespace CoffeeAgent.Controllers
             List<SanPham> sanPhams,
             string transcript)
         {
-            if (!PendingRobotOrders.TryRemove(draft.Token, out var removedDraft))
+            var tableLock = TableOrderLocks.GetOrAdd(draft.MaBan, _ => new SemaphoreSlim(1, 1));
+            await tableLock.WaitAsync();
+            try
             {
-                string dupReply = "Đơn này đã được xử lý trước đó rồi ạ.";
-                return BadRequest(new
+                var currentDraft = await GetActivePendingOrderForTableAsync(draft.MaBan, draft.Token);
+                if (currentDraft == null)
+                    return BadRequest(new { success = false, reply = "Đơn nháp không tồn tại, đã hết hạn hoặc token không hợp lệ.", action = "NONE" });
+                if (currentDraft.Items == null || currentDraft.Items.Count == 0)
+                    return BadRequest(new { success = false, reply = "Bản nháp chưa có món nào. Bạn vui lòng gọi món lại nhé!", action = "NONE" });
+
+                // Luôn đọc lại sản phẩm và giá từ DB tại thời điểm chốt đơn.
+                var productIds = currentDraft.Items.Select(x => x.MaSanPham).Distinct().ToList();
+                var freshProducts = await _context.SanPhams
+                    .Include(x => x.DanhMuc)
+                    .AsNoTracking()
+                    .Where(x => productIds.Contains(x.MaSanPham) && x.DangBan)
+                    .ToDictionaryAsync(x => x.MaSanPham);
+
+                var unavailable = currentDraft.Items
+                    .Where(x => !freshProducts.ContainsKey(x.MaSanPham))
+                    .Select(x => x.TenSanPham)
+                    .Distinct()
+                    .ToList();
+                if (unavailable.Count > 0)
+                {
+                    string unavailableText = string.Join(", ", unavailable);
+                    return BadRequest(new
+                    {
+                        success = false,
+                        reply = $"Các món {unavailableText} hiện không còn bán. Đơn nháp vẫn được giữ nguyên, bạn chỉnh sửa món giúp mình nhé!",
+                        action = "NONE",
+                        pendingOrder = new { token = currentDraft.Token, items = currentDraft.Items, tongTienDuKien = currentDraft.TongTienDuKien }
+                    });
+                }
+
+                var ban = await _context.Bans.FirstOrDefaultAsync(x => x.MaBan == currentDraft.MaBan);
+                if (ban == null)
+                    return BadRequest(new { success = false, reply = "Không tìm thấy thông tin bàn. Bạn thử lại nhé!", action = "NONE" });
+
+                await using var transaction = await _context.Database.BeginTransactionAsync();
+                try
+                {
+                    var hoaDon = await LayHoacTaoHoaDonBan(ban);
+                    decimal tongCongThem = 0m;
+                    var addedItemsSummary = new List<object>();
+
+                    foreach (var item in currentDraft.Items)
+                    {
+                        var sp = freshProducts[item.MaSanPham];
+                        bool isFood = LaMonAn(sp);
+                        string size = isFood ? "" : (string.IsNullOrWhiteSpace(item.Size) ? "M" : item.Size.Trim().ToUpperInvariant());
+                        if (!isFood && size is not ("S" or "M" or "L")) size = "M";
+
+                        bool hasPearl = !isFood && item.CoTranChau;
+                        decimal donGia = sp.DonGia + (!isFood && size == "L" ? 10000m : 0m) + (hasPearl ? 10000m : 0m);
+
+                        string note = isFood
+                            ? (string.IsNullOrWhiteSpace(item.GhiChu) ? "Phục vụ ngay" : item.GhiChu.Trim())
+                            : (item.GhiChu ?? "Đường thường, Đá thường").Trim();
+                        note = Regex.Replace(note, @"(^|,\s*)Size\s*[SML]\s*(,\s*)?", "", RegexOptions.IgnoreCase).Trim(' ', ',');
+                        if (hasPearl && !note.Contains("trân châu", StringComparison.OrdinalIgnoreCase))
+                            note = string.IsNullOrWhiteSpace(note) ? "Trân châu" : note + ", Trân châu";
+                        string fullNote = isFood ? note : $"Size {size}, {(string.IsNullOrWhiteSpace(note) ? "Đường thường, Đá thường" : note)}";
+
+                        await ThemHoacCongDonChiTietHoaDon(hoaDon.MaHoaDon, sp.MaSanPham, item.SoLuong, donGia, fullNote);
+                        tongCongThem += donGia * item.SoLuong;
+                        addedItemsSummary.Add(new
+                        {
+                            maSanPham = sp.MaSanPham,
+                            tenSanPham = sp.TenSanPham,
+                            soLuong = item.SoLuong,
+                            size,
+                            coTranChau = hasPearl,
+                            donGia,
+                            ghiChu = fullNote
+                        });
+                    }
+
+                    hoaDon.TongTien += tongCongThem;
+                    if (ban.TrangThai == "Trong") ban.TrangThai = "DangSuDung";
+
+                    var draftRecords = await _context.YeuCauHoTros
+                        .Where(x => x.MaBan == currentDraft.MaBan && x.LoaiYeuCau == "RobotDraft")
+                        .ToListAsync();
+                    if (draftRecords.Count > 0)
+                        _context.YeuCauHoTros.RemoveRange(draftRecords);
+
+                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+
+                    // Chỉ xóa RAM sau khi hóa đơn và trạng thái draft đã commit thành công.
+                    PendingRobotOrders.TryRemove(currentDraft.Token, out _);
+
+                    var firstItem = currentDraft.Items.First();
+                    string notifText = currentDraft.Items.Count > 1
+                        ? $"[Bé Phin AI] {ban.TenBan} vừa đặt {currentDraft.Items.Sum(x => x.SoLuong)} món ({string.Join(", ", currentDraft.Items.Select(x => $"{x.SoLuong} {x.TenSanPham}"))})!"
+                        : $"[Bé Phin AI] {ban.TenBan} vừa đặt {firstItem.SoLuong} {firstItem.TenSanPham}{(string.IsNullOrEmpty(firstItem.Size) ? "" : $" ({firstItem.Size})")}!";
+                    await _hubContext.Clients.All.SendAsync("NhanDonMoi", ban.TenBan, notifText);
+                    await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
+
+                    var orderResult = new
+                    {
+                        success = true,
+                        items = addedItemsSummary,
+                        tenSanPham = firstItem.TenSanPham,
+                        soLuong = firstItem.SoLuong,
+                        size = firstItem.Size,
+                        tongHoaDonBan = hoaDon.TongTien
+                    };
+                    string replyText = BuildVoiceToolReply("ORDER_ADDED", orderResult, ban.TenBan);
+                    AppendSessionTurn(currentDraft.MaBan, "assistant", replyText);
+
+                    return Ok(new
+                    {
+                        success = true,
+                        transcript,
+                        reply = replyText,
+                        audioBase64 = await SynthesizeTtsBase64Async(replyText),
+                        action = "ORDER_ADDED",
+                        shouldListenNext = false,
+                        suggestedItems = Array.Empty<object>(),
+                        pendingOrder = (object?)null,
+                        toolResult = orderResult
+                    });
+                }
+                catch
+                {
+                    await transaction.RollbackAsync();
+                    throw;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Lỗi khi chốt đơn nháp cho bàn {MaBan}; đơn nháp vẫn được giữ.", draft.MaBan);
+                return StatusCode(500, new
                 {
                     success = false,
-                    reply = dupReply,
-                    audioBase64 = await SynthesizeTtsBase64Async(dupReply),
+                    reply = "Dạ hệ thống chưa lưu đơn thành công. Đơn nháp vẫn được giữ, bạn thử xác nhận lại giúp mình nhé!",
                     action = "NONE"
                 });
             }
-
-            if (removedDraft.Items == null || removedDraft.Items.Count == 0)
+            finally
             {
-                string emptyReply = "Bản nháp chưa có món nào. Bạn vui lòng gọi món lại giúp mình nhé!";
-                return BadRequest(new
-                {
-                    success = false,
-                    reply = emptyReply,
-                    audioBase64 = await SynthesizeTtsBase64Async(emptyReply),
-                    action = "NONE"
-                });
+                tableLock.Release();
             }
-
-            var ban = await _context.Bans.FindAsync(removedDraft.MaBan);
-            if (ban == null)
-            {
-                string noTableReply = "Không tìm thấy thông tin bàn. Bạn thử lại giúp mình nhé!";
-                return BadRequest(new
-                {
-                    success = false,
-                    reply = noTableReply,
-                    audioBase64 = await SynthesizeTtsBase64Async(noTableReply),
-                    action = "NONE"
-                });
-            }
-
-            string tenBan = ban.TenBan;
-            var hoaDon = await LayHoacTaoHoaDonBan(ban);
-
-            decimal tongCongThem = 0;
-            var addedItemsSummary = new List<object>();
-
-            foreach (var item in removedDraft.Items)
-            {
-                var sp = sanPhams.FirstOrDefault(s => s.MaSanPham == item.MaSanPham);
-                if (sp == null) continue;
-
-                bool isFood = LaMonAn(sp);
-                string size = isFood ? "" : (string.IsNullOrWhiteSpace(item.Size) ? "M" : item.Size.ToUpperInvariant());
-                decimal phuThuSize = (!isFood && size == "L") ? 10000 : 0;
-                decimal donGia = sp.DonGia + phuThuSize;
-                string fullNote = isFood
-                    ? (string.IsNullOrWhiteSpace(item.GhiChu) ? "Phục vụ ngay" : item.GhiChu)
-                    : $"Size {size}, {(string.IsNullOrWhiteSpace(item.GhiChu) ? "Đường thường, Đá thường" : item.GhiChu)}";
-
-                await ThemHoacCongDonChiTietHoaDon(hoaDon.MaHoaDon, sp.MaSanPham, item.SoLuong, donGia, fullNote);
-                tongCongThem += donGia * item.SoLuong;
-
-                addedItemsSummary.Add(new
-                {
-                    maSanPham = sp.MaSanPham,
-                    tenSanPham = sp.TenSanPham,
-                    soLuong = item.SoLuong,
-                    size,
-                    ghiChu = fullNote
-                });
-            }
-
-            if (addedItemsSummary.Count == 0)
-            {
-                string oosReply = "Các món bạn chọn hiện tạm hết hàng. Bạn chọn món khác giúp mình nhé!";
-                return BadRequest(new
-                {
-                    success = false,
-                    reply = oosReply,
-                    audioBase64 = await SynthesizeTtsBase64Async(oosReply),
-                    action = "NONE"
-                });
-            }
-
-            hoaDon.TongTien += tongCongThem;
-            if (ban.TrangThai == "Trong") ban.TrangThai = "DangSuDung";
-            await _context.SaveChangesAsync();
-
-            var firstItem = removedDraft.Items.First();
-            string notifText = removedDraft.Items.Count > 1
-                ? $"[Bé Phin AI] {ban.TenBan} vừa đặt {removedDraft.Items.Sum(x => x.SoLuong)} món ({string.Join(", ", removedDraft.Items.Select(x => $"{x.SoLuong} {x.TenSanPham}"))})!"
-                : $"[Bé Phin AI] {ban.TenBan} vừa đặt {firstItem.SoLuong} {firstItem.TenSanPham}{(string.IsNullOrEmpty(firstItem.Size) ? "" : $" ({firstItem.Size})")}!";
-
-            await _hubContext.Clients.All.SendAsync("NhanDonMoi", ban.TenBan, notifText);
-            await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
-
-            var orderResult = new
-            {
-                success = true,
-                items = addedItemsSummary,
-                tenSanPham = firstItem.TenSanPham,
-                soLuong = firstItem.SoLuong,
-                size = firstItem.Size,
-                tongHoaDonBan = hoaDon.TongTien
-            };
-
-            string replyText = BuildVoiceToolReply("ORDER_ADDED", orderResult, tenBan);
-            AppendSessionTurn(removedDraft.MaBan, "assistant", replyText);
-
-            return Ok(new
-            {
-                success = true,
-                transcript = transcript,
-                reply = replyText,
-                audioBase64 = await SynthesizeTtsBase64Async(replyText),
-                action = "ORDER_ADDED",
-                shouldListenNext = false,
-                suggestedItems = Array.Empty<object>(),
-                pendingOrder = (object?)null
-            });
         }
 
         [HttpPost]
         public async Task<IActionResult> HuyDonChoXacNhan([FromBody] RobotOrderConfirmationRequest req)
         {
-            if (req != null)
-            {
-                if (!string.IsNullOrWhiteSpace(req.Token))
-                    PendingRobotOrders.TryRemove(req.Token, out _);
-                ClearPendingOrdersForTable(req.MaBan);
-            }
+            if (req == null)
+                return BadRequest(new { success = false, message = "Thiếu thông tin đơn nháp." });
+
+            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, message = auth.ErrorMessage });
+
+            if (string.IsNullOrWhiteSpace(req.Token))
+                return BadRequest(new { success = false, message = "Thiếu mã đơn nháp cần hủy." });
+
+            var draft = await GetActivePendingOrderForTableAsync(req.MaBan, req.Token);
+            if (draft == null)
+                return BadRequest(new { success = false, message = "Đơn nháp không tồn tại hoặc mã xác nhận không đúng." });
+
+            if (!await ClearPendingOrdersForTableAsync(req.MaBan))
+                return StatusCode(500, new { success = false, message = "Chưa hủy được đơn nháp do lỗi lưu dữ liệu. Bạn thử lại nhé!" });
 
             string replyText = "Dạ không sao ạ, mình chưa thêm món vào đơn. Bạn nói lại món muốn gọi giúp mình nhé!";
-            if (req != null) AppendSessionTurn(req.MaBan, "assistant", replyText);
+            AppendSessionTurn(req.MaBan, "assistant", replyText);
 
             return Ok(new
             {
@@ -908,8 +1511,13 @@ namespace CoffeeAgent.Controllers
         [RequestSizeLimit(12 * 1024 * 1024)]
         public async Task<IActionResult> TuVanRobotGiongNoi(
             [FromForm] IFormFile? audio,
-            [FromForm] int maBan)
+            [FromForm] int maBan,
+            [FromForm] string? qrToken)
         {
+            var auth = await ValidateTableQrAccessAsync(maBan, qrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, reply = auth.ErrorMessage, action = "NONE" });
+
             if (audio == null || audio.Length == 0)
             {
                 string replyText = "Dạ mình chưa nhận được âm thanh. Bạn chạm vào mình và nói lại nhé!";
@@ -924,10 +1532,9 @@ namespace CoffeeAgent.Controllers
                 });
             }
 
-            var ban = await _context.Bans.FindAsync(maBan)
-                      ?? await _context.Bans.OrderBy(b => b.MaBan).FirstOrDefaultAsync();
-            int resolvedMaBan = ban?.MaBan ?? 1;
-            string tenBan = ban?.TenBan ?? $"Bàn {resolvedMaBan:D2}";
+            var ban = auth.Ban;
+            int resolvedMaBan = ban.MaBan;
+            string tenBan = ban.TenBan;
 
             var sanPhams = await GetCachedMenuAsync();
 
@@ -967,7 +1574,7 @@ namespace CoffeeAgent.Controllers
                     });
                 }
 
-                var existingDraft = GetActivePendingOrderForTable(resolvedMaBan);
+                var existingDraft = await GetActivePendingOrderForTableAsync(resolvedMaBan);
                 string sessionContext = BuildSessionContextSummary(resolvedMaBan, sanPhams, existingDraft);
 
                 string menuCompact = string.Join("\n", sanPhams.Select(s =>
@@ -1094,7 +1701,7 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 
                 if (existingDraft != null && (toolName == "confirm_no" || IsNegativeSpeech(transcript)))
                 {
-                    ClearPendingOrdersForTable(resolvedMaBan);
+                    await ClearPendingOrdersForTableAsync(resolvedMaBan);
                     string cancelReply = "Dạ không sao ạ, mình đã hủy đơn nháp vừa rồi. Bạn muốn gọi món gì thì nói lại giúp mình nhé!";
                     AppendSessionTurn(resolvedMaBan, "assistant", cancelReply);
                     return Ok(new
@@ -1119,7 +1726,7 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 
                     if (parsedItems.Count > 0 || (draftMode == "remove" && existingDraft != null))
                     {
-                        var draftExec = CapNhatDonNhapTheoCheDo(resolvedMaBan, parsedItems, draftMode, existingDraft);
+                        var draftExec = await CapNhatDonNhapTheoCheDoAsync(resolvedMaBan, parsedItems, draftMode, existingDraft);
                         string draftReply = !string.IsNullOrWhiteSpace(reply)
                             ? reply
                             : BuildVoiceToolReply(draftExec.Action, draftExec.Result, tenBan);
@@ -1244,7 +1851,7 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
             string textInput)
         {
             string tenBan = ban?.TenBan ?? $"Bàn {maBan:D2}";
-            var existingDraft = GetActivePendingOrderForTable(maBan);
+            var existingDraft = await GetActivePendingOrderForTableAsync(maBan);
             string sessionContext = BuildSessionContextSummary(maBan, sanPhams, existingDraft);
 
             AppendSessionTurn(maBan, "user", textInput);
@@ -1332,6 +1939,7 @@ THỰC ĐƠN ĐANG BÁN:
                                                     ["ma_san_pham"] = new JsonObject { ["type"] = "INTEGER" },
                                                     ["so_luong"] = new JsonObject { ["type"] = "INTEGER" },
                                                     ["size"] = new JsonObject { ["type"] = "STRING", ["description"] = "S, M hoặc L" },
+                                                    ["co_tran_chau"] = new JsonObject { ["type"] = "BOOLEAN", ["description"] = "Có thêm topping trân châu hay không." },
                                                     ["ghi_chu"] = new JsonObject { ["type"] = "STRING", ["description"] = "Đường, đá, topping" }
                                                 },
                                                 ["required"] = new JsonArray { "ma_san_pham", "so_luong" }
@@ -1434,7 +2042,7 @@ THỰC ĐƠN ĐANG BÁN:
                         {
                             string mode = (args["che_do"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
                             var listItems = ParseAiOrderItems(args["danh_sach_mon"]?.AsArray(), sanPhams);
-                            exec = CapNhatDonNhapTheoCheDo(maBan, listItems, mode, GetActivePendingOrderForTable(maBan));
+                            exec = await CapNhatDonNhapTheoCheDoAsync(maBan, listItems, mode, await GetActivePendingOrderForTableAsync(maBan));
                             if (exec.Action == "ORDER_CONFIRMATION_REQUIRED")
                             {
                                 pendingOrder = JsonNode.Parse(JsonSerializer.Serialize(exec.Result));
@@ -1519,25 +2127,42 @@ THỰC ĐƠN ĐANG BÁN:
             {
                 int maSp = itemNode?["ma_san_pham"]?.GetValue<int>() ?? 0;
                 int qty = Math.Clamp(itemNode?["so_luong"]?.GetValue<int>() ?? 1, 1, 20);
-                var sp = sanPhams.FirstOrDefault(s => s.MaSanPham == maSp);
+                var sp = sanPhams.FirstOrDefault(x => x.MaSanPham == maSp);
                 if (sp == null) continue;
 
                 bool isFood = LaMonAn(sp);
-                string sz = isFood ? "" : (itemNode?["size"]?.GetValue<string>() ?? "M").Trim().ToUpperInvariant();
-                if (!isFood && sz is not ("S" or "M" or "L")) sz = "M";
+                string? rawSize = itemNode?["size"]?.GetValue<string>();
+                bool hasExplicitSize = !isFood && !string.IsNullOrWhiteSpace(rawSize);
+                string size = isFood ? "" : (rawSize ?? "M").Trim().ToUpperInvariant();
+                if (!isFood && size is not ("S" or "M" or "L")) size = "M";
 
-                string rawNt = (itemNode?["ghi_chu"]?.GetValue<string>() ?? "").Trim();
+                string rawNote = (itemNode?["ghi_chu"]?.GetValue<string>() ?? "").Trim();
+                JsonNode? toppingNode = itemNode?["co_tran_chau"];
+                bool noteMentionsPearl = rawNote.Contains("trân châu", StringComparison.OrdinalIgnoreCase) ||
+                                         rawNote.Contains("tran chau", StringComparison.OrdinalIgnoreCase);
+                bool noteRejectsPearl = Regex.IsMatch(NormalizeProductText(rawNote), @"\b(khong|bo|huy)\s+tran chau\b");
+                bool hasExplicitTopping = !isFood && (toppingNode != null || noteMentionsPearl);
+                bool hasPearl = !isFood && (toppingNode?.GetValue<bool>() ?? (noteMentionsPearl && !noteRejectsPearl));
+
                 string note = isFood
-                    ? (string.IsNullOrWhiteSpace(rawNt) ? "Phục vụ ngay" : rawNt)
-                    : (string.IsNullOrWhiteSpace(rawNt) ? "Đường thường, Đá thường" : rawNt);
+                    ? (string.IsNullOrWhiteSpace(rawNote) ? "Phục vụ ngay" : rawNote)
+                    : (string.IsNullOrWhiteSpace(rawNote) ? "Đường thường, Đá thường" : rawNote);
+
+                decimal basePrice = sp.DonGia;
+                decimal actualPrice = basePrice + (!isFood && size == "L" ? 10000m : 0m)
+                    + (!isFood && hasPearl ? 10000m : 0m);
 
                 result.Add(new PendingOrderItem
                 {
                     MaSanPham = sp.MaSanPham,
                     TenSanPham = sp.TenSanPham,
-                    Size = sz,
+                    Size = size,
+                    HasExplicitSize = hasExplicitSize,
                     SoLuong = qty,
-                    DonGia = sp.DonGia + ((!isFood && sz == "L") ? 10000m : 0m),
+                    DonGiaCoBan = basePrice,
+                    DonGia = actualPrice,
+                    CoTranChau = hasPearl,
+                    HasExplicitTopping = hasExplicitTopping,
                     GhiChu = note
                 });
             }
@@ -1545,7 +2170,7 @@ THỰC ĐƠN ĐANG BÁN:
             return result;
         }
 
-        private (object Result, string Action) CapNhatDonNhapTheoCheDo(
+        private async Task<(object Result, string Action)> CapNhatDonNhapTheoCheDoAsync(
             int maBan,
             List<PendingOrderItem> incomingItems,
             string mode,
@@ -1557,72 +2182,87 @@ THỰC ĐƠN ĐANG BÁN:
                     MaSanPham = x.MaSanPham,
                     TenSanPham = x.TenSanPham,
                     Size = x.Size,
+                    HasExplicitSize = x.HasExplicitSize,
                     SoLuong = x.SoLuong,
+                    DonGiaCoBan = x.DonGiaCoBan > 0m ? x.DonGiaCoBan : Math.Max(0m, x.DonGia - (x.Size == "L" ? 10000m : 0m) - (x.CoTranChau ? 10000m : 0m)),
                     DonGia = x.DonGia,
+                    CoTranChau = x.CoTranChau,
+                    HasExplicitTopping = false,
                     GhiChu = x.GhiChu
                 }).ToList()
                 : new List<PendingOrderItem>();
 
+            mode = (mode ?? "replace").Trim().ToLowerInvariant();
+
             if (mode == "remove")
             {
-                if (incomingItems.Count == 0 && workingItems.Count > 0)
-                {
-                    workingItems.RemoveAt(workingItems.Count - 1);
-                }
-                else
-                {
-                    var removeIds = incomingItems.Select(i => i.MaSanPham).ToHashSet();
-                    workingItems.RemoveAll(w => removeIds.Contains(w.MaSanPham));
-                }
+                if (workingItems.Count == 0)
+                    return (new { success = false, message = "Hiện chưa có đơn nháp nào để xóa món ạ." }, "NONE");
+                if (incomingItems.Count == 0)
+                    return (new { success = false, message = "Mình chưa rõ bạn muốn bỏ món nào. Bạn nói tên món giúp mình nhé!" }, "NONE");
+
+                var removeIds = incomingItems.Select(x => x.MaSanPham).ToHashSet();
+                int removed = workingItems.RemoveAll(x => removeIds.Contains(x.MaSanPham));
+                if (removed == 0)
+                    return (new { success = false, message = "Món bạn muốn bỏ không có trong đơn nháp hiện tại." }, "NONE");
 
                 if (workingItems.Count == 0)
                 {
-                    ClearPendingOrdersForTable(maBan);
-                    return (new { success = true, message = "Đã xóa hết món khỏi đơn nháp. Bạn muốn chọn món nào khác ạ?" }, "NONE");
+                    bool cleared = await ClearPendingOrdersForTableAsync(maBan);
+                    if (cleared)
+                        return ((object)new { success = true, message = "Đã xóa hết món khỏi đơn nháp. Bạn muốn chọn món nào khác ạ?" }, "NONE");
+                    return ((object)new { success = false, message = "Chưa xóa được đơn nháp do lỗi lưu dữ liệu. Bạn thử lại nhé!" }, "NONE");
                 }
-
-                return TaoDonChoXacNhanNhieuMon(workingItems, maBan, mergeWithExisting: false);
+                return await TaoDonChoXacNhanNhieuMonAsync(workingItems, maBan);
             }
 
-            if (mode == "update" && workingItems.Count > 0)
+            if (mode == "update")
             {
-                foreach (var upd in incomingItems)
+                if (workingItems.Count == 0)
+                    return (new { success = false, message = "Hiện chưa có đơn nháp để cập nhật. Bạn gọi món trước giúp mình nhé!" }, "NONE");
+                if (incomingItems.Count == 0)
+                    return (new { success = false, message = "Mình chưa xác định được món cần sửa trong đơn nháp." }, "NONE");
+
+                foreach (var update in incomingItems)
                 {
-                    var target = workingItems.FirstOrDefault(w => w.MaSanPham == upd.MaSanPham)
-                                 ?? workingItems.Last();
-                    target.SoLuong = upd.SoLuong;
-                    if (!string.IsNullOrWhiteSpace(upd.Size))
+                    var target = workingItems.FirstOrDefault(x => x.MaSanPham == update.MaSanPham);
+                    if (target == null)
                     {
-                        decimal basePrice = target.DonGia - (target.Size == "L" ? 10000m : 0m);
-                        target.Size = upd.Size;
-                        target.DonGia = basePrice + (upd.Size == "L" ? 10000m : 0m);
+                        string currentList = string.Join(", ", workingItems.Select(x => x.TenSanPham));
+                        return (new { success = false, message = $"Không tìm thấy món '{update.TenSanPham}' trong đơn nháp hiện tại ({currentList})." }, "NONE");
                     }
-                    if (!string.IsNullOrWhiteSpace(upd.GhiChu))
-                    {
-                        target.GhiChu = upd.GhiChu;
-                    }
+
+                    target.SoLuong = update.SoLuong;
+                    if (update.HasExplicitSize && !string.IsNullOrWhiteSpace(update.Size) && !string.IsNullOrWhiteSpace(target.Size))
+                        target.Size = update.Size;
+                    if (update.HasExplicitTopping)
+                        target.CoTranChau = update.CoTranChau;
+                    if (update.HasExplicitSize || update.HasExplicitTopping)
+                        target.DonGia = target.DonGiaCoBan + (target.Size == "L" ? 10000m : 0m) + (target.CoTranChau ? 10000m : 0m);
+                    if (!string.IsNullOrWhiteSpace(update.GhiChu))
+                        target.GhiChu = update.GhiChu;
                 }
-                return TaoDonChoXacNhanNhieuMon(workingItems, maBan, mergeWithExisting: false);
+                return await TaoDonChoXacNhanNhieuMonAsync(workingItems, maBan);
             }
 
             if (mode == "append" && workingItems.Count > 0)
             {
                 foreach (var add in incomingItems)
                 {
-                    var same = workingItems.FirstOrDefault(w =>
-                        w.MaSanPham == add.MaSanPham &&
-                        w.Size == add.Size &&
-                        string.Equals(w.GhiChu, add.GhiChu, StringComparison.OrdinalIgnoreCase));
-
-                    if (same != null)
-                        same.SoLuong += add.SoLuong;
-                    else
-                        workingItems.Add(add);
+                    var same = workingItems.FirstOrDefault(x =>
+                        x.MaSanPham == add.MaSanPham && x.Size == add.Size &&
+                        x.CoTranChau == add.CoTranChau &&
+                        string.Equals(x.GhiChu, add.GhiChu, StringComparison.OrdinalIgnoreCase));
+                    if (same != null) same.SoLuong += add.SoLuong;
+                    else workingItems.Add(add);
                 }
-                return TaoDonChoXacNhanNhieuMon(workingItems, maBan, mergeWithExisting: false);
+                return await TaoDonChoXacNhanNhieuMonAsync(workingItems, maBan);
             }
 
-            return TaoDonChoXacNhanNhieuMon(incomingItems, maBan, mergeWithExisting: false);
+            if (incomingItems.Count == 0)
+                return (new { success = false, message = "Mình chưa tìm thấy món hợp lệ trong thực đơn. Bạn chọn lại giúp mình nhé!" }, "NONE");
+
+            return await TaoDonChoXacNhanNhieuMonAsync(incomingItems, maBan);
         }
 
         // CÔNG CỤ 1: tra_cuu_thuc_don (Tra cứu giá, món đang bán, so sánh & kiểm tra tiến độ đơn tại bàn)
@@ -1817,16 +2457,31 @@ THỰC ĐƠN ĐANG BÁN:
             return Regex.Replace(builder.ToString(), @"\s+", " ").Trim();
         }
 
-        private (object Result, string Action) TaoDonChoXacNhanNhieuMon(
+        private async Task<(object Result, string Action)> TaoDonChoXacNhanNhieuMonAsync(
             List<PendingOrderItem> items,
             int maBan,
             bool mergeWithExisting = false)
         {
-            if (!mergeWithExisting)
-                ClearPendingOrdersForTable(maBan);
+            if (items == null || items.Count == 0)
+                return (new { success = false, message = "Đơn nháp chưa có món hợp lệ." }, "NONE");
+
+            foreach (var item in items)
+            {
+                item.SoLuong = Math.Clamp(item.SoLuong, 1, 20);
+                if (item.DonGiaCoBan <= 0m)
+                    return (new { success = false, message = "Không xác định được giá gốc của một món trong đơn." }, "NONE");
+                item.DonGia = item.DonGiaCoBan + (item.Size == "L" ? 10000m : 0m) + (item.CoTranChau ? 10000m : 0m);
+            }
 
             string token = Guid.NewGuid().ToString("N");
             var draft = new PendingRobotOrder(token, maBan, items, DateTime.UtcNow.AddMinutes(15));
+
+            // Ghi bản nháp xuống SQLite trước khi báo thành công cho giao diện.
+            if (!await PersistPendingDraftAsync(draft))
+                return (new { success = false, message = "Chưa lưu được đơn nháp. Bạn thử lại giúp mình nhé!" }, "NONE");
+
+            foreach (var oldKey in PendingRobotOrders.Where(x => x.Value.MaBan == maBan).Select(x => x.Key).ToList())
+                PendingRobotOrders.TryRemove(oldKey, out _);
             PendingRobotOrders[token] = draft;
 
             var first = items.First();
@@ -1841,9 +2496,10 @@ THỰC ĐƠN ĐANG BÁN:
                     tenSanPham = i.TenSanPham,
                     soLuong = i.SoLuong,
                     size = i.Size,
+                    coTranChau = i.CoTranChau,
                     ghiChu = i.GhiChu,
                     donGia = i.DonGia
-                }),
+                }).ToList(),
                 maSanPham = first.MaSanPham,
                 tenSanPham = first.TenSanPham,
                 soLuong = draft.SoLuong,
@@ -1851,7 +2507,7 @@ THỰC ĐƠN ĐANG BÁN:
                 ghiChu = first.GhiChu,
                 donGiaDuKien = first.DonGia,
                 tongTienDuKien = draft.TongTienDuKien,
-                expiresInSeconds = 180
+                expiresInSeconds = 900
             };
 
             return (result, "ORDER_CONFIRMATION_REQUIRED");
@@ -1940,6 +2596,7 @@ THỰC ĐƠN ĐANG BÁN:
                 c.MaHoaDon == maHoaDon &&
                 c.MaSanPham == maSanPham &&
                 c.GhiChu == ghiChu &&
+                c.DonGiaLucDat == donGia &&
                 c.TrangThaiMon == "ChoPhaChe");
 
             if (existing != null)
@@ -2062,8 +2719,11 @@ THỰC ĐƠN ĐANG BÁN:
         [HttpPost]
         public async Task<IActionResult> GuiYeuCauHoTro([FromBody] YeuCauHoTroRequest req)
         {
-            var ban = await _context.Bans.FindAsync(req.MaBan);
-            if (ban == null) return NotFound();
+            if (req == null) return BadRequest(new { success = false });
+            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, message = auth.ErrorMessage });
+            var ban = auth.Ban;
 
             _context.YeuCauHoTros.Add(new YeuCauHoTro
             {
@@ -2089,8 +2749,12 @@ THỰC ĐƠN ĐANG BÁN:
 
         // 5. API Lấy trạng thái đơn hàng hiện tại của bàn
         [HttpGet]
-        public async Task<IActionResult> LayTrangThaiDon(int maBan)
+        public async Task<IActionResult> LayTrangThaiDon(int maBan, [FromQuery] string? qrToken)
         {
+            var auth = await ValidateTableQrAccessAsync(maBan, qrToken);
+            if (!auth.IsValid)
+                return Unauthorized(new { success = false, message = auth.ErrorMessage });
+
             var hoaDon = await _context.HoaDons
                 .Include(h => h.ChiTietHoaDons!)
                 .ThenInclude(c => c.SanPham)
@@ -2126,14 +2790,19 @@ THỰC ĐƠN ĐANG BÁN:
         public int MaSanPham { get; set; }
         public string TenSanPham { get; set; } = "";
         public string Size { get; set; } = "M";
+        public bool HasExplicitSize { get; set; }
         public int SoLuong { get; set; } = 1;
+        public decimal DonGiaCoBan { get; set; }
         public decimal DonGia { get; set; }
+        public bool CoTranChau { get; set; }
+        public bool HasExplicitTopping { get; set; }
         public string GhiChu { get; set; } = "";
     }
 
     public class DatMonRequest
     {
         public int MaBan { get; set; }
+        public string? QrToken { get; set; }
         public List<DatMonItemDto> Items { get; set; } = new();
     }
 
@@ -2141,26 +2810,46 @@ THỰC ĐƠN ĐANG BÁN:
     {
         public int MaSanPham { get; set; }
         public int SoLuong { get; set; }
-        public decimal DonGia { get; set; }
+        public string? Size { get; set; }
+        public bool CoTranChau { get; set; }
         public string? GhiChu { get; set; }
     }
 
     public class RobotChatRequest
     {
         public int MaBan { get; set; }
+        public string? QrToken { get; set; }
         public string TinNhan { get; set; } = string.Empty;
     }
 
     public class RobotOrderConfirmationRequest
     {
         public int MaBan { get; set; }
+        public string? QrToken { get; set; }
         public string Token { get; set; } = string.Empty;
     }
 
     public class YeuCauHoTroRequest
     {
         public int MaBan { get; set; }
+        public string? QrToken { get; set; }
         public string LoaiYeuCau { get; set; } = string.Empty;
         public string NoiDung { get; set; } = string.Empty;
+    }
+
+    public class LiveTokenRequest
+    {
+        public int MaBan { get; set; }
+        public string? QrToken { get; set; }
+    }
+
+    public class LiveToolExecutionRequest
+    {
+        public int MaBan { get; set; }
+        public string? QrToken { get; set; }
+        public string ToolName { get; set; } = string.Empty;
+        public string ArgsJson { get; set; } = "{}";
+        public string? UserTranscript { get; set; }
+        public string? AssistantTranscript { get; set; }
     }
 }

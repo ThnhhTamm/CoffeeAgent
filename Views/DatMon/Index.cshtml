@@ -2,7 +2,7 @@
 @using System.Text.RegularExpressions
 @{
     Layout = null;
-    var ban = ViewBag.Ban as CoffeeAgent.Models.Ban ?? new CoffeeAgent.Models.Ban { MaBan = 1, TenBan = "Bàn 01" };
+    var ban = ViewBag.Ban as CoffeeAgent.Models.Ban ?? new CoffeeAgent.Models.Ban { MaBan = 1, TenBan = "Bàn 01", MaQR = "" };
     var danhMucs = ViewBag.DanhMucs as List<CoffeeAgent.Models.DanhMuc> ?? new List<CoffeeAgent.Models.DanhMuc>();
     var hoaDonHienTai = ViewBag.HoaDonHienTai as CoffeeAgent.Models.HoaDon;
 
@@ -93,7 +93,6 @@
             to { opacity: 1; transform: translateY(0); }
         }
 
-        /* 1. MÀN HÌNH CHÀO MỪNG */
         .welcome-hero {
             background: radial-gradient(circle at 82% 24%, rgba(192, 122, 62, 0.35) 0%, rgba(62, 37, 23, 0.96) 45%, #2C1A10 100%);
             min-height: 100vh;
@@ -146,7 +145,6 @@
             transform: rotate(-2deg);
         }
 
-        /* === BÉ PHIN AI TƯƠNG TÁC TRANG CHỦ === */
         .hero-robot-stage {
             position: relative;
             display: flex;
@@ -262,7 +260,6 @@
             50% { transform: scale(1.08) translateY(-4px); }
         }
 
-        /* Sân khấu tương tác trực tiếp với Bé Phin AI */
         .robot-interactive-stage {
             background: linear-gradient(170deg, #3A2214 0%, #583520 100%);
             border-radius: 26px;
@@ -298,7 +295,6 @@
             border-color: #FFFFFF transparent transparent;
         }
 
-        /* Vùng bấm trực tiếp vào Bé Phin AI để nói hoặc ngắt lời */
         .robot-touch-zone {
             position: relative;
             display: inline-flex;
@@ -316,7 +312,6 @@
             transform: scale(0.96);
         }
 
-        /* Vòng sóng âm quanh Bé Phin AI khi lắng nghe */
         .sound-ripple {
             position: absolute;
             width: 156px;
@@ -337,7 +332,6 @@
             100% { transform: scale(1.38); opacity: 0; }
         }
 
-        /* Animation từng bộ phận của SVG */
         #botHeadGroup {
             transform-origin: 120px 135px;
             transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -351,7 +345,6 @@
             transition: transform 0.35s ease;
         }
 
-        /* 1. Trạng thái Lắng nghe */
         .state-listening #botHeadGroup {
             transform: rotate(-9deg) translateY(-2px);
         }
@@ -364,7 +357,6 @@
             filter: drop-shadow(0 0 6px #5CE1E6);
         }
 
-        /* 2. Trạng thái Suy nghĩ */
         .state-thinking #botHeadGroup {
             transform: rotate(7deg) translateY(-3px);
         }
@@ -372,7 +364,6 @@
             transform: rotate(48deg) translate(12px, -12px);
         }
 
-        /* 3. Trạng thái Trả lời */
         .state-speaking #botHeadGroup {
             animation: headNod 0.55s ease-in-out infinite alternate;
         }
@@ -392,7 +383,6 @@
             to { transform: scaleY(1.35); }
         }
 
-        /* Thanh sóng âm nhảy múa dưới chân khi nghe */
         .voice-equalizer {
             display: none;
             align-items: center;
@@ -444,7 +434,6 @@
             color: #F6B951;
         }
 
-        /* Header chung */
         .app-topbar {
             background: var(--latte-bg);
             padding: 14px 18px 8px;
@@ -467,7 +456,6 @@
             color: var(--espresso-dark);
         }
 
-        /* 2. THỰC ĐƠN */
         .cat-scroll {
             display: flex;
             gap: 8px;
@@ -526,7 +514,6 @@
             font-size: 1rem;
         }
 
-        /* 3. BOTTOM SHEET CHI TIẾT MÓN */
         .sheet-backdrop {
             position: fixed;
             inset: 0;
@@ -567,7 +554,6 @@
             border-color: var(--espresso-dark);
         }
 
-        /* 6. THEO DÕI ĐƠN HÀNG */
         .step-row {
             display: flex;
             align-items: flex-start;
@@ -596,7 +582,6 @@
             z-index: 2;
         }
 
-        /* BOTTOM NAVIGATION BAR */
         .bottom-nav {
             position: fixed;
             bottom: 0;
@@ -838,7 +823,12 @@
                     string imgUrl = ResolveProductImage(sp.HinhAnh);
                     string tenDm = sp.DanhMuc?.TenDanhMuc ?? "";
                     <div class="col-6 menu-item-col" data-cat="@sp.MaDanhMuc" data-name="@sp.TenSanPham.ToLower()">
-                        <div class="drink-card" onclick="openCustomizeSheet(this, @sp.MaSanPham, '@Html.Raw(sp.TenSanPham.Replace("'", "\\'"))', @sp.DonGia, '@Html.Raw(tenDm.Replace("'", "\\'"))')">
+                        <div class="drink-card"
+                             data-product-id="@sp.MaSanPham"
+                             data-product-name="@sp.TenSanPham"
+                             data-product-price="@sp.DonGia.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                             data-product-category="@tenDm"
+                             onclick="openCustomizeSheet(this)">
                             <div>
                                 <img src="@imgUrl" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="drink-img mb-2" alt="@sp.TenSanPham" />
                                 <div class="fw-bold small text-truncate" style="color: var(--espresso-dark);">@sp.TenSanPham</div>
@@ -855,12 +845,15 @@
     </div>
 
     <!-- =========================================================
-         MÀN HÌNH 4: BÉ PHIN AI BARISTA TƯƠNG TÁC ĐA LƯỢT
+         MÀN HÌNH 4: BÉ PHIN AI BARISTA TƯƠNG TÁC (GEMINI LIVE + FALLBACK)
          ========================================================= -->
     <div id="screen-robot" class="screen-view">
         <div class="app-topbar">
             <button onclick="switchScreen('menu')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
-            <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Bé Phin AI</h6>
+            <div class="text-center">
+                <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Bé Phin AI</h6>
+                <small id="liveBadgeLabel" class="text-muted" style="font-size: 0.68rem;">Barista ảo thời gian thực</small>
+            </div>
             <span class="badge rounded-pill" style="background: #E8F5E4; color: #2D5A22;">@maBanHienThi</span>
         </div>
 
@@ -952,8 +945,8 @@
         <div class="px-3 mb-2">
             <div class="row g-2 text-center">
                 <div class="col-4">
-                    <button onclick="sendToRobot('Mình có 60 nghìn, thích đồ uống ít ngọt, gợi ý giúp mình nhé')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
-                        <i class="bi bi-stars text-warning d-block fs-5 mb-1"></i>Gợi ý theo gu
+                    <button onclick="sendToRobot('Mình có 75 nghìn, gợi ý combo đồ uống ít ngọt và bánh giúp mình nhé')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
+                        <i class="bi bi-stars text-warning d-block fs-5 mb-1"></i>Gợi ý combo
                     </button>
                 </div>
                 <div class="col-4">
@@ -1067,19 +1060,19 @@
 
             <div class="row g-2 mb-3 text-center">
                 <div class="col-4">
-                    <button onclick="sendServiceRequest('GoiNhanVien', 'Khách @ban.TenBan cần gặp nhân viên phục vụ')" class="btn bg-white border w-100 py-3 rounded-4 h-100" style="border-color: var(--border-soft) !important;">
+                    <button onclick="sendServiceRequest('GoiNhanVien', 'Cần nhân viên phục vụ hỗ trợ')" class="btn bg-white border w-100 py-3 rounded-4 h-100" style="border-color: var(--border-soft) !important;">
                         <i class="bi bi-person-badge fs-4 d-block mb-1" style="color: var(--coffee-primary);"></i>
                         <span class="fw-bold d-block" style="font-size: 0.76rem; color: var(--espresso-dark);">Gọi nhân viên</span>
                     </button>
                 </div>
                 <div class="col-4">
-                    <button onclick="sendServiceRequest('XinThemDo', 'Khách @ban.TenBan xin thêm nước lọc / khăn giấy')" class="btn bg-white border w-100 py-3 rounded-4 h-100" style="border-color: var(--border-soft) !important;">
+                    <button onclick="sendServiceRequest('XinThemDo', 'Xin thêm nước lọc / khăn giấy')" class="btn bg-white border w-100 py-3 rounded-4 h-100" style="border-color: var(--border-soft) !important;">
                         <i class="bi bi-droplet-half fs-4 d-block mb-1 text-info"></i>
                         <span class="fw-bold d-block" style="font-size: 0.76rem; color: var(--espresso-dark);">Thêm nước, dụng cụ</span>
                     </button>
                 </div>
                 <div class="col-4">
-                    <button onclick="sendServiceRequest('ThanhToan', 'Khách @ban.TenBan yêu cầu thanh toán hóa đơn')" class="btn bg-white border w-100 py-3 rounded-4 h-100" style="border-color: #E08A3C !important;">
+                    <button onclick="sendServiceRequest('ThanhToan', 'Yêu cầu thanh toán hóa đơn')" class="btn bg-white border w-100 py-3 rounded-4 h-100" style="border-color: #E08A3C !important;">
                         <i class="bi bi-cash-coin fs-4 d-block mb-1" style="color: #E08A3C;"></i>
                         <span class="fw-bold d-block" style="font-size: 0.76rem; color: var(--espresso-dark);">Yêu cầu thanh toán</span>
                     </button>
@@ -1211,6 +1204,10 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
 <script>
     const maBanHienTai = @ban.MaBan;
+    const tenBanHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(ban.TenBan ?? "Bàn"));
+    const qrTokenHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize((string?)(ViewBag.QrToken ?? "")));
+    try { sessionStorage.setItem('coffeehub_qr_token_' + maBanHienTai, qrTokenHienTai); } catch (e) {}
+
     const isIOSDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
                         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     let cart = [];
@@ -1219,8 +1216,8 @@
     let hasActivePendingOrder = false;
     let activePendingToken = null;
     let isRobotSpeaking = false;
+    let lastInputWasVoice = false;
 
-    // Hiệu ứng bong bóng thoại bật nảy luân phiên cho Bé Phin AI trang chủ
     (function initHeroRobotBubble() {
         const bubble = document.getElementById('heroRobotBubble');
         if (!bubble) return;
@@ -1249,6 +1246,9 @@
     }
 
     function switchScreen(screenName) {
+        if (screenName !== 'robot') {
+            stopGeminiLiveSession();
+        }
         document.querySelectorAll('.screen-view').forEach(s => s.classList.remove('active'));
         document.getElementById('screen-' + screenName).classList.add('active');
         window.scrollTo(0, 0);
@@ -1280,8 +1280,13 @@
         });
     }
 
-    function openCustomizeSheet(cardEl, id, name, price, categoryName = '') {
-        const realImgSrc = cardEl.querySelector('img').src;
+    function openCustomizeSheet(cardEl) {
+        const id = Number(cardEl?.dataset?.productId || 0);
+        const name = cardEl?.dataset?.productName || '';
+        const price = Number(cardEl?.dataset?.productPrice || 0);
+        const categoryName = cardEl?.dataset?.productCategory || '';
+        const realImgSrc = cardEl.querySelector('img')?.src || '';
+        if (!id || !name || !Number.isFinite(price)) return;
         const isFood = isFoodName(name + ' ' + categoryName);
 
         currentItem = { id, name, basePrice: price, img: realImgSrc, isFood };
@@ -1343,6 +1348,8 @@
                 tenSanPham: currentItem.name,
                 img: currentItem.img,
                 soLuong: sheetQty,
+                size: '',
+                coTranChau: false,
                 donGia: currentItem.basePrice,
                 ghiChu: noteParts.join(', ')
             });
@@ -1361,6 +1368,8 @@
                 tenSanPham: `${currentItem.name} (${size})`,
                 img: currentItem.img,
                 soLuong: sheetQty,
+                size: size,
+                coTranChau: hasPearl,
                 donGia: getSheetUnitPrice(),
                 ghiChu: noteParts.join(', ')
             });
@@ -1371,12 +1380,405 @@
     }
 
     // =========================================================================
-    // 1. GIỌNG NÓI BÉ PHIN AI ĐA NỀN TẢNG + NGẮT LỜI TỨC THÌ (iOS + ANDROID + LAPTOP)
+    // GÓI B: GEMINI MULTIMODAL LIVE API (WEBSOCKET HAI CHIỀU + NGẮT LỜI TỨC THÌ)
+    // =========================================================================
+    let liveWs = null;
+    let liveSessionActive = false;
+    let liveMicStream = null;
+    let liveInputCtx = null;
+    let liveProcessor = null;
+    let liveOutputCtx = null;
+    let liveNextPlayTime = 0;
+    let livePlayingSources = [];
+    let liveUserTranscriptBuffer = '';
+    let liveModelTranscriptBuffer = '';
+    let liveLastUserTurnTranscript = '';
+    let liveToolCallPending = false;
+
+    function stopLivePlaybackQueue() {
+        while (livePlayingSources.length > 0) {
+            const src = livePlayingSources.pop();
+            try { src.stop(); src.disconnect(); } catch (e) {}
+        }
+        if (liveOutputCtx) {
+            liveNextPlayTime = liveOutputCtx.currentTime;
+        }
+        isRobotSpeaking = false;
+    }
+
+    function enqueueLivePcm24kAudio(base64Pcm) {
+        try {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!liveOutputCtx) {
+                liveOutputCtx = new AudioContextClass({ sampleRate: 24000 });
+            }
+            if (liveOutputCtx.state === 'suspended') liveOutputCtx.resume();
+
+            const binary = atob(base64Pcm);
+            const sampleCount = Math.floor(binary.length / 2);
+            if (sampleCount <= 0) return;
+
+            const float32 = new Float32Array(sampleCount);
+            for (let i = 0; i < sampleCount; i++) {
+                const lo = binary.charCodeAt(i * 2);
+                const hi = binary.charCodeAt(i * 2 + 1);
+                let val = (hi << 8) | lo;
+                if (val >= 0x8000) val -= 0x10000;
+                float32[i] = val / 32768.0;
+            }
+
+            const audioBuf = liveOutputCtx.createBuffer(1, sampleCount, 24000);
+            audioBuf.getChannelData(0).set(float32);
+
+            const src = liveOutputCtx.createBufferSource();
+            src.buffer = audioBuf;
+            src.connect(liveOutputCtx.destination);
+
+            const startAt = Math.max(liveOutputCtx.currentTime, liveNextPlayTime);
+            src.start(startAt);
+            liveNextPlayTime = startAt + audioBuf.duration;
+
+            isRobotSpeaking = true;
+            setRobotPose('speaking', 'Gemini Live đang nói... (Nói để ngắt lời)');
+            livePlayingSources.push(src);
+
+            src.onended = () => {
+                const idx = livePlayingSources.indexOf(src);
+                if (idx >= 0) livePlayingSources.splice(idx, 1);
+                if (livePlayingSources.length === 0 && liveSessionActive) {
+                    isRobotSpeaking = false;
+                    setRobotPose('listening', 'Gemini Live đang nghe 2 chiều...');
+                }
+            };
+        } catch (err) {
+            console.warn('[LIVE AUDIO PLAY]', err);
+        }
+    }
+
+    function floatTo16kPcmBase64(float32Array, inputSampleRate) {
+        const targetRate = 16000;
+        const ratio = inputSampleRate / targetRate;
+        const outLen = Math.floor(float32Array.length / ratio);
+        if (outLen <= 0) return null;
+
+        const bytes = new Uint8Array(outLen * 2);
+        const view = new DataView(bytes.buffer);
+        for (let i = 0; i < outLen; i++) {
+            const start = Math.floor(i * ratio);
+            const end = Math.min(float32Array.length, Math.floor((i + 1) * ratio));
+            let sum = 0, count = 0;
+            for (let j = start; j < end; j++) { sum += float32Array[j]; count++; }
+            const sample = Math.max(-1, Math.min(1, count > 0 ? sum / count : 0));
+            view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7FFF, true);
+        }
+
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+    }
+
+    async function attachGeminiLiveMicrophone() {
+        if (liveMicStream && liveInputCtx && liveProcessor) return true;
+        if (!liveSessionActive || !liveWs || liveWs.readyState !== WebSocket.OPEN) return false;
+
+        try {
+            liveMicStream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                    channelCount: 1,
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true
+                }
+            });
+
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            liveInputCtx = new AudioContextClass();
+            if (liveInputCtx.state === 'suspended') await liveInputCtx.resume();
+
+            const src = liveInputCtx.createMediaStreamSource(liveMicStream);
+            liveProcessor = liveInputCtx.createScriptProcessor(4096, 1, 1);
+            liveProcessor.onaudioprocess = (e) => {
+                if (!liveSessionActive || liveToolCallPending || !liveWs || liveWs.readyState !== WebSocket.OPEN) return;
+                const pcmBase64 = floatTo16kPcmBase64(e.inputBuffer.getChannelData(0), liveInputCtx.sampleRate);
+                if (pcmBase64) {
+                    liveWs.send(JSON.stringify({
+                        realtimeInput: {
+                            audio: {
+                                mimeType: 'audio/pcm;rate=16000',
+                                data: pcmBase64
+                            }
+                        }
+                    }));
+                }
+            };
+
+            const muteGain = liveInputCtx.createGain();
+            muteGain.gain.value = 0;
+            src.connect(liveProcessor);
+            liveProcessor.connect(muteGain);
+            muteGain.connect(liveInputCtx.destination);
+            setRobotPose('listening', 'Gemini Live đang nghe... (Chạm để tắt)');
+            return true;
+        } catch (err) {
+            console.warn('[LIVE MICROPHONE]', err);
+            if (liveMicStream) {
+                liveMicStream.getTracks().forEach(t => t.stop());
+                liveMicStream = null;
+            }
+            if (liveInputCtx) {
+                liveInputCtx.close().catch(() => {});
+                liveInputCtx = null;
+            }
+            liveProcessor = null;
+            document.getElementById('robotSpeechText').textContent =
+                'Chưa bật được micro. Bạn kiểm tra quyền micro của trình duyệt rồi thử lại nhé!';
+            return false;
+        }
+    }
+
+    async function startGeminiLiveSession(withMicrophone = true) {
+        if (liveSessionActive || window.__disableGeminiLive) return false;
+
+        try {
+            setRobotPose('thinking', 'Đang kết nối Gemini Live...');
+            const tokenRes = await fetch('/DatMon/CapTokenLive', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai })
+            });
+            const tokenData = await tokenRes.json();
+            if (!tokenData || !tokenData.success || !tokenData.wsUrl) {
+                window.__disableGeminiLive = true;
+                return false;
+            }
+
+            return await new Promise((resolve) => {
+                let settled = false;
+                const ws = new WebSocket(tokenData.wsUrl);
+                liveWs = ws;
+
+                const failAndCleanup = () => {
+                    stopGeminiLiveSession();
+                    if (!settled) {
+                        settled = true;
+                        window.__disableGeminiLive = true;
+                        resolve(false);
+                    }
+                };
+
+                ws.onopen = () => {
+                    if (!tokenData.setup) {
+                        failAndCleanup();
+                        return;
+                    }
+                    ws.send(JSON.stringify({ setup: tokenData.setup }));
+                };
+
+                ws.onmessage = async (ev) => {
+                    try {
+                        const rawText = typeof ev.data === 'string' ? ev.data : await ev.data.text();
+                        const msg = JSON.parse(rawText);
+
+                        if (msg.setupComplete && !settled) {
+                            liveSessionActive = true;
+                            if (withMicrophone) {
+                                const micReady = await attachGeminiLiveMicrophone();
+                                if (!micReady) {
+                                    failAndCleanup();
+                                    return;
+                                }
+                            }
+
+                            settled = true;
+                            const badge = document.getElementById('liveBadgeLabel');
+                            if (badge) badge.innerHTML = '<span class="text-success fw-bold">● Gemini Live 2 chiều</span>';
+
+                            setRobotPose(withMicrophone ? 'listening' : 'idle',
+                                withMicrophone ? 'Gemini Live đang nghe... (Chạm để tắt)' : 'Gemini Live sẵn sàng nhận tin nhắn...');
+                            document.getElementById('robotSpeechText').textContent = withMicrophone
+                                ? 'Bé Phin AI Live đã sẵn sàng! Bạn cứ trò chuyện tự nhiên và có thể ngắt lời bất cứ lúc nào nhé!'
+                                : 'Bé Phin AI Live đã sẵn sàng. Bạn có thể nhắn tin ngay hoặc bật micro để trò chuyện bằng giọng nói.';
+                            resolve(true);
+                            return;
+                        }
+
+                        if (msg.serverContent?.interrupted) {
+                            stopLivePlaybackQueue();
+                            setRobotPose('listening', 'Gemini Live đang nghe...');
+                        }
+
+                        if (msg.serverContent?.inputTranscription?.text) {
+                            liveUserTranscriptBuffer += msg.serverContent.inputTranscription.text;
+                        }
+
+                        if (msg.serverContent?.outputTranscription?.text) {
+                            liveModelTranscriptBuffer += msg.serverContent.outputTranscription.text;
+                            document.getElementById('robotSpeechText').innerHTML =
+                                `${liveUserTranscriptBuffer ? `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn: "${escapeRobotHtml(liveUserTranscriptBuffer.trim())}"</small>` : ''}<span>${escapeRobotHtml(liveModelTranscriptBuffer.trim())}</span>`;
+                        }
+
+                        if (msg.serverContent?.turnComplete) {
+                            if (liveUserTranscriptBuffer.trim())
+                                liveLastUserTurnTranscript = liveUserTranscriptBuffer.trim();
+                            liveUserTranscriptBuffer = '';
+                            liveModelTranscriptBuffer = '';
+                        }
+
+                        const parts = msg.serverContent?.modelTurn?.parts;
+                        if (Array.isArray(parts)) {
+                            for (const p of parts) {
+                                if (p.inlineData?.data && (p.inlineData.mimeType || '').includes('audio/pcm')) {
+                                    enqueueLivePcm24kAudio(p.inlineData.data);
+                                }
+                            }
+                        }
+
+                        if (msg.toolCall?.functionCalls && Array.isArray(msg.toolCall.functionCalls)) {
+                            liveToolCallPending = true;
+                            const functionResponses = [];
+                            const transcriptForTool = (liveUserTranscriptBuffer || liveLastUserTurnTranscript || '').trim();
+                            try {
+                                for (const fc of msg.toolCall.functionCalls) {
+                                    const toolRes = await fetch('/DatMon/ThucThiCongCuLive', {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({
+                                            maBan: maBanHienTai,
+                                            qrToken: qrTokenHienTai,
+                                            toolName: fc.name,
+                                            argsJson: JSON.stringify(fc.args || {}),
+                                            userTranscript: transcriptForTool,
+                                            assistantTranscript: liveModelTranscriptBuffer.trim()
+                                        })
+                                    });
+                                    const toolData = await toolRes.json();
+                                    if (!toolRes.ok) {
+                                        throw new Error(toolData.message || 'Không thực thi được công cụ ' + fc.name);
+                                    }
+                                    renderLiveToolSideEffects(toolData);
+
+                                    functionResponses.push({
+                                        id: fc.id,
+                                        name: fc.name,
+                                        response: { result: toolData.toolResult || { success: toolData.success !== false } }
+                                    });
+                                }
+
+                                if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+                                    liveWs.send(JSON.stringify({
+                                        toolResponse: { functionResponses }
+                                    }));
+                                }
+                                liveLastUserTurnTranscript = '';
+                                liveUserTranscriptBuffer = '';
+                            } finally {
+                                liveToolCallPending = false;
+                            }
+                        }
+                    } catch (parseErr) {
+                        console.warn('[LIVE MSG PARSE]', parseErr);
+                    }
+                };
+
+                ws.onerror = () => failAndCleanup();
+                ws.onclose = () => {
+                    if (!settled) failAndCleanup();
+                    else stopGeminiLiveSession();
+                };
+
+                setTimeout(() => {
+                    if (!settled) failAndCleanup();
+                }, 8000);
+            });
+        } catch (e) {
+            stopGeminiLiveSession();
+            window.__disableGeminiLive = true;
+            return false;
+        }
+    }
+
+    function stopGeminiLiveSession() {
+        liveSessionActive = false;
+        liveToolCallPending = false;
+        liveUserTranscriptBuffer = '';
+        liveLastUserTurnTranscript = '';
+        liveModelTranscriptBuffer = '';
+        stopLivePlaybackQueue();
+        if (liveProcessor) {
+            liveProcessor.onaudioprocess = null;
+            try { liveProcessor.disconnect(); } catch {}
+            liveProcessor = null;
+        }
+        if (liveInputCtx) {
+            liveInputCtx.close().catch(() => {});
+            liveInputCtx = null;
+        }
+        if (liveMicStream) {
+            liveMicStream.getTracks().forEach(t => t.stop());
+            liveMicStream = null;
+        }
+        if (liveWs) {
+            try { liveWs.close(); } catch {}
+            liveWs = null;
+        }
+        const badge = document.getElementById('liveBadgeLabel');
+        if (badge) badge.textContent = 'Barista ảo thời gian thực';
+        setRobotPose('idle');
+    }
+
+    function renderLiveToolSideEffects(data) {
+        const box = document.getElementById('robotSuggestedBox');
+        if (data.pendingOrder && data.pendingOrder.token) {
+            hasActivePendingOrder = true;
+            activePendingToken = data.pendingOrder.token;
+            const draft = data.pendingOrder;
+            const items = draft.items || [];
+            const itemsHtml = items.map(it => `
+                <div class="py-1 border-bottom" style="border-color: #F3E9DF !important;">
+                    <div class="fw-semibold">${Number(it.soLuong || 1)} x ${escapeRobotHtml(it.tenSanPham)}${it.size ? ' - Size ' + escapeRobotHtml(it.size) : ''}</div>
+                    ${it.ghiChu ? `<div class="small text-muted">${escapeRobotHtml(it.ghiChu)}</div>` : ''}
+                </div>`).join('');
+
+            box.innerHTML = `
+                <div class="bg-white rounded-4 border shadow-sm p-3 mb-2" style="border-color: var(--terracotta) !important;">
+                    <div class="fw-bold small mb-2" style="color:var(--espresso-dark);">Đơn hàng chờ xác nhận (${items.length} món)</div>
+                    ${itemsHtml}
+                    <div class="fw-bold mt-2" style="color:var(--coffee-primary);">Tổng tiền dự kiến: ${Number(draft.tongTienDuKien || 0).toLocaleString('vi-VN')}đ</div>
+                    <div class="d-flex gap-2 mt-3">
+                        <button type="button" class="btn btn-sm flex-fill rounded-3 text-white fw-semibold" style="background:var(--espresso-dark);" onclick="confirmRobotOrder('${escapeRobotHtml(draft.token)}')">Xác nhận đơn</button>
+                        <button type="button" class="btn btn-sm flex-fill rounded-3 border fw-semibold" style="border-color:var(--border-soft);" onclick="cancelRobotOrder('${escapeRobotHtml(draft.token)}')">Hủy đơn nháp</button>
+                    </div>
+                </div>`;
+        } else if (data.suggestedItems && data.suggestedItems.length > 0) {
+            box.innerHTML = data.suggestedItems.map((item, idx) => `
+                <div class="bg-white rounded-4 p-2 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
+                    <div class="d-flex align-items-center gap-2">
+                        <img src="${escapeRobotHtml(safeRobotImageUrl(item.hinhAnh))}" class="rounded-3" style="width: 46px; height: 46px; object-fit: cover;" />
+                        <div>
+                            <div class="fw-bold small" style="color: var(--espresso-dark);">${idx + 1}. ${escapeRobotHtml(item.tenSanPham)}</div>
+                            <small class="text-muted">${(item.giaBan || 0).toLocaleString('vi-VN')}đ</small>
+                        </div>
+                    </div>
+                    <button type="button" data-product-name="${escapeRobotHtml(item.tenSanPham)}" onclick="sendSuggestedProduct(this)" class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background: var(--espresso-dark); font-size: 0.75rem;">Chọn món</button>
+                </div>`).join('');
+        }
+
+        if (data.action === 'OPEN_PAYMENT') {
+            stopGeminiLiveSession();
+            setTimeout(() => switchScreen('payment'), 500);
+        } else if (data.action === 'ORDER_ADDED') {
+            hasActivePendingOrder = false;
+            activePendingToken = null;
+            box.innerHTML = '';
+            loadOrderStatus();
+        }
+    }
+
+    // =========================================================================
+    // 1. GIỌNG NÓI FALLBACK ĐA NỀN TẢNG + NGẮT LỜI TỨC THÌ
     // =========================================================================
     const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
     let iosAudioUnlocked = false;
-    let ttsPlaybackCtx = null;
-    let activeTtsSource = null;
     let speechUnlocked = false;
     let speechAbortResolvers = [];
 
@@ -1394,12 +1796,6 @@
                         iosAudioUnlocked = true;
                     }).catch(() => {});
                 }
-            }
-
-            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-            if (AudioContextClass) {
-                if (!ttsPlaybackCtx) ttsPlaybackCtx = new AudioContextClass();
-                if (ttsPlaybackCtx.state === 'suspended') ttsPlaybackCtx.resume();
             }
 
             if ('speechSynthesis' in window) {
@@ -1484,12 +1880,6 @@
             while (speechAbortResolvers.length > 0) {
                 const fn = speechAbortResolvers.pop();
                 if (typeof fn === 'function') fn();
-            }
-            if (activeTtsSource) {
-                activeTtsSource.onended = null;
-                activeTtsSource.stop();
-                activeTtsSource.disconnect();
-                activeTtsSource = null;
             }
             if ('speechSynthesis' in window) window.speechSynthesis.cancel();
             const player = document.getElementById('robotAudioPlayer');
@@ -1610,7 +2000,7 @@
     }
 
     // =========================================================================
-    // 2. THU ÂM & NHẬN DIỆN GIỌNG NÓI ĐA NỀN TẢNG (iOS + ANDROID + LAPTOP)
+    // 2. THU ÂM & NHẬN DIỆN GIỌNG NÓI (ĐÃ FIX CHỐNG LẶP & LỌC ỒN NỀN)
     // =========================================================================
     let audioCtx = null;
     let micStream = null;
@@ -1625,11 +2015,12 @@
     let speechRecWatchdog = null;
 
     let voiceDetected = false;
+    let consecutiveSpeechFrames = 0;
     let lastVoiceAt = 0;
     let recordingStartedAt = 0;
     let speechStopScheduled = false;
-    let adaptiveRmsThreshold = 0.004;
-    let adaptivePeakThreshold = 0.012;
+    let adaptiveRmsThreshold = 0.012;
+    let adaptivePeakThreshold = 0.035;
 
     function resetSpeechRecState(resetText = false) {
         clearTimeout(speechRecWatchdog);
@@ -1680,7 +2071,15 @@
     async function toggleVoiceRecognition() {
         primeiOSSpeech();
 
-        // Chạm vào robot khi đang nói -> ngắt lời ngay lập tức và mở micro nghe khách
+        if (liveSessionActive) {
+            if (!liveMicStream) {
+                await attachGeminiLiveMicrophone();
+                return;
+            }
+            stopGeminiLiveSession();
+            return;
+        }
+
         if (isRobotSpeaking) {
             stopRobotSpeaking();
             setRobotPose('idle');
@@ -1720,14 +2119,17 @@
 
         stopRobotSpeaking();
 
-        // Laptop & Android: dùng SpeechRecognition (< 0.3s) để phản hồi tức thì, tự fallback sang WAV nếu cần
+        if (!isConfirmationFollowUp && !window.__disableGeminiLive) {
+            const liveStarted = await startGeminiLiveSession();
+            if (liveStarted) return;
+        }
+
         const SpeechRec = !isIOSDevice ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
         if (SpeechRec && !window.__forceWavRecorder) {
             const ok = await tryFastBrowserSpeechRec(SpeechRec, isConfirmationFollowUp);
             if (ok) return;
         }
 
-        // iPhone & fallback chuẩn cho mọi thiết bị: Thu âm WAV với lọc ồn nền tự động
         await startAdaptiveWavRecorder(isConfirmationFollowUp);
     }
 
@@ -1774,6 +2176,7 @@
                 try { rec.stop(); } catch {}
                 activeSpeechRec = null;
                 isListening = false;
+                lastInputWasVoice = true;
 
                 if (isConfirmationFollowUp && activePendingToken && /^(đúng|vâng|ok|okay|oke|chốt|gửi|được|chuẩn)/i.test(said)) {
                     setRobotPose('thinking', 'Đang gửi đơn xuống quầy...');
@@ -1781,8 +2184,7 @@
                         `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(said)}"</small><span>Đang chuyển đơn xuống quầy...</span>`;
                     await confirmRobotOrder(activePendingToken);
                 } else {
-                    // Các câu đổi size, thêm món, hủy hoặc gọi mới đi qua AI Agent đa lượt
-                    await sendToRobot(said);
+                    await sendToRobot(said, true);
                 }
             };
 
@@ -1883,7 +2285,7 @@
 
         isStartingVoice = true;
         const silenceLimitMs = isConfirmationFollowUp ? 850 : 1050;
-        const maxRecordMs = isConfirmationFollowUp ? 6500 : 14000;
+        const maxRecordMs = isConfirmationFollowUp ? 5500 : 12000;
 
         try {
             micStream = await navigator.mediaDevices.getUserMedia({
@@ -1906,14 +2308,15 @@
             pcmChunks = [];
 
             voiceDetected = false;
+            consecutiveSpeechFrames = 0;
             lastVoiceAt = 0;
             recordingStartedAt = Date.now();
             speechStopScheduled = false;
 
             let ambientSum = 0;
             let ambientFrames = 0;
-            adaptiveRmsThreshold = 0.004;
-            adaptivePeakThreshold = 0.012;
+            adaptiveRmsThreshold = 0.012;
+            adaptivePeakThreshold = 0.035;
 
             scriptProcessor.onaudioprocess = (e) => {
                 if (!isListening) return;
@@ -1934,12 +2337,12 @@
                 const now = Date.now();
                 const elapsed = now - recordingStartedAt;
 
-                if (elapsed < 260) {
+                if (elapsed < 320) {
                     ambientSum += frameRms;
                     ambientFrames++;
                     const avgNoise = ambientSum / Math.max(1, ambientFrames);
-                    adaptiveRmsThreshold = Math.min(0.032, Math.max(0.0032, avgNoise * 2.2));
-                    adaptivePeakThreshold = adaptiveRmsThreshold * 2.8;
+                    adaptiveRmsThreshold = Math.min(0.04, Math.max(0.012, avgNoise * 2.5));
+                    adaptivePeakThreshold = Math.max(0.035, adaptiveRmsThreshold * 2.8);
                     return;
                 }
 
@@ -1948,26 +2351,32 @@
                     framePeak >= adaptivePeakThreshold;
 
                 if (isSpeechFrame) {
-                    if (!voiceDetected) {
-                        const statusLabel = document.getElementById('voiceStatusLabel');
-                        if (statusLabel) statusLabel.textContent = 'Đang thu giọng nói... (Chạm để gửi)';
+                    consecutiveSpeechFrames++;
+                    if (consecutiveSpeechFrames >= 3) {
+                        if (!voiceDetected) {
+                            const statusLabel = document.getElementById('voiceStatusLabel');
+                            if (statusLabel) statusLabel.textContent = 'Đang thu giọng nói... (Chạm để gửi)';
+                        }
+                        voiceDetected = true;
+                        lastVoiceAt = now;
+                        speechStopScheduled = false;
                     }
-                    voiceDetected = true;
-                    lastVoiceAt = now;
-                    speechStopScheduled = false;
-                } else if (
-                    voiceDetected &&
-                    !speechStopScheduled &&
-                    elapsed >= 750 &&
-                    now - lastVoiceAt >= silenceLimitMs
-                ) {
-                    speechStopScheduled = true;
-                    setRobotPose('thinking');
-                    document.getElementById('robotSpeechText').textContent =
-                        'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu...';
-                    setTimeout(() => {
-                        if (isListening) stopAndSendWav();
-                    }, 0);
+                } else {
+                    consecutiveSpeechFrames = 0;
+                    if (
+                        voiceDetected &&
+                        !speechStopScheduled &&
+                        elapsed >= 800 &&
+                        now - lastVoiceAt >= silenceLimitMs
+                    ) {
+                        speechStopScheduled = true;
+                        setRobotPose('thinking');
+                        document.getElementById('robotSpeechText').textContent =
+                            'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu...';
+                        setTimeout(() => {
+                            if (isListening) stopAndSendWav();
+                        }, 0);
+                    }
                 }
             };
 
@@ -2004,13 +2413,9 @@
         } catch (err) {
             console.error('[VOICE START ERROR]', err);
             isListening = false;
-            if (isConfirmationFollowUp && isIOSDevice) {
-                setRobotPose('idle', 'Chạm Bé Phin AI để nói “Đúng” hoặc bấm nút bên dưới');
-            } else {
-                setRobotPose('idle');
-                document.getElementById('robotSpeechText').textContent =
-                    'Không thể mở micro. Bạn kiểm tra quyền micro của trình duyệt nhé!';
-            }
+            setRobotPose('idle');
+            document.getElementById('robotSpeechText').textContent =
+                'Không thể mở micro. Bạn kiểm tra quyền micro của trình duyệt nhé!';
         } finally {
             isStartingVoice = false;
         }
@@ -2042,6 +2447,7 @@
 
         pcmChunks = [];
         voiceDetected = false;
+        consecutiveSpeechFrames = 0;
         speechStopScheduled = false;
         setRobotPose('idle');
         if (keepHtml) {
@@ -2090,11 +2496,12 @@
 
         const duration = sampleRate > 0 ? sampleCount / sampleRate : 0;
 
-        if (sampleCount === 0 || duration < 0.25 || peak < 0.0005) {
+        if (!voiceDetected || sampleCount === 0 || duration < 0.35 || peak < 0.02) {
             pcmChunks = [];
+            voiceDetected = false;
             setRobotPose('idle');
             document.getElementById('robotSpeechText').textContent =
-                'Dạ em chưa thu được giọng nói rõ ràng. Bạn nói gần micro hơn và thử lại nhé!';
+                'Dạ em chưa thu được giọng nói rõ ràng. Bạn chạm vào Bé Phin AI và nói gần micro hơn nhé!';
             isSendingVoice = false;
             return;
         }
@@ -2199,51 +2606,100 @@
         }[ch]));
     }
 
+    function safeRobotImageUrl(value) {
+        const raw = String(value ?? '').trim();
+        if (/^https?:\/\//i.test(raw) || (raw.startsWith('/') && !raw.startsWith('//'))) return raw;
+        return 'https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400';
+    }
+
+    function sendSuggestedProduct(button) {
+        const name = button?.dataset?.productName || '';
+        const size = button?.dataset?.productSize || '';
+        if (!name) return;
+        sendToRobot(`Cho mình một ${name}${size ? ` size ${size}` : ''}`);
+    }
+
     async function confirmRobotOrder(token) {
         primeiOSSpeech();
-        hasActivePendingOrder = false;
-        activePendingToken = null;
+        token = token || activePendingToken;
+        if (!token) return;
+
         const box = document.getElementById('robotSuggestedBox');
-        box.innerHTML = '<div class="small text-muted p-2">Đang chuyển đơn xuống quầy pha chế...</div>';
+        const buttons = box.querySelectorAll('button');
+        buttons.forEach(button => button.disabled = true);
+        let status = box.querySelector('.robot-order-action-status');
+        if (!status) {
+            status = document.createElement('div');
+            status.className = 'robot-order-action-status small text-muted mt-2';
+            box.appendChild(status);
+        }
+        status.textContent = 'Đang chuyển đơn xuống quầy pha chế...';
+
         try {
             const res = await fetch('/DatMon/XacNhanDonRobot', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ maBan: maBanHienTai, token: token })
+                body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, token })
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success !== true) {
+                throw new Error(data.reply || data.message || 'Chưa xác nhận được đơn. Bạn thử lại nhé!');
+            }
+            hasActivePendingOrder = false;
+            activePendingToken = null;
             await handleRobotResponse(data);
         } catch (err) {
             console.error('[ORDER CONFIRM ERROR]', err);
-            await handleRobotResponse({
-                transcript: '',
-                reply: 'Em chưa xác nhận được đơn do lỗi kết nối. Bạn thử lại nhé!',
-                action: 'NONE',
-                suggestedItems: []
-            });
+            hasActivePendingOrder = true;
+            activePendingToken = token;
+            if (status) {
+                status.textContent = err?.message || 'Chưa xác nhận được đơn. Bạn thử lại nhé!';
+                status.classList.remove('text-muted');
+                status.classList.add('text-danger');
+            }
+            buttons.forEach(button => button.disabled = false);
         }
     }
 
     async function cancelRobotOrder(token) {
         primeiOSSpeech();
-        hasActivePendingOrder = false;
-        activePendingToken = null;
+        token = token || activePendingToken;
+        if (!token) return;
+
+        const box = document.getElementById('robotSuggestedBox');
+        const buttons = box.querySelectorAll('button');
+        buttons.forEach(button => button.disabled = true);
+        let status = box.querySelector('.robot-order-action-status');
+        if (!status) {
+            status = document.createElement('div');
+            status.className = 'robot-order-action-status small text-muted mt-2';
+            box.appendChild(status);
+        }
+        status.textContent = 'Đang hủy đơn nháp...';
+
         try {
             const res = await fetch('/DatMon/HuyDonChoXacNhan', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ maBan: maBanHienTai, token: token })
+                body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, token })
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success !== true) {
+                throw new Error(data.message || data.reply || 'Chưa hủy được đơn nháp. Bạn thử lại nhé!');
+            }
+            hasActivePendingOrder = false;
+            activePendingToken = null;
             await handleRobotResponse(data);
         } catch (err) {
             console.error('[ORDER CANCEL ERROR]', err);
-            await handleRobotResponse({
-                transcript: '',
-                reply: 'Em chưa hủy được bản nháp. Bạn thử lại nhé!',
-                action: 'NONE',
-                suggestedItems: []
-            });
+            hasActivePendingOrder = true;
+            activePendingToken = token;
+            if (status) {
+                status.textContent = err?.message || 'Chưa hủy được đơn nháp. Bạn thử lại nhé!';
+                status.classList.remove('text-muted');
+                status.classList.add('text-danger');
+            }
+            buttons.forEach(button => button.disabled = false);
         }
     }
 
@@ -2256,6 +2712,12 @@
         }
 
         const box = document.getElementById('robotSuggestedBox');
+
+        if (data.success === false && !(data.pendingOrder && data.pendingOrder.token)) {
+            // Backend báo lỗi: không xóa draft đang hiển thị, để khách có thể thử lại.
+            await speakRobotWarmly(data.reply || data.message || 'Hệ thống chưa xử lý được yêu cầu. Bạn thử lại nhé!', data.audioBase64 || null);
+            return;
+        }
 
         if (data.pendingOrder && data.pendingOrder.token) {
             hasActivePendingOrder = true;
@@ -2297,11 +2759,11 @@
                     <div class="fw-bold mt-2" style="color:var(--coffee-primary);">Tổng tiền dự kiến: ${total}đ</div>
                     <div class="d-flex gap-2 mt-3">
                         <button type="button" class="btn btn-sm flex-fill rounded-3 text-white fw-semibold"
-                                style="background:var(--espresso-dark);" onclick="confirmRobotOrder('${draft.token}')">
+                                style="background:var(--espresso-dark);" onclick="confirmRobotOrder('${escapeRobotHtml(draft.token)}')">
                             <i class="bi bi-check-lg me-1"></i>Xác nhận đơn
                         </button>
                         <button type="button" class="btn btn-sm flex-fill rounded-3 border fw-semibold"
-                                style="border-color:var(--border-soft);" onclick="cancelRobotOrder('${draft.token}')">
+                                style="border-color:var(--border-soft);" onclick="cancelRobotOrder('${escapeRobotHtml(draft.token)}')">
                             Hủy đơn nháp
                         </button>
                     </div>
@@ -2318,13 +2780,13 @@
                     return `
                     <div class="bg-white rounded-4 p-2 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
                         <div class="d-flex align-items-center gap-2">
-                            <img src="${item.hinhAnh}" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="rounded-3" style="width: 46px; height: 46px; object-fit: cover;" />
+                            <img src="${escapeRobotHtml(safeRobotImageUrl(item.hinhAnh))}" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="rounded-3" style="width: 46px; height: 46px; object-fit: cover;" />
                             <div>
-                                <div class="fw-bold small" style="color: var(--espresso-dark);">${idx + 1}. ${item.tenSanPham}${displaySize}</div>
-                                <small class="text-muted">${(item.giaBan || 0).toLocaleString('vi-VN')}đ • ${displayNote}</small>
+                                <div class="fw-bold small" style="color: var(--espresso-dark);">${idx + 1}. ${escapeRobotHtml(item.tenSanPham)}${escapeRobotHtml(displaySize)}</div>
+                                <small class="text-muted">${(item.giaBan || 0).toLocaleString('vi-VN')}đ • ${escapeRobotHtml(displayNote)}</small>
                             </div>
                         </div>
-                        <button onclick="sendToRobot('Cho mình một ${item.tenSanPham.replace(/'/g, "\\'")}${isFood ? '' : ' size ' + (item.size || 'M')}')"
+                        <button type="button" data-product-name="${escapeRobotHtml(item.tenSanPham)}" data-product-size="${escapeRobotHtml(isFood ? '' : (item.size || 'M'))}" onclick="sendSuggestedProduct(this)"
                                 class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background: var(--espresso-dark); font-size: 0.75rem;">
                             Chọn món
                         </button>
@@ -2349,12 +2811,16 @@
             return;
         }
 
-        if (data.shouldListenNext || hasActivePendingOrder) {
-            await startVoiceRecognition(hasActivePendingOrder);
+        if (hasActivePendingOrder && activePendingToken && lastInputWasVoice) {
+            lastInputWasVoice = false;
+            await startVoiceRecognition(true);
+        } else {
+            lastInputWasVoice = false;
         }
     }
 
     async function sendAudioToRobot(wavBlob) {
+        lastInputWasVoice = true;
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').textContent =
             'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu...';
@@ -2362,6 +2828,7 @@
         const formData = new FormData();
         formData.append('audio', wavBlob, 'voice.wav');
         formData.append('maBan', String(maBanHienTai));
+        formData.append('qrToken', qrTokenHienTai);
 
         try {
             const res = await fetch('/DatMon/TuVanRobotGiongNoi', {
@@ -2379,6 +2846,7 @@
             await handleRobotResponse(data);
         } catch (err) {
             console.error('[VOICE SEND ERROR]', err);
+            lastInputWasVoice = false;
             setRobotPose('idle');
             document.getElementById('robotSpeechText').textContent =
                 'Không gửi hoặc xử lý được âm thanh. Bạn kiểm tra kết nối và thử lại nhé!';
@@ -2389,21 +2857,38 @@
         primeiOSSpeech();
         const input = document.getElementById('robotChatInput');
         if (!input.value.trim()) return;
-        sendToRobot(input.value.trim());
+        sendToRobot(input.value.trim(), false);
         input.value = '';
     }
 
-    async function sendToRobot(text) {
+    async function sendToRobot(text, fromVoice = false) {
         primeiOSSpeech();
         stopRobotSpeaking();
+        lastInputWasVoice = fromVoice;
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').innerHTML =
             `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nhắn: "${escapeRobotHtml(text)}"</small><span>Để Bé Phin AI kiểm tra giúp bạn nhé...</span>`;
 
+        if (!liveSessionActive && !window.__disableGeminiLive) {
+            await startGeminiLiveSession(false);
+        }
+
+        if (liveSessionActive && liveWs && liveWs.readyState === WebSocket.OPEN) {
+            if (liveToolCallPending) {
+                document.getElementById('robotSpeechText').textContent = 'Bé Phin đang xử lý thao tác vừa rồi, bạn đợi một chút nhé!';
+                return;
+            }
+            liveUserTranscriptBuffer = text;
+            liveLastUserTurnTranscript = text;
+            liveWs.send(JSON.stringify({ realtimeInput: { text: text } }));
+            setRobotPose('listening', 'Đã gửi tin nhắn vào Gemini Live...');
+            return;
+        }
+
         const res = await fetch('/DatMon/TuVanRobot', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ maBan: maBanHienTai, tinNhan: text })
+            body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, tinNhan: text })
         });
         const data = await res.json();
         await handleRobotResponse(data);
@@ -2432,8 +2917,8 @@
                     <div class="d-flex align-items-center gap-2">
                         <img src="${item.img}" class="rounded-3" style="width: 54px; height: 54px; object-fit: cover;" />
                         <div>
-                            <div class="fw-bold small" style="color: var(--espresso-dark);">${item.tenSanPham}</div>
-                            <small class="text-muted d-block" style="font-size: 0.72rem;">${item.ghiChu}</small>
+                            <div class="fw-bold small" style="color: var(--espresso-dark);">${escapeRobotHtml(item.tenSanPham)}</div>
+                            <small class="text-muted d-block" style="font-size: 0.72rem;">${escapeRobotHtml(item.ghiChu)}</small>
                             <span class="fw-bold small" style="color: var(--coffee-primary);">${(item.donGia * item.soLuong).toLocaleString('vi-VN')}đ</span>
                         </div>
                     </div>
@@ -2467,32 +2952,47 @@
         btn.disabled = true;
         btn.textContent = 'Đang gửi đơn...';
 
-        const res = await fetch('/DatMon/XacNhanDatMon', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ maBan: maBanHienTai, items: cart })
-        });
-        const data = await res.json();
-        btn.disabled = false;
-        btn.innerHTML = 'Xác nhận đặt món &rarr;';
+        const items = cart.map(item => ({
+            maSanPham: Number(item.maSanPham),
+            soLuong: Number(item.soLuong),
+            size: item.size || '',
+            coTranChau: item.coTranChau === true,
+            ghiChu: String(item.ghiChu || '')
+        }));
 
-        if (data.success) {
+        try {
+            const res = await fetch('/DatMon/XacNhanDatMon', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, items })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success !== true) {
+                alert(data.message || 'Có lỗi xảy ra khi gửi đơn.');
+                return;
+            }
+
             cart = [];
             updateCartBadge();
             switchScreen('tracking');
-        } else {
-            alert(data.message || 'Có lỗi xảy ra khi gửi đơn.');
+        } catch (err) {
+            console.error('[SUBMIT ORDER ERROR]', err);
+            alert('Không gửi được đơn do lỗi kết nối. Giỏ hàng vẫn được giữ lại, bạn thử lại nhé!');
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = 'Xác nhận đặt món &rarr;';
         }
     }
 
     async function loadOrderStatus() {
-        const res = await fetch(`/DatMon/LayTrangThaiDon?maBan=${maBanHienTai}`);
+        const res = await fetch(`/DatMon/LayTrangThaiDon?maBan=${maBanHienTai}&qrToken=${encodeURIComponent(qrTokenHienTai)}`);
+        if (!res.ok) return;
         const data = await res.json();
 
-        document.getElementById('paymentTotalAmount').textContent = (data.tongTien || 0).toLocaleString('vi-VN') + 'đ';
+        document.getElementById('paymentTotalAmount').textContent = (Number(data.tongTien) || 0).toLocaleString('vi-VN') + 'đ';
 
         const listDiv = document.getElementById('trackingItemsList');
-        if (!data.hasOrder || !data.items.length) {
+        if (!data.hasOrder || !data.items || !data.items.length) {
             listDiv.innerHTML = `<div class="text-muted small fst-italic text-center py-3">Chưa có món nào được gửi xuống quầy.</div>`;
             return;
         }
@@ -2508,8 +3008,8 @@
         listDiv.innerHTML = data.items.map(i => `
             <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
                 <div>
-                    <div class="fw-bold small" style="color: var(--espresso-dark);">${i.tenSanPham} x${i.soLuong}</div>
-                    <small class="text-muted" style="font-size: 0.72rem;">${i.ghiChu || ''}</small>
+                    <div class="fw-bold small" style="color: var(--espresso-dark);">${escapeRobotHtml(i.tenSanPham)} x${Number(i.soLuong || 0)}</div>
+                    <small class="text-muted" style="font-size: 0.72rem;">${escapeRobotHtml(i.ghiChu || '')}</small>
                 </div>
                 <div class="text-end">
                     <span class="badge rounded-pill ${i.trangThaiMon === 'DaLenMon' ? 'bg-success' : 'bg-warning text-dark'}" style="font-size: 0.68rem;">
@@ -2522,15 +3022,24 @@
     }
 
     async function sendServiceRequest(loai, noiDung) {
-        const res = await fetch('/DatMon/GuiYeuCauHoTro', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ maBan: maBanHienTai, loaiYeuCau: loai, noiDung: noiDung })
-        });
-        if (res.ok) {
+        const noiDungTheoBan = `${tenBanHienTai}: ${String(noiDung || '').trim()}`;
+        try {
+            const res = await fetch('/DatMon/GuiYeuCauHoTro', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, loaiYeuCau: loai, noiDung: noiDungTheoBan })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success !== true) {
+                alert(data.message || 'Chưa gửi được yêu cầu. Bạn thử lại nhé!');
+                return;
+            }
             document.getElementById('serviceSuccessCard').style.display = 'block';
             document.getElementById('serviceSuccessTitle').textContent =
                 loai === 'ThanhToan' ? 'Đã gửi yêu cầu thanh toán!' : 'Đã gửi yêu cầu hỗ trợ!';
+        } catch (err) {
+            console.error('[SERVICE REQUEST ERROR]', err);
+            alert('Không gửi được yêu cầu do lỗi kết nối. Bạn thử lại nhé!');
         }
     }
 
