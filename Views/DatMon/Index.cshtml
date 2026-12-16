@@ -942,7 +942,7 @@
             </div>
         </div>
 
-        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: 195px; overflow-y: auto;"></div>
+        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: 215px; overflow-y: auto;"></div>
 
         <div class="px-3 mb-2">
             <div class="row g-2 text-center">
@@ -1365,7 +1365,7 @@
     }
 
     // =========================================================================
-    // 1. GIỌNG NÓI BÉ PHIN AI PHÁT TỨC THÌ + MỞ KHÓA ÂM THANH SAFARI iOS
+    // 1. GIỌNG NÓI BÉ PHIN AI ĐA NỀN TẢNG (iOS + ANDROID + LAPTOP)
     // =========================================================================
     const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
     let iosAudioUnlocked = false;
@@ -1391,13 +1391,10 @@
 
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (AudioContextClass) {
-                if (!ttsPlaybackCtx) {
-                    ttsPlaybackCtx = new AudioContextClass();
-                }
-                if (ttsPlaybackCtx.state === 'suspended') {
-                    ttsPlaybackCtx.resume();
-                }
+                if (!ttsPlaybackCtx) ttsPlaybackCtx = new AudioContextClass();
+                if (ttsPlaybackCtx.state === 'suspended') ttsPlaybackCtx.resume();
             }
+
             if ('speechSynthesis' in window) {
                 window.speechSynthesis.getVoices();
                 if (!speechUnlocked) {
@@ -1416,26 +1413,29 @@
     function playWavBase64Async(base64) {
         return new Promise((resolve) => {
             if (!base64) {
-                resolve();
+                resolve(false);
                 return;
             }
             const player = document.getElementById('robotAudioPlayer') || new Audio();
             const mime = base64.startsWith('UklGR') ? 'audio/wav' : 'audio/mpeg';
+            let finished = false;
 
-            const cleanup = () => {
+            const done = (ok) => {
+                if (finished) return;
+                finished = true;
                 player.onended = null;
                 player.onerror = null;
-                resolve();
+                resolve(ok);
             };
 
-            player.onended = cleanup;
-            player.onerror = cleanup;
+            player.onended = () => done(true);
+            player.onerror = () => done(false);
             player.src = `data:${mime};base64,${base64}`;
             player.volume = 1.0;
 
             const playPromise = player.play();
             if (playPromise && typeof playPromise.then === 'function') {
-                playPromise.catch(() => cleanup());
+                playPromise.catch(() => done(false));
             }
         });
     }
@@ -1525,12 +1525,12 @@
                 const phraseTimeout = setTimeout(() => {
                     idx++;
                     speakNext();
-                }, Math.max(4500, currentPhrase.length * 90));
+                }, Math.max(4000, currentPhrase.length * 85));
 
                 utter.onend = () => {
                     clearTimeout(phraseTimeout);
                     idx++;
-                    setTimeout(speakNext, 120);
+                    setTimeout(speakNext, 100);
                 };
                 utter.onerror = () => {
                     clearTimeout(phraseTimeout);
@@ -1546,7 +1546,7 @@
                 }
             };
 
-            setTimeout(speakNext, 150);
+            setTimeout(speakNext, 120);
         });
     }
 
@@ -1557,12 +1557,17 @@
         stopRobotSpeaking();
         setRobotPose('speaking');
 
-        const dynamicMaxMs = Math.min(25000, Math.max(10000, rawText.length * 110));
+        const dynamicMaxMs = Math.min(22000, Math.max(8000, rawText.length * 100));
 
         try {
+            let playedServerAudio = false;
             if (preloadedAudioBase64) {
-                await playWavBase64Async(preloadedAudioBase64);
-            } else {
+                playedServerAudio = await Promise.race([
+                    playWavBase64Async(preloadedAudioBase64),
+                    new Promise(r => setTimeout(() => r(false), dynamicMaxMs))
+                ]);
+            }
+            if (!playedServerAudio) {
                 await Promise.race([
                     speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()),
                     new Promise(r => setTimeout(r, dynamicMaxMs))
@@ -1576,7 +1581,7 @@
     }
 
     // =========================================================================
-    // 2. THU ÂM + CHỐNG TREO MICRO TRÊN SAFARI iOS
+    // 2. THU ÂM & NHẬN DIỆN GIỌNG NÓI ĐA NỀN TẢNG (iOS + ANDROID + LAPTOP)
     // =========================================================================
     let audioCtx = null;
     let micStream = null;
@@ -1594,9 +1599,8 @@
     let lastVoiceAt = 0;
     let recordingStartedAt = 0;
     let speechStopScheduled = false;
-
-    const VOICE_RMS_MIN = 0.006;
-    const VOICE_PEAK_MIN = 0.018;
+    let adaptiveRmsThreshold = 0.004;
+    let adaptivePeakThreshold = 0.012;
 
     function resetSpeechRecState(resetText = false) {
         clearTimeout(speechRecWatchdog);
@@ -1631,7 +1635,7 @@
             actor.classList.add('state-thinking');
             eyesNormal.style.display = 'block';
             eyesListen.style.display = 'none';
-            statusLabel.textContent = customLabel || 'Để Bé Phin AI kiểm tra thực đơn nhé...';
+            statusLabel.textContent = customLabel || 'Đang kiểm tra thực đơn...';
         } else if (state === 'speaking') {
             actor.classList.add('state-speaking');
             eyesNormal.style.display = 'block';
@@ -1672,139 +1676,171 @@
         const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
         if (location.protocol !== 'https:' && !isLocalhost) {
             document.getElementById('robotSpeechText').textContent =
-                'Trình duyệt chỉ cho phép sử dụng micro trên HTTPS hoặc localhost. Hãy mở website bằng HTTPS nhé!';
+                'Trình duyệt chỉ cho phép sử dụng micro trên HTTPS hoặc localhost.';
             return;
         }
 
         stopRobotSpeaking();
 
+        // Laptop & Android: thử SpeechRecognition (< 0.3s), nếu treo/không hoạt động -> tự fallback sang WAV
         const SpeechRec = !isIOSDevice ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+        if (SpeechRec && !window.__forceWavRecorder) {
+            const ok = await tryFastBrowserSpeechRec(SpeechRec, isConfirmationFollowUp);
+            if (ok) return;
+        }
 
-        if (SpeechRec) {
-            try {
-                const rec = new SpeechRec();
-                rec.lang = 'vi-VN';
-                rec.continuous = true;
-                rec.interimResults = true;
-                rec.maxAlternatives = 1;
+        // iPhone & fallback chuẩn cho mọi thiết bị: Thu âm WAV với lọc ồn nền tự động
+        await startAdaptiveWavRecorder(isConfirmationFollowUp);
+    }
 
+    function tryFastBrowserSpeechRec(SpeechRec, isConfirmationFollowUp) {
+        return new Promise((resolve) => {
+            let settled = false;
+            let gotSpeechProgress = false;
+            let finalTranscript = '';
+            let interimTranscript = '';
+            let handled = false;
+            let silenceSubmitTimer = null;
+
+            const rec = new SpeechRec();
+            rec.lang = 'vi-VN';
+            rec.continuous = true;
+            rec.interimResults = true;
+            rec.maxAlternatives = 1;
+
+            const fallbackToWav = () => {
+                if (handled) return;
+                handled = true;
+                clearTimeout(speechRecWatchdog);
+                clearTimeout(silenceSubmitTimer);
+                try { rec.abort(); } catch {}
+                activeSpeechRec = null;
+                isListening = false;
+                window.__forceWavRecorder = true;
+                if (!settled) {
+                    settled = true;
+                    resolve(false);
+                } else {
+                    startAdaptiveWavRecorder(isConfirmationFollowUp);
+                }
+            };
+
+            const submitCapturedSpeech = async () => {
+                if (handled) return;
+                const said = (finalTranscript || interimTranscript || '').trim();
+                if (!said) return;
+
+                handled = true;
+                clearTimeout(speechRecWatchdog);
+                clearTimeout(silenceSubmitTimer);
+                try { rec.stop(); } catch {}
+                activeSpeechRec = null;
+                isListening = false;
+
+                if (isConfirmationFollowUp && activePendingToken) {
+                    setRobotPose('thinking', 'Đang gửi đơn xuống quầy...');
+                    document.getElementById('robotSpeechText').innerHTML =
+                        `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(said)}"</small><span>Đang chuyển đơn xuống quầy...</span>`;
+                    if (/(không|sai|hủy|bỏ|đổi|nhầm)/i.test(said)) {
+                        await cancelRobotOrder(activePendingToken);
+                    } else {
+                        await confirmRobotOrder(activePendingToken);
+                    }
+                } else {
+                    await sendToRobot(said);
+                }
+            };
+
+            rec.onstart = () => {
                 activeSpeechRec = rec;
                 isListening = true;
-
-                let finalTranscript = '';
-                let interimTranscript = '';
-                let handled = false;
-                let silenceSubmitTimer = null;
-
-                const submitCapturedSpeech = async () => {
-                    if (handled) return;
-                    const said = (finalTranscript || interimTranscript || '').trim();
-                    if (!said) return;
-
-                    handled = true;
-                    clearTimeout(speechRecWatchdog);
-                    clearTimeout(silenceSubmitTimer);
-                    try { rec.stop(); } catch (e) {}
-                    activeSpeechRec = null;
-                    isListening = false;
-
-                    if (isConfirmationFollowUp && activePendingToken) {
-                        setRobotPose('thinking', 'Đang gửi đơn xuống quầy...');
-                        document.getElementById('robotSpeechText').innerHTML =
-                            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(said)}"</small><span>Đang chuyển đơn xuống quầy pha chế...</span>`;
-                        if (/(không|sai|hủy|bỏ|đổi|nhầm)/i.test(said)) {
-                            await cancelRobotOrder(activePendingToken);
-                        } else {
-                            await confirmRobotOrder(activePendingToken);
-                        }
-                    } else {
-                        await sendToRobot(said);
-                    }
-                };
-
                 setRobotPose(
                     'listening',
-                    isConfirmationFollowUp
-                        ? 'Đang chờ bạn nói “Đúng” hoặc “Không”...'
-                        : 'Đang nghe... Nói xong sẽ tự gửi'
+                    isConfirmationFollowUp ? 'Nói “Đúng” hoặc “Không”...' : 'Đang nghe... Nói xong sẽ tự gửi'
                 );
                 if (!isConfirmationFollowUp) {
                     document.getElementById('robotSpeechText').textContent =
                         'Bé Phin AI đang nghe đây... Bạn cứ nói tự nhiên nhé!';
                 }
+                if (!settled) {
+                    settled = true;
+                    resolve(true);
+                }
+            };
 
-                speechRecWatchdog = setTimeout(() => {
-                    if (activeSpeechRec === rec && !handled) {
-                        if ((finalTranscript || interimTranscript).trim()) {
-                            submitCapturedSpeech();
-                        } else {
-                            resetSpeechRecState(!isConfirmationFollowUp);
-                        }
-                    }
-                }, 10000);
+            rec.onresult = (ev) => {
+                gotSpeechProgress = true;
+                let tempFinal = '';
+                let tempInterim = '';
+                for (let i = 0; i < ev.results.length; i++) {
+                    const txt = ev.results[i][0].transcript || '';
+                    if (ev.results[i].isFinal) tempFinal += txt + ' ';
+                    else tempInterim += txt;
+                }
+                finalTranscript = tempFinal.trim();
+                interimTranscript = tempInterim.trim();
 
-                rec.onresult = (ev) => {
-                    let tempFinal = '';
-                    let tempInterim = '';
-                    for (let i = 0; i < ev.results.length; i++) {
-                        const txt = ev.results[i][0].transcript || '';
-                        if (ev.results[i].isFinal) tempFinal += txt + ' ';
-                        else tempInterim += txt;
-                    }
-                    finalTranscript = tempFinal.trim();
-                    interimTranscript = tempInterim.trim();
+                const liveText = (finalTranscript || interimTranscript).trim();
+                if (liveText && !isConfirmationFollowUp) {
+                    document.getElementById('robotSpeechText').innerHTML =
+                        `<small class="text-muted d-block" style="font-size:0.72rem;">Đang nghe bạn nói:</small><span>"${escapeRobotHtml(liveText)}..."</span>`;
+                }
 
-                    const liveText = (finalTranscript || interimTranscript).trim();
-                    if (liveText && !isConfirmationFollowUp) {
-                        document.getElementById('robotSpeechText').innerHTML =
-                            `<small class="text-muted d-block" style="font-size:0.72rem;">Đang nghe bạn nói:</small><span>"${escapeRobotHtml(liveText)}..."</span>`;
-                    }
+                clearTimeout(silenceSubmitTimer);
+                if (liveText) {
+                    silenceSubmitTimer = setTimeout(submitCapturedSpeech, 850);
+                }
+            };
 
-                    clearTimeout(silenceSubmitTimer);
-                    if (liveText) {
-                        silenceSubmitTimer = setTimeout(() => {
-                            submitCapturedSpeech();
-                        }, 1100);
-                    }
-                };
+            rec.onerror = (ev) => {
+                if (ev && (ev.error === 'network' || ev.error === 'service-not-allowed' || ev.error === 'audio-capture')) {
+                    fallbackToWav();
+                    return;
+                }
+                clearTimeout(speechRecWatchdog);
+                clearTimeout(silenceSubmitTimer);
+                activeSpeechRec = null;
+                isListening = false;
+                if (!settled) {
+                    settled = true;
+                    resolve(false);
+                } else if (!handled) {
+                    setRobotPose('idle');
+                }
+            };
 
-                rec.onerror = (err) => {
-                    clearTimeout(speechRecWatchdog);
-                    clearTimeout(silenceSubmitTimer);
-                    activeSpeechRec = null;
-                    isListening = false;
-                    if (!handled) {
+            rec.onend = () => {
+                clearTimeout(speechRecWatchdog);
+                clearTimeout(silenceSubmitTimer);
+                if (activeSpeechRec === rec) activeSpeechRec = null;
+                isListening = false;
+                if (!handled) {
+                    if ((finalTranscript || interimTranscript).trim()) {
+                        submitCapturedSpeech();
+                    } else if (!gotSpeechProgress) {
+                        fallbackToWav();
+                    } else {
                         setRobotPose('idle');
-                        if (err && err.error === 'not-allowed') {
-                            document.getElementById('robotSpeechText').textContent =
-                                'Bạn hãy bật quyền Micro cho Safari trong Cài đặt iPhone nhé!';
-                        }
                     }
-                };
+                }
+            };
 
-                rec.onend = () => {
-                    clearTimeout(speechRecWatchdog);
-                    clearTimeout(silenceSubmitTimer);
-                    if (activeSpeechRec === rec) {
-                        activeSpeechRec = null;
-                    }
-                    isListening = false;
-                    if (!handled) {
-                        if ((finalTranscript || interimTranscript).trim()) {
-                            submitCapturedSpeech();
-                        } else {
-                            setRobotPose('idle');
-                        }
-                    }
-                };
+            // Nếu sau 4s SpeechRec không trả kết quả -> chuyển ngay sang thu âm WAV
+            speechRecWatchdog = setTimeout(() => {
+                if (!handled && !(finalTranscript || interimTranscript).trim()) {
+                    fallbackToWav();
+                }
+            }, isConfirmationFollowUp ? 4000 : 5000);
 
+            try {
                 rec.start();
-                return;
             } catch {
-                resetSpeechRecState(false);
+                fallbackToWav();
             }
-        }
+        });
+    }
 
+    async function startAdaptiveWavRecorder(isConfirmationFollowUp = false) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             document.getElementById('robotSpeechText').textContent =
                 'Trình duyệt này chưa hỗ trợ micro. Bạn hãy nhập tin nhắn bên dưới nhé!';
@@ -1812,9 +1848,8 @@
         }
 
         isStartingVoice = true;
-
-        const silenceLimitMs = isConfirmationFollowUp ? 750 : 850;
-        const maxRecordMs = isConfirmationFollowUp ? 6500 : 15000;
+        const silenceLimitMs = isConfirmationFollowUp ? 850 : 1050;
+        const maxRecordMs = isConfirmationFollowUp ? 6500 : 14000;
 
         try {
             micStream = await navigator.mediaDevices.getUserMedia({
@@ -1827,14 +1862,10 @@
             });
 
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-            if (!AudioContextClass) {
-                throw new Error('Trình duyệt không hỗ trợ AudioContext.');
-            }
+            if (!AudioContextClass) throw new Error('Trình duyệt không hỗ trợ AudioContext.');
 
             audioCtx = new AudioContextClass();
-            if (audioCtx.state === 'suspended') {
-                await audioCtx.resume();
-            }
+            if (audioCtx.state === 'suspended') await audioCtx.resume();
 
             micSource = audioCtx.createMediaStreamSource(micStream);
             scriptProcessor = audioCtx.createScriptProcessor(4096, 1, 1);
@@ -1845,6 +1876,11 @@
             recordingStartedAt = Date.now();
             speechStopScheduled = false;
 
+            let ambientSum = 0;
+            let ambientFrames = 0;
+            adaptiveRmsThreshold = 0.004;
+            adaptivePeakThreshold = 0.012;
+
             scriptProcessor.onaudioprocess = (e) => {
                 if (!isListening) return;
 
@@ -1853,45 +1889,59 @@
 
                 let sumSquares = 0;
                 let framePeak = 0;
-
                 for (let i = 0; i < input.length; i++) {
-                    const value = input[i];
-                    const absValue = Math.abs(value);
-                    sumSquares += value * value;
-                    if (absValue > framePeak) framePeak = absValue;
+                    const v = input[i];
+                    const absV = Math.abs(v);
+                    sumSquares += v * v;
+                    if (absV > framePeak) framePeak = absV;
                 }
 
                 const frameRms = Math.sqrt(sumSquares / Math.max(1, input.length));
                 const now = Date.now();
                 const elapsed = now - recordingStartedAt;
 
+                if (elapsed < 260) {
+                    ambientSum += frameRms;
+                    ambientFrames++;
+                    const avgNoise = ambientSum / Math.max(1, ambientFrames);
+                    adaptiveRmsThreshold = Math.min(0.032, Math.max(0.0032, avgNoise * 2.2));
+                    adaptivePeakThreshold = adaptiveRmsThreshold * 2.8;
+                    return;
+                }
+
                 const isSpeechFrame =
-                    frameRms >= VOICE_RMS_MIN &&
-                    framePeak >= VOICE_PEAK_MIN;
+                    frameRms >= adaptiveRmsThreshold &&
+                    framePeak >= adaptivePeakThreshold;
 
                 if (isSpeechFrame) {
+                    if (!voiceDetected) {
+                        const statusLabel = document.getElementById('voiceStatusLabel');
+                        if (statusLabel) statusLabel.textContent = 'Đang thu giọng nói... (Chạm để gửi)';
+                    }
                     voiceDetected = true;
                     lastVoiceAt = now;
                     speechStopScheduled = false;
                 } else if (
                     voiceDetected &&
                     !speechStopScheduled &&
-                    elapsed >= 650 &&
+                    elapsed >= 750 &&
                     now - lastVoiceAt >= silenceLimitMs
                 ) {
                     speechStopScheduled = true;
                     setRobotPose('thinking');
                     document.getElementById('robotSpeechText').textContent =
-                        'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu của bạn nhé...';
-
+                        'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu...';
                     setTimeout(() => {
                         if (isListening) stopAndSendWav();
                     }, 0);
                 }
             };
 
+            const silentGain = audioCtx.createGain();
+            silentGain.gain.value = 0;
             micSource.connect(scriptProcessor);
-            scriptProcessor.connect(audioCtx.destination);
+            scriptProcessor.connect(silentGain);
+            silentGain.connect(audioCtx.destination);
 
             isListening = true;
 
@@ -1900,7 +1950,7 @@
             } else {
                 setRobotPose('listening', 'Đang nghe... Nói xong sẽ tự gửi');
                 document.getElementById('robotSpeechText').textContent =
-                    'Bé Phin AI đang nghe đây... Bạn cứ nói tự nhiên, nói xong em sẽ tự trả lời nhé!';
+                    'Bé Phin AI đang nghe đây... Bạn cứ nói tự nhiên nhé!';
             }
 
             autoStopTimer = setTimeout(() => {
@@ -1908,13 +1958,10 @@
                     if (voiceDetected) {
                         stopAndSendWav();
                     } else if (isConfirmationFollowUp) {
-                        stopWithoutSendingVoice(
-                            document.getElementById('robotSpeechText').innerHTML,
-                            true
-                        );
+                        stopWithoutSendingVoice(document.getElementById('robotSpeechText').innerHTML, true);
                     } else {
                         stopWithoutSendingVoice(
-                            'Dạ em chưa nghe thấy lời nói. Bạn chạm vào Bé Phin AI và nói lại nhé!',
+                            'Dạ em chưa nghe thấy tiếng nói. Bạn chạm lại Bé Phin AI và nói rõ hơn nhé!',
                             false
                         );
                     }
@@ -1923,40 +1970,12 @@
         } catch (err) {
             console.error('[VOICE START ERROR]', err);
             isListening = false;
-
-            if (scriptProcessor) {
-                scriptProcessor.onaudioprocess = null;
-                scriptProcessor.disconnect();
-                scriptProcessor = null;
-            }
-            if (micSource) {
-                micSource.disconnect();
-                micSource = null;
-            }
-            if (micStream) {
-                micStream.getTracks().forEach(track => track.stop());
-                micStream = null;
-            }
-            if (audioCtx) {
-                await audioCtx.close().catch(() => {});
-                audioCtx = null;
-            }
-
             if (isConfirmationFollowUp && isIOSDevice) {
                 setRobotPose('idle', 'Chạm Bé Phin AI để nói “Đúng” hoặc bấm nút bên dưới');
             } else {
                 setRobotPose('idle');
-                let message = 'Không thể khởi động micro.';
-                if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
-                    message = 'Bạn hãy cấp quyền sử dụng micro cho trình duyệt trong phần cài đặt trang web nhé!';
-                } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-                    message = 'Không tìm thấy micro trên thiết bị của bạn.';
-                } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-                    message = 'Micro đang bị ứng dụng khác sử dụng hoặc không thể khởi động.';
-                } else {
-                    message = 'Lỗi micro: ' + (err.message || err.name || 'Không xác định');
-                }
-                document.getElementById('robotSpeechText').textContent = message;
+                document.getElementById('robotSpeechText').textContent =
+                    'Không thể mở micro. Bạn kiểm tra quyền micro của trình duyệt nhé!';
             }
         } finally {
             isStartingVoice = false;
@@ -2303,7 +2322,7 @@
     async function sendAudioToRobot(wavBlob) {
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').textContent =
-            'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu của bạn nhé...';
+            'Bé Phin AI nghe xong rồi, đang kiểm tra thực đơn...';
 
         const formData = new FormData();
         formData.append('audio', wavBlob, 'voice.wav');
@@ -2315,9 +2334,7 @@
                 body: formData
             });
 
-            if (!res.ok) {
-                throw new Error('Máy chủ trả về HTTP ' + res.status);
-            }
+            if (!res.ok) throw new Error('Máy chủ trả về HTTP ' + res.status);
 
             const data = await res.json();
             if (!data || typeof data.reply !== 'string') {

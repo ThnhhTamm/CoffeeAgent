@@ -25,6 +25,9 @@ namespace CoffeeAgent.Controllers
         private static readonly HttpClient _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
 
         private static readonly ConcurrentDictionary<string, byte[]> TtsWavCache = new();
+        private static List<SanPham>? _cachedMenu;
+        private static DateTime _menuCacheExpiresAt = DateTime.MinValue;
+        private static readonly SemaphoreSlim _menuCacheLock = new(1, 1);
 
         private sealed record PendingRobotOrder(
             string Token,
@@ -57,6 +60,33 @@ namespace CoffeeAgent.Controllers
         {
             string configuredModel = (_config["Gemini:Model"] ?? "").Trim();
             return string.IsNullOrWhiteSpace(configuredModel) ? "gemini-3.5-flash-lite" : configuredModel;
+        }
+
+        private async Task<List<SanPham>> GetCachedMenuAsync()
+        {
+            if (_cachedMenu != null && DateTime.UtcNow < _menuCacheExpiresAt)
+                return _cachedMenu;
+
+            await _menuCacheLock.WaitAsync();
+            try
+            {
+                if (_cachedMenu != null && DateTime.UtcNow < _menuCacheExpiresAt)
+                    return _cachedMenu;
+
+                var list = await _context.SanPhams
+                    .AsNoTracking()
+                    .Include(s => s.DanhMuc)
+                    .Where(s => s.DangBan)
+                    .ToListAsync();
+
+                _cachedMenu = list;
+                _menuCacheExpiresAt = DateTime.UtcNow.AddSeconds(60);
+                return list;
+            }
+            finally
+            {
+                _menuCacheLock.Release();
+            }
         }
 
         private static bool IsWavFile(byte[] data)
@@ -237,86 +267,20 @@ namespace CoffeeAgent.Controllers
             if (TtsWavCache.TryGetValue(cacheKey, out var cachedWav))
                 return cachedWav;
 
-            string apiKey = (_config["Gemini:ApiKey"] ?? "").Trim();
-            if (!string.IsNullOrWhiteSpace(apiKey) && !apiKey.Contains("DÁN_GEMINI", StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    string url = $"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={Uri.EscapeDataString(apiKey)}";
-
-                    var payload = new JsonObject
-                    {
-                        ["contents"] = new JsonArray
-                        {
-                            new JsonObject
-                            {
-                                ["parts"] = new JsonArray
-                                {
-                                    new JsonObject { ["text"] = cleanText }
-                                }
-                            }
-                        },
-                        ["generationConfig"] = new JsonObject
-                        {
-                            ["responseModalities"] = new JsonArray { "AUDIO" },
-                            ["speechConfig"] = new JsonObject
-                            {
-                                ["voiceConfig"] = new JsonObject
-                                {
-                                    ["prebuiltVoiceConfig"] = new JsonObject
-                                    {
-                                        ["voiceName"] = "Aoede"
-                                    }
-                                }
-                            }
-                        }
-                    };
-
-                    using var res = await _httpClient.PostAsync(
-                        url,
-                        new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"));
-
-                    if (res.IsSuccessStatusCode)
-                    {
-                        var doc = JsonNode.Parse(await res.Content.ReadAsStringAsync());
-                        var inlineData = doc?["candidates"]?[0]?["content"]?["parts"]?[0]?["inlineData"];
-                        string? base64Audio = inlineData?["data"]?.GetValue<string>();
-                        string mimeType = inlineData?["mimeType"]?.GetValue<string>() ?? "audio/L16;rate=24000";
-
-                        if (!string.IsNullOrWhiteSpace(base64Audio))
-                        {
-                            byte[] rawBytes = Convert.FromBase64String(base64Audio);
-                            if (mimeType.Contains("L16", StringComparison.OrdinalIgnoreCase) || mimeType.Contains("pcm", StringComparison.OrdinalIgnoreCase))
-                            {
-                                byte[] wavBytes = WrapPcmToWav(rawBytes, 24000, 1, 16);
-                                if (TtsWavCache.Count < 150)
-                                    TtsWavCache[cacheKey] = wavBytes;
-                                return wavBytes;
-                            }
-
-                            return rawBytes;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Gemini TTS failed, falling back to Google Translate TTS.");
-                }
-            }
-
             try
             {
                 string ttsText = cleanText.Length > 200 ? cleanText.Substring(0, 200) : cleanText;
                 string fallbackUrl = $"https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q={Uri.EscapeDataString(ttsText)}";
+                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2200));
                 using var req = new HttpRequestMessage(HttpMethod.Get, fallbackUrl);
                 req.Headers.UserAgent.ParseAdd("Mozilla/5.0");
-                using var fbRes = await _httpClient.SendAsync(req);
+                using var fbRes = await _httpClient.SendAsync(req, cts.Token);
                 if (fbRes.IsSuccessStatusCode)
                 {
                     var mp3Bytes = await fbRes.Content.ReadAsByteArrayAsync();
                     if (mp3Bytes != null && mp3Bytes.Length > 200)
                     {
-                        if (TtsWavCache.Count < 150)
+                        if (TtsWavCache.Count < 200)
                             TtsWavCache[cacheKey] = mp3Bytes;
                         return mp3Bytes;
                     }
@@ -324,7 +288,7 @@ namespace CoffeeAgent.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Fallback TTS failed.");
+                _logger.LogWarning(ex, "TTS synthesis timed out or failed.");
             }
 
             return null;
@@ -348,31 +312,6 @@ namespace CoffeeAgent.Controllers
 
             string mime = IsWavFile(wavBytes) ? "audio/wav" : "audio/mpeg";
             return File(wavBytes, mime);
-        }
-
-        private static byte[] WrapPcmToWav(byte[] pcmData, int sampleRate, short channels, short bitsPerSample)
-        {
-            int byteRate = sampleRate * channels * (bitsPerSample / 8);
-            short blockAlign = (short)(channels * (bitsPerSample / 8));
-            using var ms = new MemoryStream(44 + pcmData.Length);
-            using var writer = new BinaryWriter(ms);
-
-            writer.Write(Encoding.ASCII.GetBytes("RIFF"));
-            writer.Write(36 + pcmData.Length);
-            writer.Write(Encoding.ASCII.GetBytes("WAVE"));
-            writer.Write(Encoding.ASCII.GetBytes("fmt "));
-            writer.Write(16);
-            writer.Write((short)1);
-            writer.Write(channels);
-            writer.Write(sampleRate);
-            writer.Write(byteRate);
-            writer.Write(blockAlign);
-            writer.Write(bitsPerSample);
-            writer.Write(Encoding.ASCII.GetBytes("data"));
-            writer.Write(pcmData.Length);
-            writer.Write(pcmData);
-
-            return ms.ToArray();
         }
 
         private static string BuildVoiceToolReply(string action, object result, string? tenBan = null)
@@ -496,19 +435,16 @@ namespace CoffeeAgent.Controllers
                 string numStr = resolvedId.Value.ToString();
                 string paddedStr = numStr.PadLeft(2, '0');
 
-                // 1. Ưu tiên tìm đúng theo tên số bàn (VD: "Bàn 01", "Tầng 1 - Bàn 01") trước để tránh lệch ID
                 ban = allBans.FirstOrDefault(b =>
                     Regex.IsMatch(b.TenBan.Trim(), $@"(?:bàn|ban)\s*(?:số\s*)?0*{Regex.Escape(numStr)}$", RegexOptions.IgnoreCase) ||
                     b.TenBan.Trim() == paddedStr ||
                     b.TenBan.Trim() == numStr);
 
-                // 2. Nếu không khớp theo tên thì mới tìm theo MaBan
                 if (ban == null)
                 {
                     ban = allBans.FirstOrDefault(b => b.MaBan == resolvedId.Value);
                 }
 
-                // 3. Nếu chưa có bàn này thì tạo mới
                 if (ban == null && resolvedId.Value > 0 && resolvedId.Value <= 50)
                 {
                     ban = new Ban
@@ -538,11 +474,8 @@ namespace CoffeeAgent.Controllers
                 return Content("Mã QR này đã hết hiệu lực hoặc đã được làm mới. Vui lòng quét lại mã QR mới tại bàn!");
             }
 
-            var danhMucs = await _context.DanhMucs.ToListAsync();
-            var sanPhams = await _context.SanPhams
-                .Include(s => s.DanhMuc)
-                .Where(s => s.DangBan)
-                .ToListAsync();
+            var danhMucs = await _context.DanhMucs.AsNoTracking().ToListAsync();
+            var sanPhams = await GetCachedMenuAsync();
 
             var hoaDonHienTai = await _context.HoaDons
                 .Include(h => h.ChiTietHoaDons!)
@@ -618,10 +551,7 @@ namespace CoffeeAgent.Controllers
             int maBan = ban?.MaBan ?? 1;
             string tenBanHienThi = ban?.TenBan ?? $"Bàn {maBan:D2}";
 
-            var sanPhams = await _context.SanPhams
-                .Include(s => s.DanhMuc)
-                .Where(s => s.DangBan)
-                .ToListAsync();
+            var sanPhams = await GetCachedMenuAsync();
 
             var pendingDraft = GetActivePendingOrderForTable(maBan);
             if (pendingDraft != null)
@@ -647,7 +577,6 @@ namespace CoffeeAgent.Controllers
                 }
             }
 
-            // KHỚP NHANH 1 HOẶC NHIỀU MÓN TRỰC TIẾP TRONG DB (< 50ms)
             string normMsg = NormalizeProductText(msg);
             bool isQuestionOrSuggest = normMsg.Contains("goi y") || normMsg.Contains("tu van") ||
                                        normMsg.Contains("co gi") || normMsg.Contains("menu") ||
@@ -696,10 +625,7 @@ namespace CoffeeAgent.Controllers
             if (draft == null)
                 return BadRequest(new { success = false, reply = "Yêu cầu xác nhận đã hết hạn. Bạn vui lòng gọi món lại nhé!", action = "NONE" });
 
-            var sanPhams = await _context.SanPhams
-                .Include(s => s.DanhMuc)
-                .Where(s => s.DangBan)
-                .ToListAsync();
+            var sanPhams = await GetCachedMenuAsync();
 
             return await ThucThiChotDonBanNhap(draft, sanPhams, "");
         }
@@ -875,10 +801,7 @@ namespace CoffeeAgent.Controllers
             int resolvedMaBan = ban?.MaBan ?? 1;
             string tenBan = ban?.TenBan ?? $"Bàn {resolvedMaBan:D2}";
 
-            var sanPhams = await _context.SanPhams
-                .Include(s => s.DanhMuc)
-                .Where(s => s.DangBan)
-                .ToListAsync();
+            var sanPhams = await GetCachedMenuAsync();
 
             string apiKey = (_config["Gemini:ApiKey"] ?? "").Trim();
             string model = GetGeminiModel();
@@ -1064,7 +987,6 @@ Thực đơn (MaSanPham|Ten|Loai|Gia):
                     });
                 }
 
-                // Ưu tiên tách chính xác tất cả các món xuất hiện trong transcript
                 var extractedFromTranscript = ExtractOrderedItems(transcript, sanPhams);
 
                 if (intent == "ORDER" || extractedFromTranscript.Count > 0)
@@ -1700,54 +1622,6 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             return TaoDonChoXacNhanNhieuMon(singleItemList, maBan);
         }
 
-        private async Task<(object Result, string Action)> ToolThemMonVaoBan(JsonObject args, int maBan, List<SanPham> sanPhams)
-        {
-            int maSp = args["ma_san_pham"]?.GetValue<int>() ?? 0;
-            int soLuong = Math.Max(1, args["so_luong"]?.GetValue<int>() ?? 1);
-
-            var sp = sanPhams.FirstOrDefault(s => s.MaSanPham == maSp);
-            if (sp == null)
-            {
-                return (new { success = false, message = "Không tìm thấy sản phẩm trong thực đơn đang bán." }, "NONE");
-            }
-
-            var ban = await _context.Bans.FindAsync(maBan);
-            if (ban == null) return (new { success = false, message = "Không tìm thấy bàn." }, "NONE");
-
-            bool isFood = LaMonAn(sp);
-            string size = isFood ? "" : (args["size"]?.GetValue<string>() ?? "M").ToUpper();
-            string rawNote = args["ghi_chu"]?.GetValue<string>() ?? "";
-
-            decimal phuThuSize = (!isFood && size == "L") ? 10000 : 0;
-            decimal donGia = sp.DonGia + phuThuSize;
-            string fullNote = isFood
-                ? (string.IsNullOrWhiteSpace(rawNote) ? "Phục vụ ngay" : rawNote)
-                : $"Size {size}, {(string.IsNullOrWhiteSpace(rawNote) ? "Đường thường, Đá thường" : rawNote)}";
-
-            var hoaDon = await LayHoacTaoHoaDonBan(ban);
-            await ThemHoacCongDonChiTietHoaDon(hoaDon.MaHoaDon, sp.MaSanPham, soLuong, donGia, fullNote);
-
-            hoaDon.TongTien += donGia * soLuong;
-            if (ban.TrangThai == "Trong") ban.TrangThai = "DangSuDung";
-            await _context.SaveChangesAsync();
-
-            string sizeTag = string.IsNullOrEmpty(size) ? "" : $" ({size})";
-            await _hubContext.Clients.All.SendAsync("NhanDonMoi", ban.TenBan, $"[Bé Phin AI] {ban.TenBan} vừa đặt {soLuong} {sp.TenSanPham}{sizeTag}!");
-            await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
-
-            var result = new
-            {
-                success = true,
-                tenSanPham = sp.TenSanPham,
-                soLuong,
-                size,
-                ghiChu = fullNote,
-                thanhTien = donGia * soLuong,
-                tongHoaDonBan = hoaDon.TongTien
-            };
-            return (result, "ORDER_ADDED");
-        }
-
         private async Task<(object Result, string Action)> ToolGoiNhanVien(JsonObject args, int maBan)
         {
             string noiDung = args["noi_dung"]?.GetValue<string>() ?? "Khách yêu cầu hỗ trợ tại bàn";
@@ -1990,8 +1864,7 @@ DANH SÁCH THỰC ĐƠN HIỆN CÓ:
             if (hoaDon == null)
                 return Ok(new { hasOrder = false, tongTien = 0, items = Array.Empty<object>() });
 
-            var items = (hoaDon.ChiTietHoaDons ?? new List<ChiTietHoaDon>()).Select(c => new
-            {
+var items = (hoaDon.ChiTietHoaDons ?? new List<ChiTietHoaDon>()).Select(c => new            {
                 tenSanPham = c.SanPham?.TenSanPham ?? "Đồ uống",
                 hinhAnh = ResolveApiImage(c.SanPham?.HinhAnh),
                 soLuong = c.SoLuong,
