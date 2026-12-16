@@ -2010,7 +2010,7 @@
                         speechStopScheduled = true;
                         setRobotPose('thinking');
                         document.getElementById('robotSpeechText').textContent =
-                            'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu...';
+                            'Dạ em nghe rõ rồi ạ, anh chị chờ em chút để em lên đơn nhé!';
                         setTimeout(() => {
                             if (isListening) stopAndSendWav();
                         }, 0);
@@ -2493,7 +2493,7 @@
         lastInputWasVoice = true;
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').textContent =
-            'Bé Phin AI nghe xong rồi, đang xử lý yêu cầu...';
+            'Dạ em nghe rõ rồi ạ, anh chị chờ em chút để em lên đơn nhé!';
 
         const formData = new FormData();
         formData.append('audio', wavBlob, 'voice.wav');

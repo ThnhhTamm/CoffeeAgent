@@ -721,6 +721,7 @@ namespace CoffeeAgent.Controllers
             return action switch
             {
                 "ORDER_ADDED" => BuildOrderAddedReply(node, tenBan),
+                "ORDER_UPDATED" => BuildOrderUpdatedReply(node),
                 "ORDER_CONFIRMATION_REQUIRED" => BuildOrderConfirmationReply(node, tenBan),
                 "STAFF_CALLED" => $"Dạ vâng, mình đã báo nhân viên phục vụ đến {tenBan ?? "bàn của bạn"} ngay rồi ạ!",
                 "OPEN_PAYMENT" => "Dạ vâng, mình đã gửi yêu cầu thanh toán tới thu ngân rồi ạ. Bạn đợi nhân viên hỗ trợ trong giây lát nhé!",
@@ -729,48 +730,60 @@ namespace CoffeeAgent.Controllers
             };
         }
 
+        private static string BuildOrderUpdatedReply(JsonNode? node)
+        {
+            string name = node?["tenSanPham"]?.GetValue<string>() ?? "món của anh chị";
+            string size = node?["size"]?.GetValue<string>() ?? "";
+            decimal total = node?["tongTienHoaDon"]?.GetValue<decimal>() ?? 0m;
+
+            string sizeText = size switch
+            {
+                "S" => " sang size S",
+                "M" => " sang size M",
+                "L" => " sang size L",
+                _ => ""
+            };
+            string totalText = total > 0 ? $", tổng hóa đơn hiện tại là {total:N0}đ" : "";
+
+            return $"Dạ em đã cập nhật {name}{sizeText} và báo lại quầy pha chế rồi ạ{totalText}. Anh chị cần em hỗ trợ thêm gì nữa không?";
+        }
+
         private static string BuildOrderConfirmationReply(JsonNode? node, string? tenBan = null)
         {
-            string tableText = string.IsNullOrWhiteSpace(tenBan) ? "" : $" cho {tenBan}";
             var itemsArray = node?["items"]?.AsArray();
             decimal total = node?["tongTienDuKien"]?.GetValue<decimal>() ?? 0m;
-            string totalText = total > 0 ? $", tạm tính {total:N0}đ" : "";
+            string totalText = total > 0 ? $", tổng tạm tính {total:N0}đ" : "";
 
-            if (itemsArray != null && itemsArray.Count > 1)
+            if (itemsArray != null && itemsArray.Count > 0)
             {
                 var summaryParts = itemsArray.Select(it =>
                 {
                     int qty = it?["soLuong"]?.GetValue<int>() ?? 1;
                     string itemName = it?["tenSanPham"]?.GetValue<string>() ?? "món";
                     string itemSize = it?["size"]?.GetValue<string>() ?? "";
-                    string szTxt = itemSize switch
-                    {
-                        "S" => " cỡ nhỏ",
-                        "M" => " cỡ vừa",
-                        "L" => " cỡ lớn",
-                        _ => ""
-                    };
-                    return $"{qty} {itemName}{szTxt}";
+                    string rawNote = it?["ghiChu"]?.GetValue<string>() ?? "";
+
+                    string szTxt = string.IsNullOrWhiteSpace(itemSize) ? "" : $" size {itemSize}";
+
+                    string customNote = rawNote
+                        .Replace("Đường thường", "", StringComparison.OrdinalIgnoreCase)
+                        .Replace("Đá thường", "", StringComparison.OrdinalIgnoreCase)
+                        .Replace("Phục vụ ngay", "", StringComparison.OrdinalIgnoreCase)
+                        .Trim(' ', ',');
+                    string noteTxt = string.IsNullOrWhiteSpace(customNote) ? "" : $" ({customNote})";
+
+                    return $"{qty} {itemName}{szTxt}{noteTxt}";
                 });
 
-                return $"Dạ đơn nháp{tableText} hiện có {string.Join(", ", summaryParts)}{totalText}. Đúng các món này để mình gửi xuống quầy luôn bạn nhé?";
+                return $"Dạ em lên giúp anh chị {string.Join(", ", summaryParts)}{totalText}. Anh chị chốt đơn này để em gửi xuống quầy pha chế luôn nhé!";
             }
 
             string name = node?["tenSanPham"]?.GetValue<string>() ?? "món bạn chọn";
             int quantity = node?["soLuong"]?.GetValue<int>() ?? 1;
             string size = node?["size"]?.GetValue<string>() ?? "";
-            string note = node?["ghiChu"]?.GetValue<string>() ?? "";
+            string sizeText = string.IsNullOrWhiteSpace(size) ? "" : $" size {size}";
 
-            string sizeText = size switch
-            {
-                "S" => " cỡ nhỏ",
-                "M" => " cỡ vừa",
-                "L" => " cỡ lớn",
-                _ => ""
-            };
-            string noteText = string.IsNullOrWhiteSpace(note) ? "" : $", {note}";
-
-            return $"Dạ Bé Phin đã tạo đơn nháp {quantity} {name}{sizeText}{noteText}{tableText}{totalText}. Đúng món này để mình gửi xuống quầy luôn bạn nhé?";
+            return $"Dạ em lên giúp anh chị {quantity} {name}{sizeText}{totalText}. Anh chị chốt đơn này để em gửi xuống quầy pha chế luôn nhé!";
         }
 
         private static string BuildOrderAddedReply(JsonNode? node, string? tenBan = null)
@@ -794,13 +807,7 @@ namespace CoffeeAgent.Controllers
             int quantity = node?["soLuong"]?.GetValue<int>() ?? 1;
             string size = node?["size"]?.GetValue<string>() ?? "";
 
-            string sizeText = size switch
-            {
-                "S" => " cỡ nhỏ",
-                "M" => " cỡ vừa",
-                "L" => " cỡ lớn",
-                _ => ""
-            };
+            string sizeText = string.IsNullOrWhiteSpace(size) ? "" : $" size {size}";
 
             return $"Dạ vâng, Bé Phin đã chuyển {quantity} {name}{sizeText}{tableText} thẳng xuống quầy pha chế rồi ạ. Bạn muốn gọi thêm món gì nữa không?";
         }
@@ -874,6 +881,21 @@ namespace CoffeeAgent.Controllers
                             }
                         },
                         ["required"] = new JsonArray("che_do")
+                    }
+                },
+                new JsonObject
+                {
+                    ["name"] = "sua_mon_da_dat",
+                    ["description"] = "Đổi size (S, M, L) hoặc ghi chú đường/đá của món ĐÃ ĐẶT xuống quầy (chỉ khi đơn nháp trống và món vẫn đang ở trạng thái chờ pha chế).",
+                    ["parameters"] = new JsonObject
+                    {
+                        ["type"] = "OBJECT",
+                        ["properties"] = new JsonObject
+                        {
+                            ["ten_mon"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên món cần sửa (để trống nếu khách không nêu tên cụ thể)" },
+                            ["size_moi"] = new JsonObject { ["type"] = "STRING", ["enum"] = new JsonArray("S", "M", "L"), ["description"] = "Size mới khách muốn đổi" },
+                            ["ghi_chu_moi"] = new JsonObject { ["type"] = "STRING", ["description"] = "Ghi chú đường/đá/topping mới nếu có" }
+                        }
                     }
                 },
                 new JsonObject
@@ -1523,7 +1545,7 @@ namespace CoffeeAgent.Controllers
 Nghe file âm thanh của khách kết hợp NGỮ CẢNH PHIÊN BÀN và THỰC ĐƠN để trả về DUY NHẤT 1 JSON hợp lệ (không markdown):
 {{
   ""transcript"": ""câu khách vừa nói bằng tiếng Việt"",
-  ""tool"": ""tra_cuu_thuc_don | goi_y_mon | them_mon_vao_ban | goi_nhan_vien | yeu_cau_thanh_toan | confirm_yes | confirm_no | chat"",
+  ""tool"": ""tra_cuu_thuc_don | goi_y_mon | them_mon_vao_ban | sua_mon_da_dat | goi_nhan_vien | yeu_cau_thanh_toan | confirm_yes | confirm_no | chat"",
   ""draft_mode"": ""replace | append | update | remove"",
   ""items"": [
     {{
@@ -1533,6 +1555,9 @@ Nghe file âm thanh của khách kết hợp NGỮ CẢNH PHIÊN BÀN và THỰC
       ""ghi_chu"": """"
     }}
   ],
+  ""ten_mon"": """",
+  ""size_moi"": """",
+  ""ghi_chu_moi"": """",
   ""tu_khoa"": """",
   ""ngan_sach"": 0,
   ""khau_vi"": """",
@@ -1548,17 +1573,18 @@ CÁC QUY TẮC PHÂN LOẠI YÊU CẦU:
 1. `confirm_yes`: Khi ĐƠN NHÁP đang có món và khách đồng ý xác nhận (đúng, vâng, ok, chốt, gửi đi, chuẩn...).
 2. `confirm_no`: Khi ĐƠN NHÁP đang có món và khách hủy toàn bộ (không, sai rồi, hủy đơn...).
 3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Nếu đang có đơn nháp và khách yêu cầu đổi size, số lượng, topping, ghi chú, thêm hoặc bỏ món thì BẮT BUỘC gọi `them_mon_vao_ban`, không được chọn `chat`. Chỉ được nói đã cập nhật sau khi công cụ trả kết quả thành công. Không bịa món ngoài thực đơn.
-4. `goi_y_mon`: Khi khách hỏi gợi ý theo ngân sách (VD: 'có 60 nghìn uống gì'), khẩu vị (ít ngọt, thanh mát, đậm cà phê), hoặc combo đồ uống + bánh. Điền ngan_sach (số tiền VND nếu có) và khau_vi.
-5. `tra_cuu_thuc_don`: Khi khách hỏi giá món, tình trạng đang bán, so sánh món, hoặc hỏi tiến độ đơn hàng đã đặt tại bàn ('đơn xong chưa', 'pha tới đâu rồi').
-6. `goi_nhan_vien`: Khi khách gọi phục vụ, xin thêm nước lọc, khăn giấy, thìa dĩa.
+4. `sua_mon_da_dat`: Khi ĐƠN NHÁP đang TRỐNG nhưng khách yêu cầu đổi size (S, M, L) hoặc đường/đá của món ĐÃ ĐẶT xuống quầy (VD: 'đổi sang size L cho tôi', 'đổi trà đào sang cỡ lớn'). Điền `ten_mon` (nếu có), `size_moi` (S/M/L), `ghi_chu_moi` (nếu có).
+5. `goi_y_mon`: Khi khách hỏi gợi ý theo ngân sách (VD: 'có 60 nghìn uống gì'), khẩu vị (ít ngọt, thanh mát, đậm cà phê), hoặc combo đồ uống + bánh. Điền ngan_sach (số tiền VND nếu có) và khau_vi.
+6. `tra_cuu_thuc_don`: Khi khách hỏi giá món, tình trạng đang bán, so sánh món, hoặc hỏi tiến độ đơn hàng đã đặt tại bàn ('đơn xong chưa', 'pha tới đâu rồi').
+7. `goi_nhan_vien`: Khi khách gọi phục vụ, xin thêm nước lọc, khăn giấy, thìa dĩa.
 
 QUY TẮC ĐỒNG BỘ GỢI Ý VỚI THỰC ĐƠN:
 - Nếu `tool` là `goi_y_mon` hoặc khách đang tra cứu/gợi ý các món trong thực đơn (không phải hỏi tiến độ đơn), hãy chọn từ 1 đến 3 `MaSanPham` CÓ THẬT trong THỰC ĐƠN và điền vào `suggested_ids` dưới dạng mảng số nguyên.
 - `reply` chỉ được nhắc đến đúng tên các món có trong `suggested_ids`; không tự nghĩ tên món, không nêu món khác.
 - Nếu khách hỏi tiến độ đơn hàng thì `suggested_ids` phải là [] vì không gợi ý món.
 - Nếu không có món phù hợp hoặc không chắc mã sản phẩm, trả `suggested_ids`: [] và không tự bịa món.
-7. `yeu_cau_thanh_toan`: Khi khách yêu cầu tính tiền / thanh toán.
-8. Nếu âm thanh không có tiếng người nói rõ: transcript="""", tool=""chat"".
+8. `yeu_cau_thanh_toan`: Khi khách yêu cầu tính tiền / thanh toán.
+9. Nếu âm thanh không có tiếng người nói rõ: transcript="""", tool=""chat"".
 
 THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 {menuCompact}";
@@ -1701,7 +1727,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 string normalizedTranscript = NormalizeProductText(transcript);
 
                 // Không để AI chỉ trả lời chat khi khách đang yêu cầu sửa đơn nháp.
-                // Việc ép tool chỉ áp dụng khi bàn thực sự đang có đơn nháp.
                 if (existingDraft != null && IsLikelyDraftChangeRequest(normalizedTranscript) &&
                     toolName != "confirm_yes" && toolName != "confirm_no" &&
                     toolName != "goi_nhan_vien" && toolName != "yeu_cau_thanh_toan")
@@ -1730,19 +1755,49 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 
                 AppendSessionTurn(resolvedMaBan, "user", transcript);
 
-                // Không có đơn nháp thì không được giả vờ sửa đơn đã gửi xuống quầy.
-                // Việc sửa hóa đơn/đơn đã chốt cần nhân viên xử lý ở hệ thống nghiệp vụ.
+                // Nếu không có đơn nháp nhưng khách yêu cầu đổi size/món đã đặt -> gọi sua_mon_da_dat
                 string inferredDraftMode = InferDraftEditMode(normalizedTranscript);
-                if (existingDraft == null && IsLikelyDraftChangeRequest(normalizedTranscript) &&
-                    (inferredDraftMode == "update" || inferredDraftMode == "remove"))
+                if (toolName == "sua_mon_da_dat" ||
+                    (existingDraft == null && IsLikelyDraftChangeRequest(normalizedTranscript) && inferredDraftMode == "update"))
                 {
-                    string noDraftEditReply = "Dạ hiện tại mình không tìm thấy đơn nháp đang chờ xác nhận. Có thể đơn đã được gửi xuống quầy rồi ạ, nên Bé Phin chưa thể tự đổi món hoặc size đã gửi. Bạn vui lòng gọi nhân viên hỗ trợ điều chỉnh giúp mình nhé!";
-                    AppendSessionTurn(resolvedMaBan, "assistant", noDraftEditReply);
+                    string tenMon = ai?["ten_mon"]?.GetValue<string>() ?? "";
+                    string sizeMoi = ai?["size_moi"]?.GetValue<string>() ?? "";
+                    if (string.IsNullOrWhiteSpace(sizeMoi) && TryGetExplicitSizeFromTranscript(normalizedTranscript, out string spokenSz))
+                    {
+                        sizeMoi = spokenSz;
+                    }
+                    string ghiChuMoi = ai?["ghi_chu_moi"]?.GetValue<string>() ?? "";
+
+                    var updateArgs = new JsonObject
+                    {
+                        ["ten_mon"] = tenMon,
+                        ["size_moi"] = sizeMoi,
+                        ["ghi_chu_moi"] = ghiChuMoi
+                    };
+                    var updateExec = await ToolSuaMonDaDat(updateArgs, resolvedMaBan);
+                    string updateReply = BuildVoiceToolReply(updateExec.Action, updateExec.Result, tenBan);
+                    AppendSessionTurn(resolvedMaBan, "assistant", updateReply);
+
                     return Ok(new
                     {
                         transcript = transcript,
-                        reply = noDraftEditReply,
-                        audioBase64 = await SynthesizeTtsBase64Async(noDraftEditReply),
+                        reply = updateReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(updateReply),
+                        action = updateExec.Action,
+                        shouldListenNext = false,
+                        suggestedItems = Array.Empty<object>()
+                    });
+                }
+
+                if (existingDraft == null && IsLikelyDraftChangeRequest(normalizedTranscript) && inferredDraftMode == "remove")
+                {
+                    string noDraftRemoveReply = "Dạ hiện tại mình không tìm thấy đơn nháp đang chờ xác nhận. Món đã gửi xuống quầy rồi nên nếu cần hủy món, bạn vui lòng gọi nhân viên hỗ trợ giúp mình nhé!";
+                    AppendSessionTurn(resolvedMaBan, "assistant", noDraftRemoveReply);
+                    return Ok(new
+                    {
+                        transcript = transcript,
+                        reply = noDraftRemoveReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(noDraftRemoveReply),
                         action = "NONE",
                         shouldListenNext = false,
                         suggestedItems = Array.Empty<object>()
@@ -1777,8 +1832,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     if (parsedItems.Count == 0)
                         parsedItems = ExtractOrderedItems(transcript, sanPhams);
 
-                    // Với chế độ update, chỉ coi size/topping là thay đổi khi khách thật sự nói ra.
-                    // Tránh việc AI tự điền size M hoặc co_tran_chau=false rồi ghi đè lựa chọn cũ.
                     if (draftMode == "update" && parsedItems.Count > 0)
                     {
                         bool hasExplicitSize = TryGetExplicitSizeFromTranscript(normalizedTranscript, out string spokenSize);
@@ -1804,9 +1857,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                         }
                     }
 
-                    // Nếu khách chỉ nói đổi size/topping mà không nhắc tên món,
-                    // chỉ tự suy ra món khi đơn nháp có đúng một món. Không để AI đoán nhầm
-                    // một món khác trong thực đơn rồi cập nhật sai đơn đang chờ.
                     if (draftMode == "update" && existingDraft != null)
                     {
                         bool hasExplicitSize = TryGetExplicitSizeFromTranscript(normalizedTranscript, out string spokenSize);
@@ -1831,12 +1881,10 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 
                             if (targetDraftItem == null && !transcriptMentionsMenuProduct && existingDraft.Items.Count > 1)
                             {
-                                // Nhiều món trong đơn mà khách không nêu tên: không cập nhật theo phỏng đoán của AI.
                                 parsedItems.Clear();
                             }
                             else if (targetDraftItem != null && !parsedItems.Any(x => x.MaSanPham == targetDraftItem.MaSanPham))
                             {
-                                // Bỏ mã món AI tự đoán; dùng đúng món đã có trong đơn nháp.
                                 parsedItems.Clear();
                                 var targetProduct = sanPhams.FirstOrDefault(x => x.MaSanPham == targetDraftItem.MaSanPham);
                                 bool isFood = targetProduct != null && LaMonAn(targetProduct);
@@ -1864,7 +1912,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     if (parsedItems.Count > 0 || (draftMode == "remove" && existingDraft != null))
                     {
                         var draftExec = await CapNhatDonNhapTheoCheDoAsync(resolvedMaBan, parsedItems, draftMode, existingDraft);
-                        // Câu trả lời phải phản ánh kết quả backend, không dùng câu AI tự nhận đã sửa đơn.
                         string draftReply = BuildVoiceToolReply(draftExec.Action, draftExec.Result, tenBan);
                         AppendSessionTurn(resolvedMaBan, "assistant", draftReply);
 
@@ -1884,11 +1931,10 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                         });
                     }
 
-                    // Không có dữ liệu backend xác nhận được thì tuyệt đối không phát lại lời AI tự nhận đã sửa.
                     string fallbackAsk;
                     if (existingDraft == null)
                     {
-                        fallbackAsk = "Dạ hiện tại mình không tìm thấy đơn nháp đang chờ xác nhận ở bàn này. Có thể đơn đã được gửi xuống quầy rồi ạ. Bạn muốn gọi thêm món mới hay nhờ nhân viên hỗ trợ đổi món?";
+                        fallbackAsk = "Dạ hiện tại mình không tìm thấy đơn nháp đang chờ xác nhận ở bàn này. Bạn muốn gọi thêm món mới hay nhờ nhân viên hỗ trợ đổi món?";
                     }
                     else if (existingDraft.Items.Count > 1)
                     {
@@ -1942,8 +1988,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                                               normalizedTranscript.Contains("don hang") ||
                                               normalizedTranscript.Contains("pha toi dau");
 
-                    // Ưu tiên MaSanPham AI chọn, nhưng luôn đối chiếu lại với danh sách sản phẩm
-                    // thực tế trong CSDL. Không dùng tên món do AI tự sinh để dựng thẻ.
                     var aiSuggestedIds = isOrderStatusQuery
                         ? new List<int>()
                         : ReadSuggestedProductIds(ai?["suggested_ids"], 3);
@@ -1965,8 +2009,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                             : await ToolTraCuuThucDon(toolArgs, resolvedMaBan, sanPhams, suggested);
                         execAction = exec.Action;
 
-                        // Fallback cũng lấy ID từ kết quả backend rồi truy ngược lại CSDL,
-                        // bảo đảm câu trả lời và danh sách thẻ luôn dùng cùng một nguồn dữ liệu.
                         var fallbackIdsNode = JsonSerializer.SerializeToNode(suggested);
                         if (fallbackIdsNode is JsonArray fallbackArray)
                         {
@@ -2014,8 +2056,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                             });
                         }
 
-                        // Dùng tên và giá từ CSDL để tránh trường hợp lời AI nêu món A
-                        // nhưng giao diện lại hiển thị các món B, C.
                         string productSummary = string.Join(", ", matchedProducts.Select(sp =>
                             $"{sp.TenSanPham} ({sp.DonGia.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))}đ)"));
                         finalSuggestReply = matchedProducts.Count == 1
@@ -2025,8 +2065,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     }
                     else
                     {
-                        // Truy vấn tiến độ được giữ câu trả lời nghiệp vụ; còn truy vấn món
-                        // không có sản phẩm hợp lệ thì không dùng lại lời AI có thể đang nêu món bịa.
                         finalSuggestReply = isOrderStatusQuery && !string.IsNullOrWhiteSpace(reply)
                             ? reply
                             : "Dạ mình chưa tìm thấy món phù hợp trong thực đơn đang bán. Bạn cho mình biết tên món, khẩu vị hoặc mức giá mong muốn nhé!";
@@ -2140,7 +2178,7 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
             }
         }
 
-        // AI AGENT ĐA LƯỢT VỚI 5 CÔNG CỤ CHUẨN ĐỀ CƯƠNG
+        // AI AGENT ĐA LƯỢT VỚI CÁC CÔNG CỤ NGHIỆP VỤ
         private async Task<IActionResult> XuLyAiAgent(
             Ban? ban,
             int maBan,
@@ -2164,12 +2202,13 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     $"- MaSanPham={s.MaSanPham} | Ten='{s.TenSanPham}' | DanhMuc='{s.DanhMuc?.TenDanhMuc}' | Loai='{(LaMonAn(s) ? "DoAn/Banh" : "DoUong")}' | Gia={s.DonGia:0}đ"));
 
                 string systemPrompt = $@"Bạn là Bé Phin AI – nhân viên Barista ảo thông minh, bán hàng tinh tế của quán CoffeeHub, đang phục vụ tại {tenBan}.
-Bạn có đúng 5 công cụ nghiệp vụ sau để phục vụ khách từ đầu đến cuối:
+Bạn có các công cụ nghiệp vụ sau để phục vụ khách từ đầu đến cuối:
 1. `tra_cuu_thuc_don`: Tra cứu món theo tên/danh mục/giá tối đa, so sánh món, hoặc kiểm tra trạng thái đơn hàng đã gửi xuống quầy của bàn.
 2. `goi_y_mon`: Gợi ý đồ uống/bánh ngọt hoặc combo phù hợp với ngân sách và khẩu vị của khách, kèm lý do đề xuất.
 3. `them_mon_vao_ban`: Tạo mới hoặc cập nhật bản nháp đặt món (`che_do`: 'replace' tạo mới, 'append' thêm món vào nháp hiện tại, 'update' sửa size/số lượng/đường đá của món trong nháp, 'remove' xóa món khỏi nháp). Chỉ lưu đơn thật khi khách xác nhận. Món thuộc Loai='DoAn/Banh' không có size và đường/đá.
-4. `goi_nhan_vien`: Gửi yêu cầu gọi nhân viên phục vụ ra bàn.
-5. `yeu_cau_thanh_toan`: Gửi yêu cầu thanh toán hóa đơn tới thu ngân.
+4. `sua_mon_da_dat`: Dùng khi ĐƠN NHÁP trống nhưng khách yêu cầu đổi size (S, M, L) hoặc đường/đá của món ĐÃ ĐẶT xuống quầy.
+5. `goi_nhan_vien`: Gửi yêu cầu gọi nhân viên phục vụ ra bàn.
+6. `yeu_cau_thanh_toan`: Gửi yêu cầu thanh toán hóa đơn tới thu ngân.
 
 Quy tắc giao tiếp:
 - Tận dụng NGỮ CẢNH PHIÊN BÀN để hiểu câu nối tiếp ('lấy món thứ 2', 'thêm 1 ly nữa', 'đổi sang size L ít đá', 'kèm thêm bánh').
@@ -2182,102 +2221,7 @@ NGỮ CẢNH PHIÊN BÀN:
 THỰC ĐƠN ĐANG BÁN:
 {menuContext}";
 
-                var toolsDeclaration = new JsonArray
-                {
-                    new JsonObject
-                    {
-                        ["functionDeclarations"] = new JsonArray
-                        {
-                            new JsonObject
-                            {
-                                ["name"] = "tra_cuu_thuc_don",
-                                ["description"] = "Tra cứu món theo tên, danh mục, giá tối đa hoặc kiểm tra trạng thái pha chế đơn hiện tại của bàn.",
-                                ["parameters"] = new JsonObject
-                                {
-                                    ["type"] = "OBJECT",
-                                    ["properties"] = new JsonObject
-                                    {
-                                        ["tu_khoa"] = new JsonObject { ["type"] = "STRING", ["description"] = "Tên món, danh mục hoặc từ 'don_hang' để kiểm tra tiến độ đơn tại bàn" },
-                                        ["gia_toi_da"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Mức giá tối đa (VND) nếu khách hỏi theo giá" }
-                                    }
-                                }
-                            },
-                            new JsonObject
-                            {
-                                ["name"] = "goi_y_mon",
-                                ["description"] = "Tìm và đề xuất đồ uống, bánh dùng kèm hoặc combo phù hợp ngân sách và khẩu vị khách.",
-                                ["parameters"] = new JsonObject
-                                {
-                                    ["type"] = "OBJECT",
-                                    ["properties"] = new JsonObject
-                                    {
-                                        ["khau_vi"] = new JsonObject { ["type"] = "STRING", ["description"] = "Khẩu vị hoặc nhu cầu (ít ngọt, thanh mát, cà phê sữa, bánh ngọt, combo...)" },
-                                        ["ngan_sach"] = new JsonObject { ["type"] = "NUMBER", ["description"] = "Ngân sách tối đa khách muốn chi (VND)" }
-                                    }
-                                }
-                            },
-                            new JsonObject
-                            {
-                                ["name"] = "them_mon_vao_ban",
-                                ["description"] = "Tạo mới hoặc cập nhật bản nháp đặt món của bàn trước khi khách xác nhận.",
-                                ["parameters"] = new JsonObject
-                                {
-                                    ["type"] = "OBJECT",
-                                    ["properties"] = new JsonObject
-                                    {
-                                        ["che_do"] = new JsonObject { ["type"] = "STRING", ["description"] = "replace | append | update | remove" },
-                                        ["danh_sach_mon"] = new JsonObject
-                                        {
-                                            ["type"] = "ARRAY",
-                                            ["description"] = "Danh sách món cần tạo/thêm/sửa/xóa trong bản nháp",
-                                            ["items"] = new JsonObject
-                                            {
-                                                ["type"] = "OBJECT",
-                                                ["properties"] = new JsonObject
-                                                {
-                                                    ["ma_san_pham"] = new JsonObject { ["type"] = "INTEGER" },
-                                                    ["so_luong"] = new JsonObject { ["type"] = "INTEGER" },
-                                                    ["size"] = new JsonObject { ["type"] = "STRING", ["description"] = "S, M hoặc L" },
-                                                    ["co_tran_chau"] = new JsonObject { ["type"] = "BOOLEAN", ["description"] = "Có thêm topping trân châu hay không." },
-                                                    ["ghi_chu"] = new JsonObject { ["type"] = "STRING", ["description"] = "Đường, đá, topping" }
-                                                },
-                                                ["required"] = new JsonArray { "ma_san_pham", "so_luong" }
-                                            }
-                                        }
-                                    },
-                                    ["required"] = new JsonArray { "danh_sach_mon" }
-                                }
-                            },
-                            new JsonObject
-                            {
-                                ["name"] = "goi_nhan_vien",
-                                ["description"] = "Gửi yêu cầu gọi nhân viên phục vụ ra bàn.",
-                                ["parameters"] = new JsonObject
-                                {
-                                    ["type"] = "OBJECT",
-                                    ["properties"] = new JsonObject
-                                    {
-                                        ["noi_dung"] = new JsonObject { ["type"] = "STRING", ["description"] = "Nội dung chi tiết khách cần hỗ trợ" }
-                                    },
-                                    ["required"] = new JsonArray { "noi_dung" }
-                                }
-                            },
-                            new JsonObject
-                            {
-                                ["name"] = "yeu_cau_thanh_toan",
-                                ["description"] = "Gửi yêu cầu thanh toán hóa đơn của bàn tới thu ngân.",
-                                ["parameters"] = new JsonObject
-                                {
-                                    ["type"] = "OBJECT",
-                                    ["properties"] = new JsonObject
-                                    {
-                                        ["phuong_thuc"] = new JsonObject { ["type"] = "STRING", ["description"] = "Phương thức thanh toán" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                };
+                var toolsDeclaration = BuildGeminiToolsDeclaration();
 
                 var contents = new JsonArray
                 {
@@ -2353,6 +2297,7 @@ THỰC ĐƠN ĐANG BÁN:
                             {
                                 "tra_cuu_thuc_don" => await ToolTraCuuThucDon(args, maBan, sanPhams, suggestedItems),
                                 "goi_y_mon" => ToolGoiYMon(args, maBan, sanPhams, suggestedItems),
+                                "sua_mon_da_dat" => await ToolSuaMonDaDat(args, maBan),
                                 "goi_nhan_vien" => await ToolGoiNhanVien(args, maBan),
                                 "yeu_cau_thanh_toan" => await ToolYeuCauThanhToan(args, maBan),
                                 _ => (new { status = "error", message = "Công cụ không tồn tại" }, clientAction)
@@ -2562,6 +2507,88 @@ THỰC ĐƠN ĐANG BÁN:
                 return (new { success = false, message = "Mình chưa tìm thấy món hợp lệ trong thực đơn. Bạn chọn lại giúp mình nhé!" }, "NONE");
 
             return await TaoDonChoXacNhanNhieuMonAsync(incomingItems, maBan);
+        }
+
+        // CÔNG CỤ MỚI: Đổi size / ghi chú cho món ĐÃ ĐẶT xuống quầy (chỉ khi còn ở trạng thái ChoPhaChe)
+        private async Task<(object Result, string Action)> ToolSuaMonDaDat(JsonObject args, int maBan)
+        {
+            string tenMonKw = NormalizeProductText(args["ten_mon"]?.GetValue<string>() ?? "");
+            string sizeMoi = (args["size_moi"]?.GetValue<string>() ?? "").Trim().ToUpperInvariant();
+            string ghiChuMoi = (args["ghi_chu_moi"]?.GetValue<string>() ?? "").Trim();
+
+            var tableLock = TableOrderLocks.GetOrAdd(maBan, _ => new SemaphoreSlim(1, 1));
+            await tableLock.WaitAsync();
+            try
+            {
+                var hoaDon = await _context.HoaDons
+                    .Include(h => h.ChiTietHoaDons!)
+                    .ThenInclude(c => c.SanPham)
+                    .ThenInclude(s => s!.DanhMuc)
+                    .FirstOrDefaultAsync(h => h.MaBan == maBan && h.TrangThai == "DangPhucVu");
+
+                if (hoaDon == null || hoaDon.ChiTietHoaDons == null || !hoaDon.ChiTietHoaDons.Any())
+                    return (new { success = false, message = "Bàn mình chưa có đơn nào đã gửi xuống quầy ạ." }, "NONE");
+
+                var monChoPha = hoaDon.ChiTietHoaDons
+                    .Where(c => c.TrangThaiMon == "ChoPhaChe" && c.SanPham != null)
+                    .OrderByDescending(c => c.MaChiTiet)
+                    .ToList();
+
+                if (!monChoPha.Any())
+                    return (new { success = false, message = "Các món của bàn mình đã pha chế xong rồi nên không đổi trực tiếp được nữa, để mình gọi nhân viên hỗ trợ nhé!" }, "NONE");
+
+                var target = string.IsNullOrWhiteSpace(tenMonKw)
+                    ? monChoPha.First()
+                    : monChoPha.FirstOrDefault(c => NormalizeProductText(c.SanPham!.TenSanPham).Contains(tenMonKw));
+
+                if (target == null || target.SanPham == null)
+                    return (new { success = false, message = "Mình không tìm thấy món đó trong danh sách đang chờ pha chế của bàn." }, "NONE");
+
+                if (LaMonAn(target.SanPham))
+                    return (new { success = false, message = $"{target.SanPham.TenSanPham} là món ăn/bánh nên không có tùy chọn đổi size ạ." }, "NONE");
+
+                string oldNote = target.GhiChu ?? "Size M, Đường thường, Đá thường";
+                var oldSizeMatch = Regex.Match(oldNote, @"Size\s*([SML])", RegexOptions.IgnoreCase);
+                string currentSize = oldSizeMatch.Success ? oldSizeMatch.Groups[1].Value.ToUpperInvariant() : "M";
+                string finalSize = sizeMoi is "S" or "M" or "L" ? sizeMoi : currentSize;
+
+                bool hasPearl = oldNote.Contains("trân châu", StringComparison.OrdinalIgnoreCase) ||
+                                ghiChuMoi.Contains("trân châu", StringComparison.OrdinalIgnoreCase);
+                decimal newUnitPrice = target.SanPham.DonGia
+                    + (finalSize == "L" ? 10000m : 0m)
+                    + (hasPearl ? 10000m : 0m);
+
+                string cleanOldNote = Regex.Replace(oldNote, @"(^|,\s*)Size\s*[SML]\s*(,\s*)?", "", RegexOptions.IgnoreCase).Trim(' ', ',');
+                string finalSubNote = !string.IsNullOrWhiteSpace(ghiChuMoi)
+                    ? ghiChuMoi
+                    : (string.IsNullOrWhiteSpace(cleanOldNote) ? "Đường thường, Đá thường" : cleanOldNote);
+                string newFullNote = $"Size {finalSize}, {finalSubNote}";
+
+                decimal chenhLech = (newUnitPrice - target.DonGiaLucDat) * target.SoLuong;
+                target.DonGiaLucDat = newUnitPrice;
+                target.GhiChu = newFullNote;
+                hoaDon.TongTien += chenhLech;
+
+                await _context.SaveChangesAsync();
+
+                var ban = await _context.Bans.FindAsync(maBan);
+                string tenBan = ban?.TenBan ?? $"Bàn {maBan}";
+                await _hubContext.Clients.All.SendAsync("CapNhatPhaChe");
+                await _hubContext.Clients.All.SendAsync("NhanDonMoi", tenBan, $"[Bé Phin AI] {tenBan} vừa đổi {target.SanPham.TenSanPham} sang Size {finalSize}!");
+
+                return (new
+                {
+                    success = true,
+                    tenSanPham = target.SanPham.TenSanPham,
+                    size = finalSize,
+                    donGiaMoi = newUnitPrice,
+                    tongTienHoaDon = hoaDon.TongTien
+                }, "ORDER_UPDATED");
+            }
+            finally
+            {
+                tableLock.Release();
+            }
         }
 
         // CÔNG CỤ 1: tra_cuu_thuc_don (Tra cứu giá, món đang bán, so sánh & kiểm tra tiến độ đơn tại bàn)
