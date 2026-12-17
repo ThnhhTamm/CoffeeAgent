@@ -405,81 +405,83 @@ namespace CoffeeAgent.Controllers
             return 1;
         }
 
-        private static List<PendingOrderItem> ExtractOrderedItems(string userText, List<SanPham> allProducts)
+     private static List<PendingOrderItem> ExtractOrderedItems(string userText, List<SanPham> allProducts)
+{
+    var results = new List<PendingOrderItem>();
+    if (string.IsNullOrWhiteSpace(userText)) return results;
+
+    string normText = NormalizeProductText(userText);
+
+    bool hasExplicitSize = Regex.IsMatch(normText, @"\b(size\s*[sml]|co\s*(?:lon|nho|vua)|ly\s*(?:lon|nho|vua))\b");
+    string size = Regex.IsMatch(normText, @"\b(size\s*l|co\s*lon|ly\s*lon)\b") ? "L"
+                : Regex.IsMatch(normText, @"\b(size\s*s|co\s*nho|ly\s*nho)\b") ? "S"
+                : "M";
+    decimal extraSize = size == "L" ? 10000m : 0m;
+    bool hasPearl = normText.Contains("tran chau");
+    decimal extraPearl = hasPearl ? 10000m : 0m;
+
+    string sugar = normText.Contains("it duong") ? "Ít đường"
+                 : normText.Contains("nhieu duong") ? "Nhiều đường"
+                 : normText.Contains("khong duong") ? "Không đường"
+                 : "Đường thường";
+
+    string ice = normText.Contains("it da") ? "Ít đá"
+               : normText.Contains("khong da") ? "Không đá"
+               : normText.Contains("nhieu da") ? "Nhiều đá"
+               : "Đá thường";
+
+    var sortedProducts = allProducts
+        .Where(p => !string.IsNullOrWhiteSpace(p.TenSanPham))
+        .OrderByDescending(p => NormalizeProductText(p.TenSanPham).Length)
+        .ToList();
+
+    var matchedSpans = new List<(int Start, int End, PendingOrderItem Item)>();
+
+    foreach (var sp in sortedProducts)
+    {
+        string prodNorm = NormalizeProductText(sp.TenSanPham);
+        if (string.IsNullOrWhiteSpace(prodNorm)) continue;
+
+        int searchStart = 0;
+        while (searchStart < normText.Length)
         {
-            var results = new List<PendingOrderItem>();
-            if (string.IsNullOrWhiteSpace(userText)) return results;
+            int idx = normText.IndexOf(prodNorm, searchStart, StringComparison.Ordinal);
+            if (idx < 0) break;
 
-            string lowerText = userText.ToLowerInvariant();
-            bool hasExplicitSize = Regex.IsMatch(lowerText, @"\b(size\s*[sml]|cỡ\s*(?:lớn|nhỏ|vừa)|ly\s*(?:lớn|nhỏ|vừa))\b");
-            string size = Regex.IsMatch(lowerText, @"\b(size\s*l|cỡ\s*lớn|ly\s*lớn)\b") ? "L"
-                        : Regex.IsMatch(lowerText, @"\b(size\s*s|cỡ\s*nhỏ|ly\s*nhỏ)\b") ? "S"
-                        : "M";
-            decimal extraSize = size == "L" ? 10000m : 0m;
-            bool hasPearl = lowerText.Contains("trân châu") || lowerText.Contains("tran chau");
-            decimal extraPearl = hasPearl ? 10000m : 0m;
+            int endIdx = idx + prodNorm.Length;
+            searchStart = endIdx;
 
-            string sugar = lowerText.Contains("ít đường") ? "Ít đường"
-                         : lowerText.Contains("nhiều đường") ? "Nhiều đường"
-                         : lowerText.Contains("không đường") ? "Không đường"
-                         : "Đường thường";
+            bool overlaps = matchedSpans.Any(s => idx < s.End && endIdx > s.Start);
+            if (overlaps) continue;
 
-            string ice = lowerText.Contains("ít đá") ? "Ít đá"
-                       : lowerText.Contains("không đá") ? "Không đá"
-                       : lowerText.Contains("nhiều đá") ? "Nhiều đá"
-                       : "Đá thường";
+            int prefixStart = Math.Max(0, idx - 25);
+            string prefix = normText.Substring(prefixStart, idx - prefixStart);
+            int qty = ParseVietnameseQuantity(prefix);
 
-            var sortedProducts = allProducts
-                .Where(p => !string.IsNullOrWhiteSpace(p.TenSanPham))
-                .OrderByDescending(p => p.TenSanPham.Length)
-                .ToList();
+            bool isFood = LaMonAn(sp);
+            string note = isFood ? "Phục vụ ngay" : $"{sugar}, {ice}";
 
-            var matchedSpans = new List<(int Start, int End, PendingOrderItem Item)>();
-
-            foreach (var sp in sortedProducts)
+            matchedSpans.Add((idx, endIdx, new PendingOrderItem
             {
-                string prodNameLower = sp.TenSanPham.Trim().ToLowerInvariant();
-                int searchStart = 0;
-
-                while (searchStart < lowerText.Length)
-                {
-                    int idx = lowerText.IndexOf(prodNameLower, searchStart, StringComparison.Ordinal);
-                    if (idx < 0) break;
-
-                    int endIdx = idx + prodNameLower.Length;
-                    searchStart = endIdx;
-
-                    bool overlaps = matchedSpans.Any(s => idx < s.End && endIdx > s.Start);
-                    if (overlaps) continue;
-
-                    int prefixStart = Math.Max(0, idx - 25);
-                    string prefix = lowerText.Substring(prefixStart, idx - prefixStart);
-                    int qty = ParseVietnameseQuantity(prefix);
-
-                    bool isFood = LaMonAn(sp);
-                    string note = isFood ? "Phục vụ ngay" : $"{sugar}, {ice}";
-
-                    matchedSpans.Add((idx, endIdx, new PendingOrderItem
-                    {
-                        MaSanPham = sp.MaSanPham,
-                        TenSanPham = sp.TenSanPham,
-                        Size = isFood ? "" : size,
-                        HasExplicitSize = !isFood && hasExplicitSize,
-                        SoLuong = qty,
-                        DonGiaCoBan = sp.DonGia,
-                        DonGia = sp.DonGia + (isFood ? 0m : extraSize + extraPearl),
-                        CoTranChau = !isFood && hasPearl,
-                        HasExplicitTopping = !isFood && hasPearl,
-                        GhiChu = note
-                    }));
-                }
-            }
-
-            return matchedSpans
-                .OrderBy(s => s.Start)
-                .Select(s => s.Item)
-                .ToList();
+                MaSanPham = sp.MaSanPham,
+                TenSanPham = sp.TenSanPham,
+                Size = isFood ? "" : size,
+                HasExplicitSize = !isFood && hasExplicitSize,
+                SoLuong = qty,
+                DonGiaCoBan = sp.DonGia,
+                DonGia = sp.DonGia + (isFood ? 0m : extraSize + extraPearl),
+                CoTranChau = !isFood && hasPearl,
+                HasExplicitTopping = !isFood && hasPearl,
+                GhiChu = note
+            }));
         }
+    }
+
+    return matchedSpans
+        .OrderBy(s => s.Start)
+        .Select(s => s.Item)
+        .ToList();
+}
 
         private static bool TryGetExplicitSizeFromTranscript(string normalizedTranscript, out string size)
         {
@@ -530,14 +532,19 @@ namespace CoffeeAgent.Controllers
             return "update";
         }
 
-        private static string PrepareSpeechText(string text)
-        {
-            string clean = Regex.Replace(text ?? "", @"[*_#`~""“”]", "").Trim();
-            clean = Regex.Replace(clean, @"\b(\d+)\.000đ\b", "$1 nghìn đồng", RegexOptions.IgnoreCase);
-            if (clean.Length > 450)
-                clean = clean.Substring(0, 450);
-            return clean;
-        }
+      private static string PrepareSpeechText(string text)
+{
+    string clean = Regex.Replace(text ?? "", @"[*_#`~""“”]", "").Trim();
+    // Bắt cả dấu phẩy (39,000đ) và dấu chấm (39.000đ)
+    clean = Regex.Replace(clean, @"\b(\d+)[.,]000\s*đ\b", "$1 nghìn đồng", RegexOptions.IgnoreCase);
+    // Đọc các mức giá lẻ khác (ví dụ 39,500đ -> 39 nghìn 500 đồng)
+    clean = Regex.Replace(clean, @"\b(\d+)[.,](\d{3})\s*đ\b", "$1 nghìn $2 đồng", RegexOptions.IgnoreCase);
+    // Đổi các chữ "đ" còn sót thành "đồng"
+    clean = Regex.Replace(clean, @"\b(\d+)\s*đ\b", "$1 đồng", RegexOptions.IgnoreCase);
+    if (clean.Length > 450)
+        clean = clean.Substring(0, 450);
+    return clean;
+}
 
         private async Task<byte[]?> SynthesizeTtsWavBytesAsync(string text)
         {
@@ -665,16 +672,21 @@ namespace CoffeeAgent.Controllers
                 "L" => " sang size L",
                 _ => ""
             };
-            string totalText = total > 0 ? $", tổng hóa đơn hiện tại là {total:N0}đ" : "";
-
+var viCulture = CultureInfo.GetCultureInfo("vi-VN");
+    string totalText = total > 0
+        ? $", tổng hóa đơn hiện tại là {total.ToString("N0", viCulture)}đ"
+        : "";
             return $"Dạ em đã cập nhật {name}{sizeText} và báo lại quầy pha chế rồi ạ{totalText}. Anh chị cần em hỗ trợ thêm gì nữa không?";
         }
 
         private static string BuildOrderConfirmationReply(JsonNode? node, string? tenBan = null)
         {
             var itemsArray = node?["items"]?.AsArray();
-            decimal total = node?["tongTienDuKien"]?.GetValue<decimal>() ?? 0m;
-            string totalText = total > 0 ? $", tổng tạm tính {total:N0}đ" : "";
+decimal total = node?["tongTienDuKien"]?.GetValue<decimal>() ?? 0m;
+var viCulture = CultureInfo.GetCultureInfo("vi-VN");
+string totalText = total > 0
+    ? $", tổng tạm tính {total.ToString("N0", viCulture)}đ"
+    : "";
 
             if (itemsArray != null && itemsArray.Count > 0)
             {
@@ -1113,8 +1125,9 @@ namespace CoffeeAgent.Controllers
 
             if (!isQuestionOrSuggest && !isModificationOrContext && pendingDraft == null)
             {
-                var extractedItems = ExtractOrderedItems(msg, sanPhams);
-                if (extractedItems.Count > 0)
+               var extractedItems = ExtractOrderedItems(msg, sanPhams);
+bool seemsMultiItem = Regex.Matches(normMsg, @"\b(\d+|mot|hai|ba|bon|nam|ly|coc|tach|phan|suat|va|voi|them|kem)\b").Count >= 2;
+if (extractedItems.Count > 0 && !(seemsMultiItem && extractedItems.Count < 2))
                 {
                     AppendSessionTurn(maBan, "user", msg);
                     var fastExec = await TaoDonChoXacNhanNhieuMonAsync(extractedItems, maBan, mergeWithExisting: false);
