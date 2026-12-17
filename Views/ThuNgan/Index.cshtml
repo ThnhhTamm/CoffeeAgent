@@ -6,7 +6,7 @@
     decimal doanhThuHomNay = ViewBag.DoanhThuHomNay ?? 0m;
 
     var donDangChon = hoaDons.FirstOrDefault();
-    decimal tongTienDonChon = donDangChon?.ChiTietHoaDons?.Sum(c => c.SoLuong * c.DonGiaLucDat) ?? 0;
+    int soBanCoKhach = hoaDons.Select(h => h.MaBan).Distinct().Count();
 }
 
 <style>
@@ -80,14 +80,39 @@
         background: #F2E4D8;
         border-color: #C07A3E;
     }
+    @@media print {
+        body * {
+            visibility: hidden;
+        }
+        .chi-tiet-pos-panel.is-visible, .chi-tiet-pos-panel.is-visible * {
+            visibility: visible;
+        }
+        .chi-tiet-pos-panel.is-visible {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 100%;
+        }
+        .no-print {
+            display: none !important;
+        }
+    }
 </style>
 
 <div class="container-fluid px-0">
+    @if (TempData["ThongBao"] != null)
+    {
+        <div class="alert alert-success alert-dismissible fade show rounded-4 mb-3 no-print" role="alert">
+            <i class="bi bi-check-circle-fill me-2"></i>@TempData["ThongBao"]
+            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+    }
+
     <!-- Thanh thông tin nhanh trên cùng -->
-    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2 no-print">
         <div class="d-flex flex-wrap gap-2">
             <span class="badge rounded-pill px-3 py-2" style="background: #EFE3D8; color: #4A2E1B;">
-                Đang phục vụ: <strong>@hoaDons.Count / @Model.Count() bàn</strong>
+                Đang phục vụ: <strong>@soBanCoKhach / @Model.Count() bàn</strong>
             </span>
             <span class="badge rounded-pill px-3 py-2" style="background: #E6F4EA; color: #1E7E34;">
                 Doanh thu hôm nay: <strong>@doanhThuHomNay.ToString("N0")đ</strong>
@@ -99,91 +124,79 @@
     </div>
 
     <div class="row g-3">
-        <!-- CỘT 1: Danh sách đơn hàng đang mở + Banner -->
-        <div class="col-lg-3">
-            <div class="d-flex flex-column gap-3 h-100">
-                <div class="pos-panel p-3 flex-grow-1">
-                    <div class="d-flex justify-content-between align-items-center mb-3">
-                        <h6 class="fw-bold mb-0" style="color: #2C1A10;">Danh sách đơn hàng</h6>
-                        <span class="badge rounded-pill" style="background: #FCEAD9; color: #B86424;">@hoaDons.Count đơn</span>
-                    </div>
+        <!-- CỘT 1: Danh sách đơn hàng đang mở -->
+        <div class="col-lg-3 no-print">
+            <div class="pos-panel p-3 h-100">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h6 class="fw-bold mb-0" style="color: #2C1A10;">Danh sách đơn hàng</h6>
+                    <span class="badge rounded-pill" style="background: #FCEAD9; color: #B86424;">@hoaDons.Count đơn</span>
+                </div>
 
-                    @if (!hoaDons.Any())
-                    {
-                        <div class="text-center py-4 text-muted small">
-                            Hiện chưa có bàn nào đang mở hóa đơn.
-                        </div>
-                    }
-                    else
-                    {
-                        <div class="d-flex flex-column gap-2" id="danhSachDonPos">
-                            @foreach (var hd in hoaDons)
-                            {
-                                decimal tienBan = hd.ChiTietHoaDons?.Sum(c => c.SoLuong * c.DonGiaLucDat) ?? 0;
-                                bool isFirst = hd == donDangChon;
-                                <div class="pos-order-card p-3 @(isFirst ? "active" : "")"
-                                     onclick="chonHoaDonPos(@hd.MaHoaDon, this)">
-                                    <div class="d-flex justify-content-between align-items-center mb-1">
-                                        <span class="fw-bold" style="color: #2C1A10; font-size: 0.88rem;">
-                                            #DH@(hd.MaHoaDon.ToString("D4")) • @hd.Ban?.TenBan
-                                        </span>
-                                        <small class="text-muted">@hd.NgayTao.ToString("HH:mm")</small>
+                @if (!hoaDons.Any())
+                {
+                    <div class="text-center py-5 text-muted small">
+                        <i class="bi bi-inbox fs-2 d-block mb-2 opacity-50"></i>
+                        Hiện chưa có bàn nào đang mở hóa đơn.
+                    </div>
+                }
+                else
+                {
+                    <div class="d-flex flex-column gap-2" id="danhSachDonPos" style="max-height: 540px; overflow-y: auto;">
+                        @foreach (var hd in hoaDons)
+                        {
+                            decimal tienBan = hd.ChiTietHoaDons?.Sum(c => c.SoLuong * c.DonGiaLucDat) ?? 0;
+                            bool isFirst = hd == donDangChon;
+                            <div class="pos-order-card p-3 @(isFirst ? "active" : "")"
+                                 id="orderCard_@hd.MaHoaDon"
+                                 onclick="chonHoaDonPos(@hd.MaHoaDon)">
+                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                    <span class="fw-bold" style="color: #2C1A10; font-size: 0.88rem;">
+                                        #DH@(hd.MaHoaDon.ToString("D4")) • @(hd.Ban?.TenBan ?? $"Bàn {hd.MaBan}")
+                                    </span>
+                                    <small class="text-muted">@hd.NgayTao.ToString("HH:mm")</small>
+                                </div>
+                                <div class="d-flex justify-content-between align-items-center mt-2">
+                                    <div class="d-flex gap-1">
+                                        @foreach (var ct in (hd.ChiTietHoaDons ?? Enumerable.Empty<CoffeeAgent.Models.ChiTietHoaDon>()).Take(3))
+                                        {
+                                            string img = !string.IsNullOrEmpty(ct.SanPham?.HinhAnh)
+                                                ? ct.SanPham.HinhAnh
+                                                : "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=100&q=80";
+                                            <img src="@img" style="width: 32px; height: 32px; border-radius: 8px; object-fit: cover;" />
+                                        }
                                     </div>
-                                    <div class="d-flex justify-content-between align-items-center mt-2">
-                                        <div class="d-flex gap-1">
-                                            @foreach (var ct in (hd.ChiTietHoaDons ?? Enumerable.Empty<CoffeeAgent.Models.ChiTietHoaDon>()).Take(3))
-                                            {
-                                                string img = !string.IsNullOrEmpty(ct.SanPham?.HinhAnh)
-                                                    ? ct.SanPham.HinhAnh
-                                                    : "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=100&q=80";
-                                                <img src="@img" style="width: 32px; height: 32px; border-radius: 8px; object-fit: cover;" />
-                                            }
-                                        </div>
-                                        <div class="text-end">
-                                            <div class="fw-bold" style="color: #6F4E37;">@tienBan.ToString("N0")đ</div>
-                                            <span class="badge rounded-pill bg-success-subtle text-success" style="font-size: 0.68rem;">Đang phục vụ</span>
-                                        </div>
+                                    <div class="text-end">
+                                        <div class="fw-bold" style="color: #6F4E37;">@tienBan.ToString("N0")đ</div>
+                                        <span class="badge rounded-pill bg-success-subtle text-success" style="font-size: 0.68rem;">Đang phục vụ</span>
                                     </div>
                                 </div>
-                            }
-                        </div>
-                    }
-                </div>
-
-                <!-- Banner trang trí góc dưới trái giống ảnh mẫu -->
-                <div class="p-3 rounded-4 d-flex align-items-center justify-content-between"
-                     style="background: linear-gradient(135deg, #EFE1D3 0%, #DFC8B4 100%); border: 1px solid #DEC6B0;">
-                    <div>
-                        <div class="fw-bold" style="color: #2C1A10; font-size: 0.95rem;">Thanh toán nhanh</div>
-                        <small style="color: #5C4436;">Trải nghiệm mượt mà!</small>
-                        <button type="button" onclick="window.print()" class="btn btn-sm mt-2 rounded-pill px-3 text-white d-block" style="background: #6F4E37;">
-                            In hóa đơn →
-                        </button>
+                            </div>
+                        }
                     </div>
-                    <img src="https://images.unsplash.com/photo-1461023058943-07fcbe16d735?w=180&q=80"
-                         style="width: 72px; height: 72px; border-radius: 16px; object-fit: cover;" />
-                </div>
+                }
             </div>
         </div>
 
         <!-- CỘT 2: Chi tiết hóa đơn & Thanh toán -->
         <div class="col-lg-6">
             <div class="pos-panel p-4 h-100 d-flex flex-column justify-content-between">
-                <!-- Thanh 3 bước quy trình -->
                 <div>
-                    <div class="d-flex justify-content-between align-items-center pb-3 mb-3 border-bottom" style="border-color: #EFE4DA !important;">
+                    <!-- Thanh trạng thái -->
+                    <div class="d-flex justify-content-between align-items-center pb-3 mb-3 border-bottom no-print" style="border-color: #EFE4DA !important;">
                         <div class="d-flex align-items-center gap-2">
-                            <span class="badge rounded-circle p-2 text-white" style="background: #6F4E37; width: 26px; height: 26px;">1</span>
-                            <span class="fw-bold small" style="color: #2C1A10;">Xác nhận đơn</span>
+                            <span class="badge rounded-circle p-2 @(donDangChon != null ? "text-white" : "text-muted")"
+                                  style="background: @(donDangChon != null ? "#6F4E37" : "#EFE3D8"); width: 26px; height: 26px;">1</span>
+                            <span class="fw-bold small @(donDangChon != null ? "" : "text-muted")" style="color: #2C1A10;">Xác nhận đơn</span>
                         </div>
                         <div class="text-muted small">───</div>
                         <div class="d-flex align-items-center gap-2">
-                            <span class="badge rounded-circle p-2" style="background: #EFE3D8; color: #6F4E37; width: 26px; height: 26px;">2</span>
-                            <span class="fw-semibold small text-muted">Thanh toán</span>
+                            <span class="badge rounded-circle p-2 @(donDangChon != null ? "text-white" : "text-muted")"
+                                  style="background: @(donDangChon != null ? "#B87333" : "#EFE3D8"); width: 26px; height: 26px;">2</span>
+                            <span class="fw-semibold small @(donDangChon != null ? "text-dark" : "text-muted")">Thanh toán</span>
                         </div>
                         <div class="text-muted small">───</div>
                         <div class="d-flex align-items-center gap-2">
-                            <span class="badge rounded-circle p-2" style="background: #EFE3D8; color: #6F4E37; width: 26px; height: 26px;">3</span>
+                            <span class="badge rounded-circle p-2 text-muted" style="background: #EFE3D8; width: 26px; height: 26px;">3</span>
                             <span class="fw-semibold small text-muted">Hoàn tất</span>
                         </div>
                     </div>
@@ -192,7 +205,7 @@
                     {
                         <div class="text-center py-5 my-4 text-muted">
                             <i class="bi bi-receipt fs-1 d-block mb-2" style="color: #C07A3E;"></i>
-                            Chưa có đơn hàng nào được chọn để thanh toán.
+                            Chưa có đơn hàng nào đang chờ thanh toán.
                         </div>
                     }
                     else
@@ -202,15 +215,20 @@
                             decimal tongHoaDon = hd.ChiTietHoaDons?.Sum(c => c.SoLuong * c.DonGiaLucDat) ?? 0;
                             bool hienThi = hd == donDangChon;
 
-                            <div class="chi-tiet-pos-panel" id="panelHoaDon_@hd.MaHoaDon" style="display: @(hienThi ? "block" : "none");">
+                            <div class="chi-tiet-pos-panel @(hienThi ? "is-visible" : "")"
+                                 id="panelHoaDon_@hd.MaHoaDon"
+                                 style="display: @(hienThi ? "block" : "none");">
                                 <div class="d-flex justify-content-between align-items-center mb-3">
-                                    <h5 class="fw-bold mb-0" style="color: #2C1A10;">Đơn hàng #DH@(hd.MaHoaDon.ToString("D4"))</h5>
+                                    <div>
+                                        <h5 class="fw-bold mb-0" style="color: #2C1A10;">Đơn hàng #DH@(hd.MaHoaDon.ToString("D4"))</h5>
+                                        <small class="text-muted">Tạo lúc: @hd.NgayTao.ToString("dd/MM/yyyy HH:mm")</small>
+                                    </div>
                                     <span class="badge rounded-pill px-3 py-2" style="background: #FCEAD9; color: #6F4E37; font-size: 0.85rem;">
-                                        <i class="bi bi-geo-alt-fill me-1"></i> @hd.Ban?.TenBan
+                                        <i class="bi bi-geo-alt-fill me-1"></i> @(hd.Ban?.TenBan ?? $"Bàn {hd.MaBan}")
                                     </span>
                                 </div>
 
-                                <div class="table-responsive" style="max-height: 250px; overflow-y: auto;">
+                                <div class="table-responsive" style="max-height: 270px; overflow-y: auto;">
                                     <table class="table align-middle mb-0">
                                         <thead>
                                             <tr class="small text-muted" style="border-bottom: 1px solid #EFE4DA;">
@@ -231,9 +249,9 @@
                                                     <tr style="border-bottom: 1px solid #F7F0EA;">
                                                         <td>
                                                             <div class="d-flex align-items-center gap-2">
-                                                                <img src="@img" style="width: 36px; height: 36px; border-radius: 10px; object-fit: cover;" />
+                                                                <img src="@img" class="no-print" style="width: 36px; height: 36px; border-radius: 10px; object-fit: cover;" />
                                                                 <div>
-                                                                    <div class="fw-semibold text-dark small">@ct.SanPham?.TenSanPham</div>
+                                                                    <div class="fw-semibold text-dark small">@(ct.SanPham?.TenSanPham ?? "Món đã gọi")</div>
                                                                     @if (!string.IsNullOrWhiteSpace(ct.GhiChu))
                                                                     {
                                                                         <small class="text-muted fst-italic" style="font-size: 0.72rem;">@ct.GhiChu</small>
@@ -257,21 +275,24 @@
                                 </div>
 
                                 <!-- Phương thức thanh toán -->
-                                <div class="mt-3">
+                                <div class="mt-3 no-print">
                                     <div class="small fw-semibold text-muted mb-2">Phương thức thanh toán</div>
                                     <div class="row g-2 mb-3">
                                         <div class="col-4">
-                                            <div class="pay-method-btn active text-center small" onclick="chonPhuongThuc(this)">
+                                            <div class="pay-method-btn active text-center small"
+                                                 onclick="chonPhuongThuc(this, @hd.MaHoaDon, 'TienMat')">
                                                 <i class="bi bi-cash-stack me-1 text-success"></i> Tiền mặt
                                             </div>
                                         </div>
                                         <div class="col-4">
-                                            <div class="pay-method-btn text-center small" onclick="chonPhuongThuc(this)">
+                                            <div class="pay-method-btn text-center small"
+                                                 onclick="chonPhuongThuc(this, @hd.MaHoaDon, 'ChuyenKhoan')">
                                                 <i class="bi bi-qr-code-scan me-1 text-primary"></i> Chuyển khoản
                                             </div>
                                         </div>
                                         <div class="col-4">
-                                            <div class="pay-method-btn text-center small" onclick="chonPhuongThuc(this)">
+                                            <div class="pay-method-btn text-center small"
+                                                 onclick="chonPhuongThuc(this, @hd.MaHoaDon, 'MoMo')">
                                                 <i class="bi bi-wallet2 me-1 text-danger"></i> MoMo
                                             </div>
                                         </div>
@@ -279,8 +300,9 @@
 
                                     <form asp-action="ThanhToan" method="post">
                                         <input type="hidden" name="maHoaDon" value="@hd.MaHoaDon" />
+                                        <input type="hidden" name="phuongThucThanhToan" id="phuongThuc_@hd.MaHoaDon" value="TienMat" />
                                         <button type="submit" class="btn w-100 py-3 rounded-4 fw-bold text-white" style="background: #6F4E37;">
-                                            <i class="bi bi-check-lg me-1"></i> Xác nhận thanh toán
+                                            <i class="bi bi-check-lg me-1"></i> Xác nhận thanh toán (@tongHoaDon.ToString("N0")đ)
                                         </button>
                                     </form>
                                 </div>
@@ -292,14 +314,13 @@
         </div>
 
         <!-- CỘT 3: Thao tác nhanh + Yêu cầu hỗ trợ + Sơ đồ trạng thái bàn -->
-        <div class="col-lg-3">
+        <div class="col-lg-3 no-print">
             <div class="d-flex flex-column gap-3 h-100">
-                <!-- Thao tác nhanh & Yêu cầu hỗ trợ -->
                 <div class="pos-panel p-3">
                     <h6 class="fw-bold mb-3" style="color: #2C1A10;">Thao tác nhanh</h6>
                     <div class="d-flex flex-column gap-2">
-                        <button type="button" onclick="window.print()" class="quick-action-btn">
-                            <i class="bi bi-printer-fill me-2" style="color: #6F4E37;"></i> In hóa đơn tạm tính
+                        <button type="button" onclick="window.print()" class="quick-action-btn" @(donDangChon == null ? "disabled" : "")>
+                            <i class="bi bi-printer-fill me-2" style="color: #6F4E37;"></i> In hóa đơn đang chọn
                         </button>
                         <button type="button" class="quick-action-btn d-flex justify-content-between align-items-center"
                                 data-bs-toggle="modal" data-bs-target="#modalYeuCauHoTro">
@@ -319,7 +340,7 @@
                         <small class="text-muted">Bấm bàn có khách</small>
                     </div>
 
-                    <div class="row g-2" style="max-height: 320px; overflow-y: auto;">
+                    <div class="row g-2" style="max-height: 360px; overflow-y: auto;">
                         @foreach (var ban in Model)
                         {
                             var hdBan = hoaDons.FirstOrDefault(h => h.MaBan == ban.MaBan);
@@ -328,6 +349,8 @@
 
                             <div class="col-4">
                                 <div class="table-tile @(isSelected ? "selected" : (coKhach ? "busy" : "empty"))"
+                                     id="@(coKhach ? $"tableTile_{hdBan!.MaHoaDon}" : $"tableEmpty_{ban.MaBan}")"
+                                     data-busy="@(coKhach ? "true" : "false")"
                                      onclick="@(coKhach ? $"chonHoaDonPos({hdBan!.MaHoaDon})" : "")">
                                     <i class="bi bi-cup-hot d-block mb-1"></i>
                                     <div class="fw-bold text-truncate">@ban.TenBan</div>
@@ -343,7 +366,7 @@
 </div>
 
 <!-- Modal Danh sách Yêu cầu hỗ trợ từ khách hàng -->
-<div class="modal fade" id="modalYeuCauHoTro" tabindex="-1">
+<div class="modal fade no-print" id="modalYeuCauHoTro" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content rounded-4 border-0">
             <div class="modal-header" style="background: #FAF5F0;">
@@ -364,7 +387,7 @@
                         {
                             <div class="p-3 rounded-3 border" style="background: #FFF9F6;">
                                 <div class="d-flex justify-content-between">
-                                    <span class="fw-bold text-danger">@yc.Ban?.TenBan</span>
+                                    <span class="fw-bold text-danger">@(yc.Ban?.TenBan ?? $"Bàn {yc.MaBan}")</span>
                                     <small class="text-muted">@yc.ThoiGianTao.ToString("HH:mm")</small>
                                 </div>
                                 <div class="badge bg-danger my-1">@yc.LoaiYeuCau</div>
@@ -385,22 +408,43 @@
 @section Scripts {
     <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
     <script>
-        function chonHoaDonPos(maHoaDon, element) {
-            // Ẩn tất cả panel hóa đơn giữa, chỉ hiện đơn được chọn
-            document.querySelectorAll('.chi-tiet-pos-panel').forEach(p => p.style.display = 'none');
+        function chonHoaDonPos(maHoaDon) {
+            // 1. Hiện đúng hóa đơn ở cột giữa
+            document.querySelectorAll('.chi-tiet-pos-panel').forEach(p => {
+                p.style.display = 'none';
+                p.classList.remove('is-visible');
+            });
             const target = document.getElementById('panelHoaDon_' + maHoaDon);
-            if (target) target.style.display = 'block';
+            if (target) {
+                target.style.display = 'block';
+                target.classList.add('is-visible');
+            }
 
-            // Highlight thẻ đơn bên trái
-            if (element) {
-                document.querySelectorAll('.pos-order-card').forEach(c => c.classList.remove('active'));
-                element.classList.add('active');
+            // 2. Highlight thẻ đơn bên trái
+            document.querySelectorAll('.pos-order-card').forEach(c => c.classList.remove('active'));
+            const card = document.getElementById('orderCard_' + maHoaDon);
+            if (card) card.classList.add('active');
+
+            // 3. Highlight ô bàn bên phải
+            document.querySelectorAll('.table-tile[data-busy="true"]').forEach(t => {
+                t.classList.remove('selected');
+                t.classList.add('busy');
+            });
+            const tile = document.getElementById('tableTile_' + maHoaDon);
+            if (tile) {
+                tile.classList.remove('busy');
+                tile.classList.add('selected');
             }
         }
 
-        function chonPhuongThuc(btn) {
-            document.querySelectorAll('.pay-method-btn').forEach(b => b.classList.remove('active'));
+        function chonPhuongThuc(btn, maHoaDon, phuongThuc) {
+            const panel = document.getElementById('panelHoaDon_' + maHoaDon);
+            if (!panel) return;
+            panel.querySelectorAll('.pay-method-btn').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
+
+            const input = document.getElementById('phuongThuc_' + maHoaDon);
+            if (input) input.value = phuongThuc;
         }
 
         const connection = new signalR.HubConnectionBuilder()

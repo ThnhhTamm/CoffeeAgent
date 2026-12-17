@@ -26,9 +26,11 @@ namespace CoffeeAgent.Controllers
                 .ToListAsync();
 
             var hoaDonDangPhucVu = await _context.HoaDons
+                .Include(h => h.Ban)
                 .Include(h => h.ChiTietHoaDons!)
                     .ThenInclude(ct => ct.SanPham)
                 .Where(h => h.TrangThai == "DangPhucVu")
+                .OrderByDescending(h => h.NgayTao)
                 .ToListAsync();
 
             var yeuCauHoTro = await _context.YeuCauHoTros
@@ -49,7 +51,7 @@ namespace CoffeeAgent.Controllers
         }
 
         [HttpPost]
-        public async Task<IActionResult> ThanhToan(int maHoaDon)
+        public async Task<IActionResult> ThanhToan(int maHoaDon, string phuongThucThanhToan = "TienMat")
         {
             var hoaDon = await _context.HoaDons
                 .Include(h => h.Ban)
@@ -76,8 +78,16 @@ namespace CoffeeAgent.Controllers
 
                 await _context.SaveChangesAsync();
 
-                string tenBan = hoaDon.Ban?.TenBan ?? "Bàn khách";
-                await _hubContext.Clients.All.SendAsync("CapNhatPhaChe", tenBan, "Đã thanh toán & trả bàn");
+                string tenBan = hoaDon.Ban?.TenBan ?? $"Bàn {hoaDon.MaBan}";
+                string tenPhuongThuc = phuongThucThanhToan switch
+                {
+                    "ChuyenKhoan" => "Chuyển khoản",
+                    "MoMo" => "MoMo",
+                    _ => "Tiền mặt"
+                };
+
+                TempData["ThongBao"] = $"Đã thanh toán thành công #DH{hoaDon.MaHoaDon:D4} ({tenBan}) - {hoaDon.TongTien:N0}đ ({tenPhuongThuc}).";
+                await _hubContext.Clients.All.SendAsync("CapNhatPhaChe", tenBan, $"Đã thanh toán ({tenPhuongThuc}) & trả bàn");
             }
 
             return RedirectToAction(nameof(Index));
@@ -91,6 +101,7 @@ namespace CoffeeAgent.Controllers
             {
                 yeuCau.TrangThai = "DaXuLy";
                 await _context.SaveChangesAsync();
+                TempData["ThongBao"] = "Đã đánh dấu hoàn thành yêu cầu hỗ trợ.";
             }
             return RedirectToAction(nameof(Index));
         }
