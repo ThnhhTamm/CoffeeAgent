@@ -5,41 +5,53 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 
 #nullable disable
 
 namespace CoffeeAgent.Migrations
 {
     [DbContext(typeof(AppDbContext))]
-    [Migration("20261207080609_DuLieuQuyMoLon")]
-    partial class DuLieuQuyMoLon
+    [Migration("20261216233532_InitialPostgres")]
+    partial class InitialPostgres
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.0");
+            modelBuilder
+                .HasAnnotation("ProductVersion", "10.0.0")
+                .HasAnnotation("Relational:MaxIdentifierLength", 63);
+
+            NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
             modelBuilder.Entity("CoffeeAgent.Models.Ban", b =>
                 {
                     b.Property<int>("MaBan")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("MaBan"));
+
+                    b.Property<string>("KhuVuc")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("MaQR")
                         .IsRequired()
                         .HasMaxLength(100)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(100)");
 
                     b.Property<string>("TenBan")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("TrangThai")
                         .IsRequired()
                         .HasMaxLength(30)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(30)");
 
                     b.HasKey("MaBan");
 
@@ -49,6 +61,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 1,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-01",
                             TenBan = "Tầng 1 - Bàn 01",
                             TrangThai = "Trong"
@@ -56,6 +69,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 2,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-02",
                             TenBan = "Tầng 1 - Bàn 02",
                             TrangThai = "Trong"
@@ -63,6 +77,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 3,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-03",
                             TenBan = "Tầng 1 - Bàn 03",
                             TrangThai = "Trong"
@@ -70,6 +85,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 4,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-04",
                             TenBan = "Tầng 1 - Bàn 04",
                             TrangThai = "Trong"
@@ -77,6 +93,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 5,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-05",
                             TenBan = "Tầng 1 - Bàn 05",
                             TrangThai = "Trong"
@@ -84,6 +101,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 6,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-06",
                             TenBan = "Tầng 1 - Bàn 06",
                             TrangThai = "Trong"
@@ -91,6 +109,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 7,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-07",
                             TenBan = "Tầng 1 - Bàn 07",
                             TrangThai = "Trong"
@@ -98,6 +117,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 8,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-08",
                             TenBan = "Tầng 1 - Bàn 08",
                             TrangThai = "Trong"
@@ -105,6 +125,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 9,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-09",
                             TenBan = "Tầng 1 - Bàn 09",
                             TrangThai = "Trong"
@@ -112,6 +133,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 10,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-10",
                             TenBan = "Tầng 1 - Bàn 10",
                             TrangThai = "Trong"
@@ -119,6 +141,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 11,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-11",
                             TenBan = "Tầng 1 - Bàn 11",
                             TrangThai = "Trong"
@@ -126,6 +149,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 12,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-12",
                             TenBan = "Tầng 1 - Bàn 12",
                             TrangThai = "Trong"
@@ -133,6 +157,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 13,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-13",
                             TenBan = "Tầng 1 - Bàn 13",
                             TrangThai = "Trong"
@@ -140,6 +165,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 14,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-14",
                             TenBan = "Tầng 1 - Bàn 14",
                             TrangThai = "Trong"
@@ -147,6 +173,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 15,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-15",
                             TenBan = "Tầng 1 - Bàn 15",
                             TrangThai = "Trong"
@@ -154,6 +181,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 16,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-16",
                             TenBan = "Tầng 2 - Bàn 16",
                             TrangThai = "Trong"
@@ -161,6 +189,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 17,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-17",
                             TenBan = "Tầng 2 - Bàn 17",
                             TrangThai = "Trong"
@@ -168,6 +197,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 18,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-18",
                             TenBan = "Tầng 2 - Bàn 18",
                             TrangThai = "Trong"
@@ -175,6 +205,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 19,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-19",
                             TenBan = "Tầng 2 - Bàn 19",
                             TrangThai = "Trong"
@@ -182,6 +213,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 20,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-20",
                             TenBan = "Tầng 2 - Bàn 20",
                             TrangThai = "Trong"
@@ -189,6 +221,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 21,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-21",
                             TenBan = "Tầng 2 - Bàn 21",
                             TrangThai = "Trong"
@@ -196,6 +229,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 22,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-22",
                             TenBan = "Tầng 2 - Bàn 22",
                             TrangThai = "Trong"
@@ -203,6 +237,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 23,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-23",
                             TenBan = "Tầng 2 - Bàn 23",
                             TrangThai = "Trong"
@@ -210,6 +245,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 24,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-24",
                             TenBan = "Tầng 2 - Bàn 24",
                             TrangThai = "Trong"
@@ -217,6 +253,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 25,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-25",
                             TenBan = "Tầng 2 - Bàn 25",
                             TrangThai = "Trong"
@@ -224,6 +261,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 26,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-26",
                             TenBan = "Tầng 2 - Bàn 26",
                             TrangThai = "Trong"
@@ -231,6 +269,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 27,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-27",
                             TenBan = "Tầng 2 - Bàn 27",
                             TrangThai = "Trong"
@@ -238,6 +277,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 28,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-28",
                             TenBan = "Tầng 2 - Bàn 28",
                             TrangThai = "Trong"
@@ -245,6 +285,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 29,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-29",
                             TenBan = "Tầng 2 - Bàn 29",
                             TrangThai = "Trong"
@@ -252,6 +293,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 30,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-30",
                             TenBan = "Tầng 2 - Bàn 30",
                             TrangThai = "Trong"
@@ -259,6 +301,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 31,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-31",
                             TenBan = "Sân vườn - Bàn 31",
                             TrangThai = "Trong"
@@ -266,6 +309,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 32,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-32",
                             TenBan = "Sân vườn - Bàn 32",
                             TrangThai = "Trong"
@@ -273,6 +317,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 33,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-33",
                             TenBan = "Sân vườn - Bàn 33",
                             TrangThai = "Trong"
@@ -280,6 +325,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 34,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-34",
                             TenBan = "Sân vườn - Bàn 34",
                             TrangThai = "Trong"
@@ -287,6 +333,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 35,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-35",
                             TenBan = "Sân vườn - Bàn 35",
                             TrangThai = "Trong"
@@ -294,6 +341,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 36,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-36",
                             TenBan = "Sân vườn - Bàn 36",
                             TrangThai = "Trong"
@@ -301,6 +349,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 37,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-37",
                             TenBan = "Sân vườn - Bàn 37",
                             TrangThai = "Trong"
@@ -308,6 +357,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 38,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-38",
                             TenBan = "Sân vườn - Bàn 38",
                             TrangThai = "Trong"
@@ -315,6 +365,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 39,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-39",
                             TenBan = "Sân vườn - Bàn 39",
                             TrangThai = "Trong"
@@ -322,6 +373,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 40,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-40",
                             TenBan = "Sân vườn - Bàn 40",
                             TrangThai = "Trong"
@@ -329,6 +381,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 41,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-41",
                             TenBan = "Sân vườn - Bàn 41",
                             TrangThai = "Trong"
@@ -336,6 +389,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 42,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-42",
                             TenBan = "Sân vườn - Bàn 42",
                             TrangThai = "Trong"
@@ -343,6 +397,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 43,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-43",
                             TenBan = "Sân vườn - Bàn 43",
                             TrangThai = "Trong"
@@ -350,6 +405,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 44,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-44",
                             TenBan = "Sân vườn - Bàn 44",
                             TrangThai = "Trong"
@@ -357,6 +413,7 @@ namespace CoffeeAgent.Migrations
                         new
                         {
                             MaBan = 45,
+                            KhuVuc = "Tầng 1",
                             MaQR = "BAN-45",
                             TenBan = "Sân vườn - Bàn 45",
                             TrangThai = "Trong"
@@ -367,28 +424,30 @@ namespace CoffeeAgent.Migrations
                 {
                     b.Property<int>("MaChiTiet")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("MaChiTiet"));
 
                     b.Property<decimal>("DonGiaLucDat")
-                        .HasColumnType("TEXT");
+                        .HasColumnType("numeric");
 
                     b.Property<string>("GhiChu")
                         .HasMaxLength(255)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(255)");
 
                     b.Property<int>("MaHoaDon")
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
 
                     b.Property<int>("MaSanPham")
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
 
                     b.Property<int>("SoLuong")
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
 
                     b.Property<string>("TrangThaiMon")
                         .IsRequired()
                         .HasMaxLength(30)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(30)");
 
                     b.HasKey("MaChiTiet");
 
@@ -403,12 +462,14 @@ namespace CoffeeAgent.Migrations
                 {
                     b.Property<int>("MaDanhMuc")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("MaDanhMuc"));
 
                     b.Property<string>("TenDanhMuc")
                         .IsRequired()
                         .HasMaxLength(100)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(100)");
 
                     b.HasKey("MaDanhMuc");
 
@@ -451,21 +512,23 @@ namespace CoffeeAgent.Migrations
                 {
                     b.Property<int>("MaHoaDon")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("MaHoaDon"));
 
                     b.Property<int>("MaBan")
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
 
                     b.Property<DateTime>("NgayTao")
-                        .HasColumnType("TEXT");
+                        .HasColumnType("timestamp without time zone");
 
                     b.Property<decimal>("TongTien")
-                        .HasColumnType("TEXT");
+                        .HasColumnType("numeric");
 
                     b.Property<string>("TrangThai")
                         .IsRequired()
                         .HasMaxLength(30)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(30)");
 
                     b.HasKey("MaHoaDon");
 
@@ -478,29 +541,31 @@ namespace CoffeeAgent.Migrations
                 {
                     b.Property<int>("MaSanPham")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("MaSanPham"));
 
                     b.Property<bool>("DangBan")
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("boolean");
 
                     b.Property<decimal>("DonGia")
-                        .HasColumnType("TEXT");
+                        .HasColumnType("numeric");
 
                     b.Property<string>("HinhAnh")
                         .HasMaxLength(255)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(255)");
 
                     b.Property<int>("MaDanhMuc")
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
 
                     b.Property<string>("MoTa")
                         .HasMaxLength(500)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(500)");
 
                     b.Property<string>("TenSanPham")
                         .IsRequired()
                         .HasMaxLength(150)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(150)");
 
                     b.HasKey("MaSanPham");
 
@@ -965,27 +1030,29 @@ namespace CoffeeAgent.Migrations
                 {
                     b.Property<int>("MaTaiKhoan")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("MaTaiKhoan"));
 
                     b.Property<string>("HoTen")
                         .IsRequired()
                         .HasMaxLength(100)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(100)");
 
                     b.Property<string>("MatKhau")
                         .IsRequired()
                         .HasMaxLength(255)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(255)");
 
                     b.Property<string>("TenDangNhap")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("VaiTro")
                         .IsRequired()
                         .HasMaxLength(30)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(30)");
 
                     b.HasKey("MaTaiKhoan");
 
@@ -1007,6 +1074,14 @@ namespace CoffeeAgent.Migrations
                             MatKhau = "123456",
                             TenDangNhap = "thungan",
                             VaiTro = "ThuNgan"
+                        },
+                        new
+                        {
+                            MaTaiKhoan = 3,
+                            HoTen = "Nhân viên Pha chế",
+                            MatKhau = "123456",
+                            TenDangNhap = "phache",
+                            VaiTro = "PhaChe"
                         });
                 });
 
@@ -1014,27 +1089,29 @@ namespace CoffeeAgent.Migrations
                 {
                     b.Property<int>("MaYeuCau")
                         .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("MaYeuCau"));
 
                     b.Property<string>("LoaiYeuCau")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(50)");
 
                     b.Property<int>("MaBan")
-                        .HasColumnType("INTEGER");
+                        .HasColumnType("integer");
 
                     b.Property<string>("NoiDung")
                         .HasMaxLength(255)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(255)");
 
                     b.Property<DateTime>("ThoiGianTao")
-                        .HasColumnType("TEXT");
+                        .HasColumnType("timestamp without time zone");
 
                     b.Property<string>("TrangThai")
                         .IsRequired()
                         .HasMaxLength(30)
-                        .HasColumnType("TEXT");
+                        .HasColumnType("character varying(30)");
 
                     b.HasKey("MaYeuCau");
 
@@ -1065,7 +1142,7 @@ namespace CoffeeAgent.Migrations
             modelBuilder.Entity("CoffeeAgent.Models.HoaDon", b =>
                 {
                     b.HasOne("CoffeeAgent.Models.Ban", "Ban")
-                        .WithMany()
+                        .WithMany("HoaDons")
                         .HasForeignKey("MaBan")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
@@ -1093,6 +1170,11 @@ namespace CoffeeAgent.Migrations
                         .IsRequired();
 
                     b.Navigation("Ban");
+                });
+
+            modelBuilder.Entity("CoffeeAgent.Models.Ban", b =>
+                {
+                    b.Navigation("HoaDons");
                 });
 
             modelBuilder.Entity("CoffeeAgent.Models.DanhMuc", b =>
