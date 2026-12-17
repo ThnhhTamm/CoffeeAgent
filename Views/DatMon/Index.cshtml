@@ -1209,7 +1209,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
 <script>
-    window.__disableGeminiLive = true;
+    window.__disableGeminiLive = true; // Live WebSocket chưa được triển khai; hiện dùng luồng WAV an toàn.
     const maBanHienTai = @ban.MaBan;
     const tenBanHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(ban.TenBan ?? "Bàn"));
     const qrTokenHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize((string?)(ViewBag.QrToken ?? "")));

@@ -582,9 +582,23 @@ namespace CoffeeAgent.Controllers
             return null;
         }
 
-        private Task<string?> SynthesizeTtsBase64Async(string text)
+        private async Task<string?> SynthesizeTtsBase64Async(string text)
         {
-            return Task.FromResult<string?>(null);
+            // Dùng cùng bộ tổng hợp tiếng Việt với endpoint Speak để cả phản hồi
+            // giọng nói và phản hồi chat đều có âm thanh đính kèm.
+            try
+            {
+                byte[]? audioBytes = await SynthesizeTtsWavBytesAsync(text);
+                if (audioBytes == null || audioBytes.Length == 0)
+                    return null;
+
+                return Convert.ToBase64String(audioBytes);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể tạo audio Base64 cho phản hồi Robot.");
+                return null;
+            }
         }
 
         private static List<int> ReadSuggestedProductIds(JsonNode? node, int maxCount = 3)
@@ -1487,6 +1501,14 @@ Nghe file âm thanh của khách kết hợp NGỮ CẢNH PHIÊN BÀN và THỰC
 
 NGỮ CẢNH PHIÊN BÀN HIỆN TẠI:
 {sessionContext}
+
+QUY TẮC NHẬN DIỆN TIẾNG VIỆT VÀ TÊN MÓN (ƯU TIÊN CAO):
+- Đây là hội thoại tiếng Việt tại quán café. Hãy ưu tiên nghe và ghi transcript bằng tiếng Việt, không tự chuyển sang ngôn ngữ khác.
+- Danh sách THỰC ĐƠN bên dưới là từ điển tên món chuẩn. Khi âm thanh gần giống một tên món trong menu, hãy đối chiếu cả ngữ cảnh gọi món và tên món; không tự thay bằng một món khác chỉ vì phát âm gần giống.
+- Giữ nguyên tên món đúng như cột Ten trong thực đơn. Ví dụ, nếu menu có “Bạc xỉu” thì không tự đổi thành “trà sữa”; nếu không đủ chắc chắn giữa hai món, hỏi khách xác nhận thay vì tự chọn.
+- Phải phân biệt số lượng (một/hai/ba), size S/M/L, mức đường, mức đá và topping. Không tự thêm số lượng, size hoặc topping mà khách chưa nói.
+- Nếu transcript không đủ rõ để xác định món hoặc số lượng ảnh hưởng đến đơn, không tạo đơn nháp; hỏi lại đúng phần chưa rõ.
+- Không được bịa transcript. Nếu không nghe được tiếng người nói rõ ràng, trả transcript rỗng và hỏi khách nói lại.
 
 CÁC QUY TẮC PHÂN LOẠI YÊU CẦU:
 1. `confirm_yes`: Khi ĐƠN NHÁP đang có món và khách đồng ý xác nhận (đúng, vâng, ok, chốt, gửi đi, chuẩn...).
