@@ -86,20 +86,16 @@ namespace CoffeeAgent.Controllers
             if (string.IsNullOrWhiteSpace(configuredModel))
                 return "gemini-3.8-flash";
 
-            // GenerateContent endpoint đã có sẵn /models/ trong URL.
             configuredModel = configuredModel.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
                 ? configuredModel.Substring("models/".Length)
                 : configuredModel;
 
-            // Không dùng nhầm model Live cho endpoint generateContent nhận WAV.
-            // Gemini Live và Gemini Flash là hai endpoint/luồng khác nhau.
             if (configuredModel.Contains("live", StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning("Gemini:Model đang trỏ tới model Live ({Model}); tự chuyển sang gemini-3.8-flash cho xử lý WAV.", configuredModel);
                 return "gemini-3.8-flash";
             }
 
-            // Đưa cấu hình Gemini 2.5 Flash cũ về model Flash hiện tại.
             if (configuredModel.StartsWith("gemini-2.5-flash", StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning("Gemini:Model đang dùng model Gemini 2.5 cũ. Tự chuyển sang gemini-3.8-flash.");
@@ -119,7 +115,6 @@ namespace CoffeeAgent.Controllers
                 ? configuredLive
                 : "models/" + configuredLive;
 
-            // Dùng model Live ổn định hiện tại thay cho cấu hình 2.5 preview cũ.
             if (configuredLive.Contains("gemini-2.5", StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning("Gemini:LiveModel đang dùng model Gemini 2.5 cũ. Tự chuyển sang models/gemini-3.8-live.");
@@ -295,64 +290,35 @@ namespace CoffeeAgent.Controllers
                    Encoding.ASCII.GetString(data, 8, 4) == "WAVE";
         }
 
-        // Lưu đơn nháp vào SQLite để có thể khôi phục khi ứng dụng trên Render khởi động lại.
-        private async Task<bool> PersistPendingDraftAsync(PendingRobotOrder draft)
+        // Lưu đơn nháp trên bộ nhớ (RAM) để tránh lỗi transaction/timestamp khi chạy PostgreSQL trên Neon.
+        private Task<bool> PersistPendingDraftAsync(PendingRobotOrder draft)
         {
-            await using var transaction = await _context.Database.BeginTransactionAsync();
-            try
+            foreach (var oldKey in PendingRobotOrders
+                .Where(x => x.Value.MaBan == draft.MaBan)
+                .Select(x => x.Key)
+                .ToList())
             {
-                var oldRecords = await _context.YeuCauHoTros
-                    .Where(x => x.MaBan == draft.MaBan && x.LoaiYeuCau == "RobotDraft")
-                    .ToListAsync();
-                if (oldRecords.Count > 0)
-                    _context.YeuCauHoTros.RemoveRange(oldRecords);
-
-                _context.YeuCauHoTros.Add(new YeuCauHoTro
-                {
-                    MaBan = draft.MaBan,
-                    LoaiYeuCau = "RobotDraft",
-                    NoiDung = JsonSerializer.Serialize(draft),
-                    ThoiGianTao = DateTime.Now,
-                    TrangThai = "Draft"
-                });
-
-                await _context.SaveChangesAsync();
-                await transaction.CommitAsync();
-                return true;
+                PendingRobotOrders.TryRemove(oldKey, out _);
             }
-            catch (Exception ex)
-            {
-                try { await transaction.RollbackAsync(); } catch { }
-                _logger.LogError(ex, "Không thể lưu đơn nháp SQLite cho bàn {MaBan}.", draft.MaBan);
-                return false;
-            }
+
+            PendingRobotOrders[draft.Token] = draft;
+            return Task.FromResult(true);
         }
 
-        private async Task<bool> RemovePersistedDraftsForTableAsync(int maBan)
+        private Task<bool> RemovePersistedDraftsForTableAsync(int maBan)
         {
-            await using var transaction = await _context.Database.BeginTransactionAsync();
-            try
+            foreach (var key in PendingRobotOrders
+                .Where(x => x.Value.MaBan == maBan)
+                .Select(x => x.Key)
+                .ToList())
             {
-                var records = await _context.YeuCauHoTros
-                    .Where(x => x.MaBan == maBan && x.LoaiYeuCau == "RobotDraft")
-                    .ToListAsync();
-                if (records.Count > 0)
-                {
-                    _context.YeuCauHoTros.RemoveRange(records);
-                    await _context.SaveChangesAsync();
-                }
-                await transaction.CommitAsync();
-                return true;
+                PendingRobotOrders.TryRemove(key, out _);
             }
-            catch (Exception ex)
-            {
-                try { await transaction.RollbackAsync(); } catch { }
-                _logger.LogError(ex, "Không thể xóa đơn nháp SQLite cho bàn {MaBan}.", maBan);
-                return false;
-            }
+
+            return Task.FromResult(true);
         }
 
-        private async Task<PendingRobotOrder?> GetActivePendingOrderForTableAsync(int maBan, string? token = null)
+        private Task<PendingRobotOrder?> GetActivePendingOrderForTableAsync(int maBan, string? token = null)
         {
             foreach (var expired in PendingRobotOrders
                 .Where(x => x.Value.ExpiresAt < DateTime.UtcNow)
@@ -361,66 +327,28 @@ namespace CoffeeAgent.Controllers
                 PendingRobotOrders.TryRemove(expired, out _);
             }
 
-            // Nếu client truyền token thì chỉ chấp nhận đúng token đó, tuyệt đối không fallback sang đơn khác.
             if (!string.IsNullOrWhiteSpace(token))
             {
-                if (PendingRobotOrders.TryGetValue(token, out var memoryDraft))
-                    return memoryDraft.MaBan == maBan && memoryDraft.ExpiresAt >= DateTime.UtcNow ? memoryDraft : null;
-            }
-            else
-            {
-                var memoryDraft = PendingRobotOrders.Values
-                    .Where(x => x.MaBan == maBan && x.ExpiresAt >= DateTime.UtcNow)
-                    .OrderByDescending(x => x.ExpiresAt)
-                    .FirstOrDefault();
-                if (memoryDraft != null) return memoryDraft;
-            }
-
-            try
-            {
-                var record = await _context.YeuCauHoTros
-                    .AsNoTracking()
-                    .Where(x => x.MaBan == maBan && x.LoaiYeuCau == "RobotDraft" && x.TrangThai == "Draft")
-                    .OrderByDescending(x => x.ThoiGianTao)
-                    .FirstOrDefaultAsync();
-
-                if (record == null || string.IsNullOrWhiteSpace(record.NoiDung))
-                    return null;
-
-                var restored = JsonSerializer.Deserialize<PendingRobotOrder>(record.NoiDung);
-                if (restored == null || restored.MaBan != maBan || restored.ExpiresAt < DateTime.UtcNow)
+                if (PendingRobotOrders.TryGetValue(token, out var memoryDraft) &&
+                    memoryDraft.MaBan == maBan &&
+                    memoryDraft.ExpiresAt >= DateTime.UtcNow)
                 {
-                    await RemovePersistedDraftsForTableAsync(maBan);
-                    return null;
+                    return Task.FromResult<PendingRobotOrder?>(memoryDraft);
                 }
-
-                if (!string.IsNullOrWhiteSpace(token) &&
-                    !string.Equals(restored.Token, token, StringComparison.Ordinal))
-                    return null;
-
-                PendingRobotOrders[restored.Token] = restored;
-                return restored;
+                return Task.FromResult<PendingRobotOrder?>(null);
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Không thể khôi phục đơn nháp từ SQLite cho bàn {MaBan}.", maBan);
-                return null;
-            }
+
+            var latest = PendingRobotOrders.Values
+                .Where(x => x.MaBan == maBan && x.ExpiresAt >= DateTime.UtcNow)
+                .OrderByDescending(x => x.ExpiresAt)
+                .FirstOrDefault();
+
+            return Task.FromResult(latest);
         }
 
         private async Task<bool> ClearPendingOrdersForTableAsync(int maBan)
         {
-            // Xóa bản ghi bền vững trước; nếu DB lỗi thì không xóa bản nháp trong RAM.
-            if (!await RemovePersistedDraftsForTableAsync(maBan))
-                return false;
-
-            foreach (var key in PendingRobotOrders
-                .Where(x => x.Value.MaBan == maBan)
-                .Select(x => x.Key).ToList())
-            {
-                PendingRobotOrders.TryRemove(key, out _);
-            }
-            return true;
+            return await RemovePersistedDraftsForTableAsync(maBan);
         }
 
         private static bool IsAffirmativeSpeech(string text)
@@ -602,14 +530,14 @@ namespace CoffeeAgent.Controllers
             return "update";
         }
 
-       private static string PrepareSpeechText(string text)
-{
-    string clean = Regex.Replace(text ?? "", @"[*_#`~""“”]", "").Trim();
-    clean = Regex.Replace(clean, @"\b(\d+)\.000đ\b", "$1 nghìn đồng", RegexOptions.IgnoreCase);
-    if (clean.Length > 450)
-        clean = clean.Substring(0, 450);
-    return clean;
-}
+        private static string PrepareSpeechText(string text)
+        {
+            string clean = Regex.Replace(text ?? "", @"[*_#`~""“”]", "").Trim();
+            clean = Regex.Replace(clean, @"\b(\d+)\.000đ\b", "$1 nghìn đồng", RegexOptions.IgnoreCase);
+            if (clean.Length > 450)
+                clean = clean.Substring(0, 450);
+            return clean;
+        }
 
         private async Task<byte[]?> SynthesizeTtsWavBytesAsync(string text)
         {
@@ -649,8 +577,6 @@ namespace CoffeeAgent.Controllers
 
         private Task<string?> SynthesizeTtsBase64Async(string text)
         {
-            // Không gọi dịch vụ TTS mạng trong luồng hội thoại. Frontend sẽ đọc reply
-            // bằng speechSynthesis của thiết bị để API trả JSON ngay sau khi xử lý nghiệp vụ.
             return Task.FromResult<string?>(null);
         }
 
@@ -808,9 +734,6 @@ namespace CoffeeAgent.Controllers
             return $"Dạ vâng, Bé Phin đã chuyển {quantity} {name}{sizeText}{tableText} thẳng xuống quầy pha chế rồi ạ. Bạn muốn gọi thêm món gì nữa không?";
         }
 
-        // =====================================================================
-        // GEMINI LIVE API: CẤP EPHEMERAL TOKEN CHO KẾT NỐI WEBSOCKET TỪ TRÌNH DUYỆT
-        // =====================================================================
         private static JsonArray BuildGeminiToolsDeclaration()
         {
             var declarations = new JsonArray
@@ -931,7 +854,6 @@ namespace CoffeeAgent.Controllers
         [HttpPost]
         public IActionResult CapTokenLive([FromBody] LiveTokenRequest? req)
         {
-            // Gemini Live đã được tắt trong CoffeeAgent. Không cấp ephemeral token.
             _logger.LogInformation("Blocked Gemini Live token request because Live is disabled.");
             return StatusCode(StatusCodes.Status410Gone, new
             {
@@ -980,7 +902,6 @@ namespace CoffeeAgent.Controllers
                 {
                     ban = allBans.FirstOrDefault(b => b.MaBan == resolvedId.Value);
                 }
-
             }
 
             if (ban == null && resolvedId.HasValue)
@@ -994,7 +915,6 @@ namespace CoffeeAgent.Controllers
                 return Content("Chưa có dữ liệu bàn trong hệ thống. Vui lòng tạo bàn ở trang Admin.");
             }
 
-            // Trang đặt món và toàn bộ API dùng chung một mã QR xác thực.
             if (string.IsNullOrWhiteSpace(ban.MaQR))
             {
                 ban.MaQR = Guid.NewGuid().ToString("N").Substring(0, 8);
@@ -1180,7 +1100,6 @@ namespace CoffeeAgent.Controllers
                 }
             }
 
-            // Khớp nhanh khi khách gọi thẳng tên món mới (không phải câu sửa đơn nháp hay câu hỏi)
             string normMsg = NormalizeProductText(msg);
             bool isModificationOrContext = normMsg.Contains("doi ") || normMsg.Contains("sua ") ||
                                            normMsg.Contains("bo ") || normMsg.Contains("xoa ") ||
@@ -1261,7 +1180,6 @@ namespace CoffeeAgent.Controllers
                 if (currentDraft.Items == null || currentDraft.Items.Count == 0)
                     return BadRequest(new { success = false, reply = "Bản nháp chưa có món nào. Bạn vui lòng gọi món lại nhé!", action = "NONE" });
 
-                // Luôn đọc lại sản phẩm và giá từ DB tại thời điểm chốt đơn.
                 var productIds = currentDraft.Items.Select(x => x.MaSanPham).Distinct().ToList();
                 var freshProducts = await _context.SanPhams
                     .Include(x => x.DanhMuc)
@@ -1332,16 +1250,9 @@ namespace CoffeeAgent.Controllers
                     hoaDon.TongTien += tongCongThem;
                     if (ban.TrangThai == "Trong") ban.TrangThai = "DangSuDung";
 
-                    var draftRecords = await _context.YeuCauHoTros
-                        .Where(x => x.MaBan == currentDraft.MaBan && x.LoaiYeuCau == "RobotDraft")
-                        .ToListAsync();
-                    if (draftRecords.Count > 0)
-                        _context.YeuCauHoTros.RemoveRange(draftRecords);
-
                     await _context.SaveChangesAsync();
                     await transaction.CommitAsync();
 
-                    // Chỉ xóa RAM sau khi hóa đơn và trạng thái draft đã commit thành công.
                     PendingRobotOrders.TryRemove(currentDraft.Token, out _);
 
                     var firstItem = currentDraft.Items.First();
@@ -1437,7 +1348,6 @@ namespace CoffeeAgent.Controllers
             string apiKey,
             JsonObject payload)
         {
-            // Đưa API key qua header thay vì query string để không xuất hiện trong URL/log proxy.
             string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
             using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
             request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
@@ -1625,8 +1535,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                         (geminiResponse.StatusCode == 400 && !isInvalidKeyError &&
                          !upstreamMessage.Contains("PERMISSION_DENIED", StringComparison.OrdinalIgnoreCase));
 
-                    // Nếu Render đang ghi đè bằng một model cũ/sai tên, thử đúng một lần
-                    // bằng model Flash mặc định. Không retry với lỗi API key/quota.
                     if (isModelError && !string.Equals(model, "gemini-3.8-flash", StringComparison.OrdinalIgnoreCase))
                     {
                         _logger.LogWarning("Gemini voice model {Model} failed with HTTP {Status}. Retrying once with gemini-3.8-flash.",
@@ -1722,7 +1630,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 string reply = Regex.Replace((ai?["reply"]?.GetValue<string>() ?? "").Trim(), @"[*#_`]", "");
                 string normalizedTranscript = NormalizeProductText(transcript);
 
-                // Không để AI chỉ trả lời chat khi khách đang yêu cầu sửa đơn nháp.
                 if (existingDraft != null && IsLikelyDraftChangeRequest(normalizedTranscript) &&
                     toolName != "confirm_yes" && toolName != "confirm_no" &&
                     toolName != "goi_nhan_vien" && toolName != "yeu_cau_thanh_toan")
@@ -1751,7 +1658,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 
                 AppendSessionTurn(resolvedMaBan, "user", transcript);
 
-                // Nếu không có đơn nháp nhưng khách yêu cầu đổi size/món đã đặt -> gọi sua_mon_da_dat
                 string inferredDraftMode = InferDraftEditMode(normalizedTranscript);
                 if (toolName == "sua_mon_da_dat" ||
                     (existingDraft == null && IsLikelyDraftChangeRequest(normalizedTranscript) && inferredDraftMode == "update"))
@@ -2505,7 +2411,6 @@ THỰC ĐƠN ĐANG BÁN:
             return await TaoDonChoXacNhanNhieuMonAsync(incomingItems, maBan);
         }
 
-        // CÔNG CỤ MỚI: Đổi size / ghi chú cho món ĐÃ ĐẶT xuống quầy (chỉ khi còn ở trạng thái ChoPhaChe)
         private async Task<(object Result, string Action)> ToolSuaMonDaDat(JsonObject args, int maBan)
         {
             string tenMonKw = NormalizeProductText(args["ten_mon"]?.GetValue<string>() ?? "");
@@ -2587,7 +2492,6 @@ THỰC ĐƠN ĐANG BÁN:
             }
         }
 
-        // CÔNG CỤ 1: tra_cuu_thuc_don (Tra cứu giá, món đang bán, so sánh & kiểm tra tiến độ đơn tại bàn)
         private async Task<(object Result, string Action)> ToolTraCuuThucDon(
             JsonObject args,
             int maBan,
@@ -2682,7 +2586,6 @@ THỰC ĐƠN ĐANG BÁN:
             }, "SUGGEST_ITEMS");
         }
 
-        // CÔNG CỤ 2: goi_y_mon (Gợi ý theo ngân sách, khẩu vị, combo đồ uống + bánh ngọt)
         private (object Result, string Action) ToolGoiYMon(
             JsonObject args,
             int maBan,
@@ -2703,8 +2606,6 @@ THỰC ĐƠN ĐANG BÁN:
             bool wantLightSweet = khauVi.Contains("it ngot") || khauVi.Contains("thanh") || khauVi.Contains("tra");
             bool wantCoffee = khauVi.Contains("ca phe") || khauVi.Contains("tinh tao") || khauVi.Contains("sua");
 
-            // Mặc định chỉ gợi ý đồ uống. Đồ ăn vặt như hướng dương chỉ xuất hiện
-            // khi khách chủ động hỏi bánh, đồ ăn, ăn vặt hoặc combo.
             if (!wantCombo)
             {
                 query = query.Where(s => !LaMonAn(s) &&
@@ -2816,13 +2717,8 @@ THỰC ĐƠN ĐANG BÁN:
             string token = Guid.NewGuid().ToString("N");
             var draft = new PendingRobotOrder(token, maBan, items, DateTime.UtcNow.AddMinutes(15));
 
-            // Ghi bản nháp xuống SQLite trước khi báo thành công cho giao diện.
             if (!await PersistPendingDraftAsync(draft))
                 return (new { success = false, message = "Chưa lưu được đơn nháp. Bạn thử lại giúp mình nhé!" }, "NONE");
-
-            foreach (var oldKey in PendingRobotOrders.Where(x => x.Value.MaBan == maBan).Select(x => x.Key).ToList())
-                PendingRobotOrders.TryRemove(oldKey, out _);
-            PendingRobotOrders[token] = draft;
 
             var first = items.First();
             var result = new
@@ -2864,7 +2760,7 @@ THỰC ĐƠN ĐANG BÁN:
                 MaBan = ban.MaBan,
                 LoaiYeuCau = "GoiNhanVien",
                 NoiDung = $"[Bé Phin AI] {ban.TenBan}: {noiDung}",
-                ThoiGianTao = DateTime.Now,
+                ThoiGianTao = DateTime.UtcNow,
                 TrangThai = "ChoXuLy"
             });
             await _context.SaveChangesAsync();
@@ -2889,7 +2785,7 @@ THỰC ĐƠN ĐANG BÁN:
                 MaBan = ban.MaBan,
                 LoaiYeuCau = "ThanhToan",
                 NoiDung = noiDung,
-                ThoiGianTao = DateTime.Now,
+                ThoiGianTao = DateTime.UtcNow,
                 TrangThai = "ChoXuLy"
             });
 
@@ -2920,7 +2816,7 @@ THỰC ĐƠN ĐANG BÁN:
                 hoaDon = new HoaDon
                 {
                     MaBan = ban.MaBan,
-                    NgayTao = DateTime.Now,
+                    NgayTao = DateTime.UtcNow,
                     TrangThai = "DangPhucVu",
                     TongTien = 0
                 };
@@ -3070,7 +2966,7 @@ THỰC ĐƠN ĐANG BÁN:
                 MaBan = ban.MaBan,
                 LoaiYeuCau = req.LoaiYeuCau,
                 NoiDung = req.NoiDung,
-                ThoiGianTao = DateTime.Now,
+                ThoiGianTao = DateTime.UtcNow,
                 TrangThai = "ChoXuLy"
             });
 
