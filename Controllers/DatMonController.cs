@@ -1531,29 +1531,34 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     string upstreamMessage = ReadGeminiErrorMessage(rawBody);
                     bool isInvalidKeyError = upstreamMessage.Contains("API_KEY_INVALID", StringComparison.OrdinalIgnoreCase) ||
                         upstreamMessage.Contains("API key not valid", StringComparison.OrdinalIgnoreCase);
-                    bool isModelError = geminiResponse.StatusCode == 404 ||
-                        (geminiResponse.StatusCode == 400 && !isInvalidKeyError &&
-                         !upstreamMessage.Contains("PERMISSION_DENIED", StringComparison.OrdinalIgnoreCase));
+                   bool isRetryableOrModelError =
+    geminiResponse.StatusCode == 404 ||
+    geminiResponse.StatusCode == 503 ||
+    geminiResponse.StatusCode == 429 ||
+    geminiResponse.StatusCode == 500 ||
+    (geminiResponse.StatusCode == 400 && !isInvalidKeyError &&
+     !upstreamMessage.Contains("PERMISSION_DENIED", StringComparison.OrdinalIgnoreCase));
 
-                    if (isModelError && !string.Equals(model, "gemini-3.8-flash", StringComparison.OrdinalIgnoreCase))
-                    {
-                        _logger.LogWarning("Gemini voice model {Model} failed with HTTP {Status}. Retrying once with gemini-3.8-flash.",
-                            model, geminiResponse.StatusCode);
-                        var fallbackResponse = await PostGeminiVoiceRequestAsync("gemini-3.8-flash", apiKey, payload);
-                        if (fallbackResponse.Success)
-                        {
-                            model = "gemini-3.8-flash";
-                            geminiResponse = fallbackResponse;
-                            rawBody = fallbackResponse.Body;
-                            _logger.LogInformation("Gemini voice fallback succeeded with gemini-3.8-flash.");
-                        }
-                        else
-                        {
-                            geminiResponse = fallbackResponse;
-                            rawBody = fallbackResponse.Body;
-                            upstreamMessage = ReadGeminiErrorMessage(rawBody);
-                        }
-                    }
+                    if (isRetryableOrModelError && !string.Equals(model, "gemini-3.8-flash", StringComparison.OrdinalIgnoreCase))
+{
+    _logger.LogWarning("Gemini voice model {Model} failed with HTTP {Status}. Retrying once with gemini-3.8-flash.",
+        model, geminiResponse.StatusCode);
+    var fallbackResponse = await PostGeminiVoiceRequestAsync("gemini-3.8-flash", apiKey, payload);
+    
+    if (fallbackResponse.Success)
+    {
+        model = "gemini-3.8-flash";
+        geminiResponse = fallbackResponse;
+        rawBody = fallbackResponse.Body;
+        _logger.LogInformation("Gemini voice fallback succeeded with gemini-3.8-flash.");
+    }
+    else
+    {
+        geminiResponse = fallbackResponse;
+        rawBody = fallbackResponse.Body;
+        upstreamMessage = ReadGeminiErrorMessage(rawBody);
+    }
+}
                 }
 
                 if (!geminiResponse.Success)
