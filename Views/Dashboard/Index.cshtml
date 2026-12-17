@@ -69,7 +69,7 @@
 </style>
 
 <div class="container-fluid px-0">
-    <!-- 3 Thẻ chỉ số (KPI Cards) giống ảnh mẫu -->
+    <!-- 3 Thẻ chỉ số (KPI Cards) -->
     <div class="row g-4 mb-4">
         <!-- Card 1: Đơn hàng -->
         <div class="col-lg-4 col-md-6">
@@ -86,7 +86,7 @@
                 <div class="d-flex align-items-center gap-3">
                     <h3 class="fw-bold mb-0" style="color: #2C221E;">@tongDonHang.ToString("N0")</h3>
                     <div class="latte-progress flex-grow-1">
-                        <div class="latte-progress-bar" style="width: 68%;"></div>
+                        <div class="latte-progress-bar" style="width: @(tongDonHang > 0 ? 68 : 0)%;"></div>
                     </div>
                 </div>
             </div>
@@ -107,7 +107,7 @@
                 <div class="d-flex align-items-center gap-3">
                     <h3 class="fw-bold mb-0" style="color: #2C221E;">@banDangPhucVu<span class="fs-6 text-muted fw-normal">/@tongSoBan</span></h3>
                     <div class="latte-progress flex-grow-1">
-                        <div class="latte-progress-bar" style="width: @(Math.Max(12, tyLeBan))%;"></div>
+                        <div class="latte-progress-bar" style="width: @(tyLeBan)%;"></div>
                     </div>
                 </div>
             </div>
@@ -128,7 +128,7 @@
                 <div class="d-flex align-items-center gap-3">
                     <h3 class="fw-bold mb-0" style="color: #2C221E;">@tongDoanhThu.ToString("N0")đ</h3>
                     <div class="latte-progress flex-grow-1">
-                        <div class="latte-progress-bar" style="width: 78%;"></div>
+                        <div class="latte-progress-bar" style="width: @(tongDoanhThu > 0 ? 78 : 0)%;"></div>
                     </div>
                 </div>
             </div>
@@ -159,23 +159,32 @@
                 </div>
 
                 <div class="d-flex flex-column gap-3">
-                    @foreach (var item in topMon)
+                    @if (!topMon.Any())
                     {
-                        string imgUrl = !string.IsNullOrEmpty(item.HinhAnh)
-                            ? item.HinhAnh
-                            : "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=120&q=80";
-
-                        <div class="d-flex align-items-center justify-content-between">
-                            <div class="d-flex align-items-center gap-3">
-                                <img src="@imgUrl" alt="@item.TenSanPham"
-                                     style="width: 44px; height: 44px; object-fit: cover; border-radius: 12px; background: #F8EFEA;" />
-                                <div>
-                                    <div class="fw-semibold text-dark" style="font-size: 0.9rem;">@item.TenSanPham</div>
-                                    <small class="text-muted">@(((decimal)item.DonGia).ToString("N0"))đ</small>
-                                </div>
-                            </div>
-                            <span class="fw-bold text-dark" style="font-size: 0.95rem;">@item.TongBan</span>
+                        <div class="text-center text-muted py-4 small">
+                            Chưa có dữ liệu bán hàng.
                         </div>
+                    }
+                    else
+                    {
+                        @foreach (var item in topMon)
+                        {
+                            string imgUrl = !string.IsNullOrEmpty(item.HinhAnh)
+                                ? item.HinhAnh
+                                : "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=120&q=80";
+
+                            <div class="d-flex align-items-center justify-content-between">
+                                <div class="d-flex align-items-center gap-3">
+                                    <img src="@imgUrl" alt="@item.TenSanPham"
+                                         style="width: 44px; height: 44px; object-fit: cover; border-radius: 12px; background: #F8EFEA;" />
+                                    <div>
+                                        <div class="fw-semibold text-dark" style="font-size: 0.9rem;">@item.TenSanPham</div>
+                                        <small class="text-muted">@(((decimal)item.DonGia).ToString("N0"))đ</small>
+                                    </div>
+                                </div>
+                                <span class="fw-bold text-dark" style="font-size: 0.95rem;">@item.TongBan</span>
+                            </div>
+                        }
                     }
                 </div>
             </div>
@@ -304,6 +313,7 @@
                         ticks: { color: '#8C7A72', font: { size: 12 } }
                     },
                     y: {
+                        beginAtZero: true,
                         border: { display: false, dash: [4, 4] },
                         grid: { color: '#F0E5DF' },
                         ticks: {

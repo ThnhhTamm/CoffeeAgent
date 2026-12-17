@@ -42,7 +42,7 @@ namespace CoffeeAgent.Controllers
             int banDangPhucVu = tatCaHoaDon.Count(h => h.TrangThai == "DangPhucVu");
             int banTrong = Math.Max(0, tongSoBan - banDangPhucVu);
 
-            // 3. Dữ liệu biểu đồ doanh thu theo khung giờ (08:00 -> 22:00)
+            // 3. Dữ liệu biểu đồ doanh thu theo khung giờ (08:00 -> 22:00) - 100% dữ liệu thật
             var khungGioLabels = new[] { "08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00", "22:00" };
             var doanhThuTheoGio = new decimal[khungGioLabels.Length];
 
@@ -64,13 +64,7 @@ namespace CoffeeAgent.Controllers
                 doanhThuTheoGio[index] += tienDon;
             }
 
-            // Nếu database mới chưa có đơn thanh toán nào, hiển thị dữ liệu mẫu trực quan để biểu đồ đẹp
-            if (doanhThuTheoGio.All(x => x == 0))
-            {
-                doanhThuTheoGio = new decimal[] { 320000, 780000, 1250000, 960000, 2150000, 1420000, 1680000, 890000 };
-            }
-
-            // 4. Top 5 món bán chạy (Trending Coffee)
+            // 4. Top 5 món bán chạy - 100% dữ liệu thật từ ChiTietHoaDons
             var topMonBanChay = await _context.ChiTietHoaDons
                 .Include(ct => ct.SanPham)
                 .Where(ct => ct.SanPham != null)
@@ -91,20 +85,6 @@ namespace CoffeeAgent.Controllers
                 .OrderByDescending(x => x.TongBan)
                 .Take(5)
                 .ToListAsync();
-
-            // Fallback nếu chưa có dữ liệu bán hàng thực tế
-            if (!topMonBanChay.Any())
-            {
-                var monMacDinh = await _context.SanPhams.Take(5).ToListAsync();
-                int[] giaLapSoLuong = { 240, 220, 200, 150, 120 };
-                topMonBanChay = monMacDinh.Select((sp, idx) => new
-                {
-                    TenSanPham = sp.TenSanPham,
-                    DonGia = sp.DonGia,
-                    HinhAnh = sp.HinhAnh,
-                    TongBan = giaLapSoLuong[idx % giaLapSoLuong.Length]
-                }).ToList();
-            }
 
             // 5. Đơn hàng gần đây (Recent Order)
             var donGanDay = tatCaHoaDon
