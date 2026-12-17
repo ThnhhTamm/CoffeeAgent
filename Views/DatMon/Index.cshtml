@@ -1263,9 +1263,9 @@
         if (screenName === 'tracking' || screenName === 'payment') loadOrderStatus();
     }
 
-    let selectedCat = 'all';
+  let selectedCat = 'all';
     function selectCategory(catId, el) {
-        selectedCat = catId;
+        selectedCat = String(catId).trim();
         document.querySelectorAll('.cat-chip').forEach(c => c.classList.remove('active'));
         el.classList.add('active');
         filterMenu();
@@ -1273,8 +1273,10 @@
     function filterMenu() {
         const kw = document.getElementById('searchDrinkInput').value.toLowerCase().trim();
         document.querySelectorAll('.menu-item-col').forEach(col => {
-            const matchCat = selectedCat === 'all' || col.dataset.cat === selectedCat;
-            const matchKw = col.dataset.name.includes(kw);
+            const itemCat = String(col.dataset.cat || '').trim();
+            const itemName = String(col.dataset.name || '').toLowerCase();
+            const matchCat = selectedCat === 'all' || itemCat === selectedCat;
+            const matchKw = itemName.includes(kw);
             col.style.display = (matchCat && matchKw) ? 'block' : 'none';
         });
     }
@@ -2650,25 +2652,56 @@
         }
     }
 
-    async function loadOrderStatus() {
+   async function loadOrderStatus() {
         const res = await fetch(`/DatMon/LayTrangThaiDon?maBan=${maBanHienTai}&qrToken=${encodeURIComponent(qrTokenHienTai)}`);
         if (!res.ok) return;
         const data = await res.json();
 
         document.getElementById('paymentTotalAmount').textContent = (Number(data.tongTien) || 0).toLocaleString('vi-VN') + 'đ';
 
+        const step1 = document.getElementById('step1Icon');
+        const step2 = document.getElementById('step2Icon');
+        const step3 = document.getElementById('step3Icon');
+        const step1Time = document.getElementById('step1Time');
         const listDiv = document.getElementById('trackingItemsList');
+
+        // Helper set màu icon
+        const setInactive = (el) => {
+            el.style.background = '';
+            el.className = 'step-icon bg-light text-muted border';
+        };
+        const setActive = (el, color) => {
+            el.className = 'step-icon text-white';
+            el.style.background = color;
+        };
+
+        // Chưa có đơn thật -> tắt hết 3 bước, không hiện ảo
         if (!data.hasOrder || !data.items || !data.items.length) {
-            listDiv.innerHTML = `<div class="text-muted small fst-italic text-center py-3">Chưa có món nào được gửi xuống quầy.</div>`;
+            setInactive(step1);
+            setInactive(step2);
+            setInactive(step3);
+            step1Time.textContent = 'Chưa có đơn nào được gửi';
+            listDiv.innerHTML = `
+                <div class="text-center py-4">
+                    <div class="text-muted small fst-italic mb-3">Bạn chưa có đơn hàng nào đang xử lý.</div>
+                    <button type="button" onclick="switchScreen('menu')" class="btn btn-sm rounded-pill text-white px-4" style="background: var(--espresso-dark);">
+                        Xem thực đơn
+                    </button>
+                </div>`;
             return;
         }
 
-        document.getElementById('step1Time').textContent = `Đã tiếp nhận lúc ${data.gioTao}`;
+        // Đã có đơn thật -> bật từng bước theo trạng thái thực tế
+        setActive(step1, '#68A357');
+        step1Time.textContent = `Đã tiếp nhận lúc ${data.gioTao || ''}`;
+
         const allDone = data.items.every(i => i.trangThaiMon === 'DaLenMon');
         if (allDone) {
-            document.getElementById('step3Icon').style.background = '#68A357';
-            document.getElementById('step3Icon').classList.remove('bg-light', 'text-muted');
-            document.getElementById('step3Icon').classList.add('text-white');
+            setActive(step2, '#68A357');
+            setActive(step3, '#68A357');
+        } else {
+            setActive(step2, '#E08A3C');
+            setInactive(step3);
         }
 
         listDiv.innerHTML = data.items.map(i => `
@@ -2681,7 +2714,7 @@
                     <span class="badge rounded-pill ${i.trangThaiMon === 'DaLenMon' ? 'bg-success' : 'bg-warning text-dark'}" style="font-size: 0.68rem;">
                         ${i.trangThaiMon === 'DaLenMon' ? 'Đã lên món' : 'Đang pha chế'}
                     </span>
-                    <div class="fw-bold small mt-1">${i.thanhTien.toLocaleString('vi-VN')}đ</div>
+                    <div class="fw-bold small mt-1">${Number(i.thanhTien || 0).toLocaleString('vi-VN')}đ</div>
                 </div>
             </div>
         `).join('');
