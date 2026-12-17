@@ -421,7 +421,7 @@
     </div>
 </div>
 
-<!-- Khung thông báo nổi (Toast) chung cho Đơn hàng mới & Yêu cầu hỗ trợ -->
+<!-- Khung thông báo nổi (Toast) chung cho Đơn hàng mới, Hỗ trợ & Thanh toán thành công -->
 <div class="toast-container position-fixed top-0 end-0 p-3 no-print" style="z-index: 9999;">
     <div id="toastPosAlert" class="toast border-0 shadow-lg rounded-4" role="alert" aria-live="assertive" aria-atomic="true" data-bs-delay="8000">
         <div id="toastPosHeader" class="toast-header bg-danger text-white rounded-top-4">
@@ -442,10 +442,10 @@
 @section Scripts {
     <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
     <script>
-        // 👉 ĐỔI THÔNG TIN TÀI KHOẢN NGÂN HÀNG CỦA BẠN Ở ĐÂY:
-        const BANK_ID = "MB";             // Mã ngân hàng (VD: MB, VCB, TCB, ACB, BIDV, VPB, TPB...)
-        const ACCOUNT_NO = "0868124023";  // Số tài khoản của bạn
-        const ACCOUNT_NAME = "NGUYEN THI THANH TAM"; // Tên chủ tài khoản (viết hoa, không dấu)
+        // Thông tin tài khoản ngân hàng VietQR (MBBank)
+        const BANK_ID = "MB";
+        const ACCOUNT_NO = "0868124023";
+        const ACCOUNT_NAME = "NGUYEN THI THANH TAM";
 
         function chonHoaDonPos(maHoaDon) {
             // 1. Hiện đúng hóa đơn ở cột giữa
@@ -545,7 +545,13 @@
             const bodyEl = document.getElementById("toastPosBody");
             const btnEl = document.getElementById("toastPosBtn");
 
-            if (loai === 'order') {
+            if (loai === 'success') {
+                headerEl.className = "toast-header bg-success text-white rounded-top-4";
+                headerEl.style.backgroundColor = "";
+                iconEl.className = "bi bi-check-circle-fill me-2";
+                btnEl.className = "btn btn-sm btn-success w-100 rounded-pill";
+                btnEl.style.backgroundColor = "";
+            } else if (loai === 'order') {
                 headerEl.className = "toast-header text-white rounded-top-4";
                 headerEl.style.backgroundColor = "#6F4E37";
                 iconEl.className = "bi bi-bag-check-fill me-2";
@@ -597,18 +603,17 @@
             });
         });
 
-        // 3. Webhook SePay báo đã nhận đủ tiền chuyển khoản -> tự ẩn QR, kêu chuông, tự in hóa đơn
+        // 3. Webhook SePay báo đã nhận đủ tiền chuyển khoản -> tự ẩn QR, báo thành công rồi về màn chờ
         connection.on("DaNhanTienChuyenKhoan", (maHoaDon, tenBan, soTien) => {
-            phatTiengChuong('order');
-            chonHoaDonPos(maHoaDon);
-
             const qrBox = document.getElementById('qrBox_' + maHoaDon);
             if (qrBox) qrBox.style.display = 'none';
 
-            setTimeout(() => {
-                window.print();
-                setTimeout(() => location.reload(), 1000);
-            }, 300);
+            hienThongBaoNoi({
+                loai: 'success',
+                tieuDe: "Thanh toán thành công!",
+                noiDung: `Đã nhận ${Number(soTien || 0).toLocaleString('vi-VN')}đ cho đơn #DH${String(maHoaDon).padStart(4, '0')}${tenBan ? ' (' + tenBan + ')' : ''}.`,
+                nutText: "Về màn hình chờ"
+            });
         });
 
         connection.start().catch(() => {
