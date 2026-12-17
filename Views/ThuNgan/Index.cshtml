@@ -80,7 +80,7 @@
         background: #F2E4D8;
         border-color: #C07A3E;
     }
-    @@media print {
+    @media print {
         body * {
             visibility: hidden;
         }
@@ -280,21 +280,37 @@
                                     <div class="row g-2 mb-3">
                                         <div class="col-4">
                                             <div class="pay-method-btn active text-center small"
-                                                 onclick="chonPhuongThuc(this, @hd.MaHoaDon, 'TienMat')">
+                                                 onclick="chonPhuongThuc(this, @hd.MaHoaDon, 'TienMat', @tongHoaDon)">
                                                 <i class="bi bi-cash-stack me-1 text-success"></i> Tiền mặt
                                             </div>
                                         </div>
                                         <div class="col-4">
                                             <div class="pay-method-btn text-center small"
-                                                 onclick="chonPhuongThuc(this, @hd.MaHoaDon, 'ChuyenKhoan')">
+                                                 onclick="chonPhuongThuc(this, @hd.MaHoaDon, 'ChuyenKhoan', @tongHoaDon)">
                                                 <i class="bi bi-qr-code-scan me-1 text-primary"></i> Chuyển khoản
                                             </div>
                                         </div>
                                         <div class="col-4">
                                             <div class="pay-method-btn text-center small"
-                                                 onclick="chonPhuongThuc(this, @hd.MaHoaDon, 'MoMo')">
+                                                 onclick="chonPhuongThuc(this, @hd.MaHoaDon, 'MoMo', @tongHoaDon)">
                                                 <i class="bi bi-wallet2 me-1 text-danger"></i> MoMo
                                             </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- Khung hiển thị mã QR Chuyển khoản (mặc định ẩn) -->
+                                    <div id="qrBox_@hd.MaHoaDon" class="text-center p-3 mb-3 rounded-4 border" style="display: none; background: #FAF5F0; border-color: #EADFD5 !important;">
+                                        <div class="fw-bold small mb-2" style="color: #6F4E37;">
+                                            <i class="bi bi-qr-code-scan me-1"></i> Quét mã VietQR để thanh toán
+                                        </div>
+                                        <img id="qrImg_@hd.MaHoaDon"
+                                             src=""
+                                             alt="Mã QR Chuyển khoản"
+                                             class="img-fluid rounded-3 bg-white p-2 shadow-sm"
+                                             style="max-width: 210px;" />
+                                        <div class="small text-muted mt-2">
+                                            Số tiền: <strong class="text-dark">@tongHoaDon.ToString("N0")đ</strong><br />
+                                            Nội dung: <strong class="text-dark">DH@(hd.MaHoaDon.ToString("D4"))</strong>
                                         </div>
                                     </div>
 
@@ -426,6 +442,11 @@
 @section Scripts {
     <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
     <script>
+        // 👉 ĐỔI THÔNG TIN TÀI KHOẢN NGÂN HÀNG CỦA BẠN Ở ĐÂY:
+        const BANK_ID = "MB";             // Mã ngân hàng (VD: MB, VCB, TCB, ACB, BIDV, VPB, TPB...)
+        const ACCOUNT_NO = "086812423";  // Số tài khoản của bạn
+        const ACCOUNT_NAME = "NGUYEN THI THANH TAM"; // Tên chủ tài khoản (viết hoa, không dấu)
+
         function chonHoaDonPos(maHoaDon) {
             // 1. Hiện đúng hóa đơn ở cột giữa
             document.querySelectorAll('.chi-tiet-pos-panel').forEach(p => {
@@ -455,7 +476,7 @@
             }
         }
 
-        function chonPhuongThuc(btn, maHoaDon, phuongThuc) {
+        function chonPhuongThuc(btn, maHoaDon, phuongThuc, soTien) {
             const panel = document.getElementById('panelHoaDon_' + maHoaDon);
             if (!panel) return;
             panel.querySelectorAll('.pay-method-btn').forEach(b => b.classList.remove('active'));
@@ -463,6 +484,20 @@
 
             const input = document.getElementById('phuongThuc_' + maHoaDon);
             if (input) input.value = phuongThuc;
+
+            // Hiện / ẩn mã QR VietQR
+            const qrBox = document.getElementById('qrBox_' + maHoaDon);
+            const qrImg = document.getElementById('qrImg_' + maHoaDon);
+            if (!qrBox || !qrImg) return;
+
+            if (phuongThuc === 'ChuyenKhoan') {
+                const noiDung = `DH${String(maHoaDon).padStart(4, '0')}`;
+                const qrUrl = `https://img.vietqr.io/image/${BANK_ID}-${ACCOUNT_NO}-compact2.png?amount=${Math.round(soTien)}&addInfo=${encodeURIComponent(noiDung)}&accountName=${encodeURIComponent(ACCOUNT_NAME)}`;
+                qrImg.src = qrUrl;
+                qrBox.style.display = 'block';
+            } else {
+                qrBox.style.display = 'none';
+            }
         }
 
         // Hàm phát tiếng chuông "ting ting" bằng Web Audio API
@@ -472,7 +507,6 @@
                 const ctx = new AudioCtx();
                 const now = ctx.currentTime;
 
-                // Đơn hàng mới: âm trầm ấm (659Hz -> 880Hz); Yêu cầu hỗ trợ: âm cao cấp bách (880Hz -> 1174Hz)
                 const freq1 = loai === 'order' ? 659.25 : 880;
                 const freq2 = loai === 'order' ? 880 : 1174.66;
 
@@ -533,7 +567,6 @@
             const toast = new bootstrap.Toast(toastEl);
             toast.show();
 
-            // Tự động reload sau 3.5 giây để cập nhật danh sách đơn / badge mới nhất
             setTimeout(() => location.reload(), 3500);
         }
 
@@ -542,7 +575,7 @@
             .withAutomaticReconnect()
             .build();
 
-        // 1. Khi có đơn hàng mới -> kêu chuông + hiện Toast màu nâu cà phê
+        // 1. Có đơn hàng mới
         connection.on("NhanDonMoi", (tenBan, thongTinDon) => {
             hienThongBaoNoi({
                 loai: 'order',
@@ -552,7 +585,7 @@
             });
         });
 
-        // 2. Khi có yêu cầu hỗ trợ mới -> kêu chuông + hiện Toast màu đỏ
+        // 2. Có yêu cầu hỗ trợ mới
         connection.on("NhanYeuCauHoTro", (tenBan, loaiYeuCau, noiDung) => {
             hienThongBaoNoi({
                 loai: 'support',
@@ -562,6 +595,20 @@
                     : (loaiYeuCau || "Có khách hàng vừa gọi hỗ trợ."),
                 nutText: "Xem & xử lý ngay"
             });
+        });
+
+        // 3. Webhook SePay báo đã nhận đủ tiền chuyển khoản -> tự ẩn QR, kêu chuông, tự in hóa đơn
+        connection.on("DaNhanTienChuyenKhoan", (maHoaDon, tenBan, soTien) => {
+            phatTiengChuong('order');
+            chonHoaDonPos(maHoaDon);
+
+            const qrBox = document.getElementById('qrBox_' + maHoaDon);
+            if (qrBox) qrBox.style.display = 'none';
+
+            setTimeout(() => {
+                window.print();
+                setTimeout(() => location.reload(), 1000);
+            }, 300);
         });
 
         connection.start().catch(() => {
