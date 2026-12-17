@@ -809,10 +809,13 @@
         </div>
 
         <div class="cat-scroll">
-            <div class="cat-chip active" onclick="selectCategory('all', this)">Tất cả</div>
+            <div class="cat-chip active" data-cat-id="all" data-cat-name="all" onclick="selectCategory(this)">Tất cả</div>
             @foreach (var dm in danhMucs)
             {
-                <div class="cat-chip" onclick="selectCategory('@dm.MaDanhMuc', this)">@dm.TenDanhMuc</div>
+                <div class="cat-chip"
+                     data-cat-id="@dm.MaDanhMuc"
+                     data-cat-name="@(dm.TenDanhMuc?.Trim().ToLower() ?? "")"
+                     onclick="selectCategory(this)">@dm.TenDanhMuc</div>
             }
         </div>
 
@@ -822,7 +825,10 @@
                 {
                     string imgUrl = ResolveProductImage(sp.HinhAnh);
                     string tenDm = sp.DanhMuc?.TenDanhMuc ?? "";
-                    <div class="col-6 menu-item-col" data-cat="@sp.MaDanhMuc" data-name="@sp.TenSanPham.ToLower()">
+                    <div class="col-6 menu-item-col"
+                         data-cat="@sp.MaDanhMuc"
+                         data-cat-name="@tenDm.Trim().ToLower()"
+                         data-name="@sp.TenSanPham.ToLower()">
                         <div class="drink-card"
                              data-product-id="@sp.MaSanPham"
                              data-product-name="@sp.TenSanPham"
@@ -1008,14 +1014,14 @@
         <div class="px-3">
             <div class="bg-white rounded-4 p-3 border mb-3" style="border-color: var(--border-soft) !important;">
                 <div class="step-row">
-                    <div class="step-icon text-white" id="step1Icon" style="background: #68A357;"><i class="bi bi-check-lg"></i></div>
+                    <div class="step-icon bg-light text-muted border" id="step1Icon"><i class="bi bi-check-lg"></i></div>
                     <div>
                         <div class="fw-bold small" style="color: var(--espresso-dark);">Đã tiếp nhận</div>
-                        <small class="text-muted" id="step1Time">Đang chờ bạn gửi đơn</small>
+                        <small class="text-muted" id="step1Time">Chưa có đơn nào được gửi</small>
                     </div>
                 </div>
                 <div class="step-row">
-                    <div class="step-icon text-white" id="step2Icon" style="background: #E08A3C;"><i class="bi bi-cup-hot"></i></div>
+                    <div class="step-icon bg-light text-muted border" id="step2Icon"><i class="bi bi-cup-hot"></i></div>
                     <div>
                         <div class="fw-bold small" style="color: var(--espresso-dark);">Đang pha chế</div>
                         <small class="text-muted">Barista đang chuẩn bị món cho @maBanHienThi</small>
@@ -1203,7 +1209,6 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
 <script>
-    // Bé Phin AI is intentionally disabled. Voice and chat use the normal HTTP endpoints.
     window.__disableGeminiLive = true;
     const maBanHienTai = @ban.MaBan;
     const tenBanHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(ban.TenBan ?? "Bàn"));
@@ -1263,19 +1268,30 @@
         if (screenName === 'tracking' || screenName === 'payment') loadOrderStatus();
     }
 
-  let selectedCat = 'all';
-    function selectCategory(catId, el) {
-        selectedCat = String(catId).trim();
+    // Lọc danh mục chuẩn theo cả ID lẫn Tên danh mục
+    let selectedCatId = 'all';
+    let selectedCatName = 'all';
+
+    function selectCategory(el) {
+        selectedCatId = String(el.dataset.catId || 'all').trim();
+        selectedCatName = String(el.dataset.catName || 'all').trim().toLowerCase();
         document.querySelectorAll('.cat-chip').forEach(c => c.classList.remove('active'));
         el.classList.add('active');
         filterMenu();
     }
+
     function filterMenu() {
         const kw = document.getElementById('searchDrinkInput').value.toLowerCase().trim();
         document.querySelectorAll('.menu-item-col').forEach(col => {
-            const itemCat = String(col.dataset.cat || '').trim();
+            const itemCatId = String(col.dataset.cat || '').trim();
+            const itemCatName = String(col.dataset.catName || '').trim().toLowerCase();
             const itemName = String(col.dataset.name || '').toLowerCase();
-            const matchCat = selectedCat === 'all' || itemCat === selectedCat;
+
+            const matchCat =
+                selectedCatId === 'all' ||
+                (itemCatId && itemCatId === selectedCatId) ||
+                (itemCatName && itemCatName === selectedCatName);
+
             const matchKw = itemName.includes(kw);
             col.style.display = (matchCat && matchKw) ? 'block' : 'none';
         });
@@ -1380,11 +1396,6 @@
         closeCustomizeSheet();
     }
 
-    // Voice/chat now use HTTP endpoints only; there is no Live client.
-
-    // =========================================================================
-    // 1. GIỌNG NÓI FALLBACK ĐA NỀN TẢNG + NGẮT LỜI TỨC THÌ
-    // =========================================================================
     const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
     let iosAudioUnlocked = false;
     let speechUnlocked = false;
@@ -1607,9 +1618,6 @@
         return interruptedByUser;
     }
 
-    // =========================================================================
-    // 2. THU ÂM & NHẬN DIỆN GIỌNG NÓI (ĐÃ FIX CHỐNG LẶP & LỌC ỒN NỀN)
-    // =========================================================================
     let audioCtx = null;
     let micStream = null;
     let scriptProcessor = null;
@@ -1717,8 +1725,6 @@
         }
 
         stopRobotSpeaking();
-        // Thử Web Speech API trên mọi trình duyệt hỗ trợ, bao gồm Safari iOS.
-        // Nếu Safari không có Siri/nhận dạng giọng nói hoặc API báo lỗi, mới chuyển sang WAV.
         setRobotPose('listening', 'Đang bật micro...');
         document.getElementById('robotSpeechText').textContent = 'Bé Phin AI đang bật micro...';
 
@@ -1899,8 +1905,6 @@
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (!AudioContextClass) throw new Error('Trình duyệt không hỗ trợ AudioContext.');
 
-            // iOS Safari có thể khóa AudioContext nếu chỉ tạo/resume sau await getUserMedia.
-            // Tạo và gọi resume ngay trong chuỗi thao tác chạm của người dùng trước khi xin micro.
             audioCtx = new AudioContextClass({ latencyHint: 'interactive' });
             let audioResumePromise = Promise.resolve();
             if (audioCtx.state !== 'running') {
@@ -1908,8 +1912,6 @@
                 catch (resumeError) { console.warn('[AUDIO CONTEXT RESUME]', resumeError); }
             }
 
-            // Trên laptop, noiseSuppression đôi khi triệt cả giọng nói nhỏ từ micro tích hợp.
-            // Tắt lọc nhiễu ở browser; backend vẫn xử lý âm thanh sau khi thu xong.
             micStream = await navigator.mediaDevices.getUserMedia({
                 audio: {
                     channelCount: 1,
@@ -1923,12 +1925,6 @@
             if (!micTrack || micTrack.readyState !== 'live') {
                 throw new Error('Không tìm thấy luồng micro đang hoạt động.');
             }
-            console.info('[MIC INPUT]', {
-                label: micTrack.label || '(trình duyệt không cung cấp tên micro)',
-                readyState: micTrack.readyState,
-                enabled: micTrack.enabled,
-                settings: typeof micTrack.getSettings === 'function' ? micTrack.getSettings() : {}
-            });
 
             await Promise.resolve(audioResumePromise).catch((resumeError) => {
                 console.warn('[AUDIO CONTEXT RESUME]', resumeError);
@@ -1952,8 +1948,6 @@
 
             let ambientSum = 0;
             let ambientFrames = 0;
-            // Ngưỡng thấp hơn để nhận micro laptop có âm lượng nhỏ.
-            // Chỉ hiệu chỉnh bằng khung âm thanh nền nhỏ, tránh lấy chính tiếng nói đầu tiên làm tiếng ồn.
             adaptiveRmsThreshold = 0.005;
             adaptivePeakThreshold = 0.012;
 
@@ -1984,8 +1978,6 @@
                     adaptivePeakThreshold = Math.min(0.035, Math.max(0.010, adaptiveRmsThreshold * 2.4));
                 }
 
-                // Vẫn phân tích trong 320ms đầu để không bỏ mất từ đầu tiên
-                // nếu người dùng bắt đầu nói ngay sau khi chạm micro.
                 const isSpeechFrame =
                     frameRms >= adaptiveRmsThreshold &&
                     framePeak >= adaptivePeakThreshold;
@@ -2156,17 +2148,7 @@
         }
 
         const duration = sampleRate > 0 ? sampleCount / sampleRate : 0;
-        const overallRms = sampleCount > 0 ? Math.sqrt(sumSquaresTotal / sampleCount) : 0;
-        console.info('[VOICE CAPTURE]', {
-            sampleRate,
-            duration: Number(duration.toFixed(2)),
-            peak: Number(peak.toFixed(4)),
-            rms: Number(overallRms.toFixed(4)),
-            voiceDetected,
-            sampleCount
-        });
 
-        // Mức 0.02 quá cao với một số micro laptop. Chỉ loại tín hiệu gần như bằng 0.
         if (!voiceDetected || sampleCount === 0 || duration < 0.35 || peak < 0.008) {
             pcmChunks = [];
             voiceDetected = false;
@@ -2386,7 +2368,6 @@
         const box = document.getElementById('robotSuggestedBox');
 
         if (data.success === false && !(data.pendingOrder && data.pendingOrder.token)) {
-            // Backend báo lỗi: không xóa draft đang hiển thị, để khách có thể thử lại.
             await speakRobotWarmly(data.reply || data.message || 'Hệ thống chưa xử lý được yêu cầu. Bạn thử lại nhé!', data.audioBase64 || null);
             return;
         }
@@ -2516,7 +2497,6 @@
             }
 
             if (data.success === false && data.errorCode) {
-                // Chỉ ghi mã lỗi đã được server làm sạch; không ghi API key hay audio base64.
                 console.error('[GEMINI VOICE DIAGNOSTIC]', {
                     errorCode: data.errorCode,
                     upstreamStatus: data.upstreamStatus || null,
@@ -2550,8 +2530,6 @@
         setRobotPose('thinking');
         document.getElementById('robotSpeechText').innerHTML =
             `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nhắn: "${escapeRobotHtml(text)}"</small><span>Để Bé Phin AI kiểm tra giúp bạn nhé...</span>`;
-
-        // Toàn bộ tin nhắn (nhập chữ hoặc nhận diện từ micro) dùng HTTP endpoint.
 
         const res = await fetch('/DatMon/TuVanRobot', {
             method: 'POST',
@@ -2652,7 +2630,7 @@
         }
     }
 
-   async function loadOrderStatus() {
+    async function loadOrderStatus() {
         const res = await fetch(`/DatMon/LayTrangThaiDon?maBan=${maBanHienTai}&qrToken=${encodeURIComponent(qrTokenHienTai)}`);
         if (!res.ok) return;
         const data = await res.json();
@@ -2665,7 +2643,6 @@
         const step1Time = document.getElementById('step1Time');
         const listDiv = document.getElementById('trackingItemsList');
 
-        // Helper set màu icon
         const setInactive = (el) => {
             el.style.background = '';
             el.className = 'step-icon bg-light text-muted border';
@@ -2675,7 +2652,6 @@
             el.style.background = color;
         };
 
-        // Chưa có đơn thật -> tắt hết 3 bước, không hiện ảo
         if (!data.hasOrder || !data.items || !data.items.length) {
             setInactive(step1);
             setInactive(step2);
@@ -2691,7 +2667,6 @@
             return;
         }
 
-        // Đã có đơn thật -> bật từng bước theo trạng thái thực tế
         setActive(step1, '#68A357');
         step1Time.textContent = `Đã tiếp nhận lúc ${data.gioTao || ''}`;
 
