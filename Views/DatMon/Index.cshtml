@@ -1209,7 +1209,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
 <script>
-    window.__disableGeminiLive = true; // Live WebSocket chưa được triển khai; hiện dùng luồng WAV an toàn.
+    window.__disableGeminiLive = true;
     const maBanHienTai = @ban.MaBan;
     const tenBanHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(ban.TenBan ?? "Bàn"));
     const qrTokenHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize((string?)(ViewBag.QrToken ?? "")));
@@ -1749,8 +1749,9 @@
             const rec = new SpeechRec();
             rec.lang = 'vi-VN';
             rec.continuous = true;
-            rec.interimResults = true;
-            rec.maxAlternatives = 1;
+            // Chỉ nhận transcript final để tránh gửi bản nhận dạng tạm thời chưa ổn định.
+            rec.interimResults = false;
+            rec.maxAlternatives = 3;
 
             const fallbackToWav = () => {
                 if (handled) return;
@@ -1771,7 +1772,7 @@
 
             const submitCapturedSpeech = async () => {
                 if (handled) return;
-                const said = (finalTranscript || interimTranscript || '').trim();
+                const said = finalTranscript.trim();
                 if (!said) return;
 
                 handled = true;
@@ -1829,7 +1830,7 @@
 
                 clearTimeout(silenceSubmitTimer);
                 if (liveText) {
-                    silenceSubmitTimer = setTimeout(submitCapturedSpeech, 850);
+                    silenceSubmitTimer = setTimeout(submitCapturedSpeech, 1100);
                 }
             };
 
@@ -1862,9 +1863,9 @@
                 if (activeSpeechRec === rec) activeSpeechRec = null;
                 isListening = false;
                 if (!handled) {
-                    if ((finalTranscript || interimTranscript).trim()) {
+                    if (finalTranscript.trim()) {
                         submitCapturedSpeech();
-                    } else if (!gotSpeechProgress) {
+                    } else if (!gotSpeechProgress || !finalTranscript.trim()) {
                         fallbackToWav();
                     } else {
                         setRobotPose('idle');

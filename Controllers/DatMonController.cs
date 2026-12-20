@@ -405,83 +405,84 @@ namespace CoffeeAgent.Controllers
             return 1;
         }
 
-     private static List<PendingOrderItem> ExtractOrderedItems(string userText, List<SanPham> allProducts)
-{
-    var results = new List<PendingOrderItem>();
-    if (string.IsNullOrWhiteSpace(userText)) return results;
-
-    string normText = NormalizeProductText(userText);
-
-    bool hasExplicitSize = Regex.IsMatch(normText, @"\b(size\s*[sml]|co\s*(?:lon|nho|vua)|ly\s*(?:lon|nho|vua))\b");
-    string size = Regex.IsMatch(normText, @"\b(size\s*l|co\s*lon|ly\s*lon)\b") ? "L"
-                : Regex.IsMatch(normText, @"\b(size\s*s|co\s*nho|ly\s*nho)\b") ? "S"
-                : "M";
-    decimal extraSize = size == "L" ? 10000m : 0m;
-    bool hasPearl = normText.Contains("tran chau");
-    decimal extraPearl = hasPearl ? 10000m : 0m;
-
-    string sugar = normText.Contains("it duong") ? "Ít đường"
-                 : normText.Contains("nhieu duong") ? "Nhiều đường"
-                 : normText.Contains("khong duong") ? "Không đường"
-                 : "Đường thường";
-
-    string ice = normText.Contains("it da") ? "Ít đá"
-               : normText.Contains("khong da") ? "Không đá"
-               : normText.Contains("nhieu da") ? "Nhiều đá"
-               : "Đá thường";
-
-    var sortedProducts = allProducts
-        .Where(p => !string.IsNullOrWhiteSpace(p.TenSanPham))
-        .OrderByDescending(p => NormalizeProductText(p.TenSanPham).Length)
-        .ToList();
-
-    var matchedSpans = new List<(int Start, int End, PendingOrderItem Item)>();
-
-    foreach (var sp in sortedProducts)
-    {
-        string prodNorm = NormalizeProductText(sp.TenSanPham);
-        if (string.IsNullOrWhiteSpace(prodNorm)) continue;
-
-        int searchStart = 0;
-        while (searchStart < normText.Length)
+        private static List<PendingOrderItem> ExtractOrderedItems(string userText, List<SanPham> allProducts)
         {
-            int idx = normText.IndexOf(prodNorm, searchStart, StringComparison.Ordinal);
-            if (idx < 0) break;
+            var results = new List<PendingOrderItem>();
+            if (string.IsNullOrWhiteSpace(userText)) return results;
 
-            int endIdx = idx + prodNorm.Length;
-            searchStart = endIdx;
+            string normText = NormalizeProductText(userText);
+            var sortedProducts = allProducts
+                .Where(p => !string.IsNullOrWhiteSpace(p.TenSanPham))
+                .OrderByDescending(p => NormalizeProductText(p.TenSanPham).Length)
+                .ToList();
 
-            bool overlaps = matchedSpans.Any(s => idx < s.End && endIdx > s.Start);
-            if (overlaps) continue;
-
-            int prefixStart = Math.Max(0, idx - 25);
-            string prefix = normText.Substring(prefixStart, idx - prefixStart);
-            int qty = ParseVietnameseQuantity(prefix);
-
-            bool isFood = LaMonAn(sp);
-            string note = isFood ? "Phục vụ ngay" : $"{sugar}, {ice}";
-
-            matchedSpans.Add((idx, endIdx, new PendingOrderItem
+            var matches = new List<(int Start, int End, SanPham Product)>();
+            foreach (var product in sortedProducts)
             {
-                MaSanPham = sp.MaSanPham,
-                TenSanPham = sp.TenSanPham,
-                Size = isFood ? "" : size,
-                HasExplicitSize = !isFood && hasExplicitSize,
-                SoLuong = qty,
-                DonGiaCoBan = sp.DonGia,
-                DonGia = sp.DonGia + (isFood ? 0m : extraSize + extraPearl),
-                CoTranChau = !isFood && hasPearl,
-                HasExplicitTopping = !isFood && hasPearl,
-                GhiChu = note
-            }));
-        }
-    }
+                string productName = NormalizeProductText(product.TenSanPham);
+                if (string.IsNullOrWhiteSpace(productName)) continue;
 
-    return matchedSpans
-        .OrderBy(s => s.Start)
-        .Select(s => s.Item)
-        .ToList();
-}
+                int searchStart = 0;
+                while (searchStart < normText.Length)
+                {
+                    int index = normText.IndexOf(productName, searchStart, StringComparison.Ordinal);
+                    if (index < 0) break;
+                    int end = index + productName.Length;
+                    searchStart = end;
+
+                    if (matches.Any(m => index < m.End && end > m.Start)) continue;
+                    matches.Add((index, end, product));
+                }
+            }
+
+            matches = matches.OrderBy(m => m.Start).ToList();
+            for (int i = 0; i < matches.Count; i++)
+            {
+                var match = matches[i];
+                bool isFood = LaMonAn(match.Product);
+
+                // Tùy chọn được lấy trong đoạn gắn với từng món, không áp một tùy chọn
+                // chung cho toàn bộ câu có nhiều món.
+                int segmentEnd = i + 1 < matches.Count ? matches[i + 1].Start : normText.Length;
+                int segmentStart = match.Start;
+                string optionSegment = normText.Substring(segmentStart, Math.Max(0, segmentEnd - segmentStart));
+                string quantityPrefix = normText.Substring(Math.Max(0, match.Start - 28), match.Start - Math.Max(0, match.Start - 28));
+                int quantity = ParseVietnameseQuantity(quantityPrefix);
+
+                bool hasExplicitSize = Regex.IsMatch(optionSegment, @"\b(size\s*[sml]|co\s*(?:lon|nho|vua)|ly\s*(?:lon|nho|vua))\b");
+                string size = Regex.IsMatch(optionSegment, @"\b(size\s*l|co\s*lon|ly\s*lon)\b") ? "L"
+                            : Regex.IsMatch(optionSegment, @"\b(size\s*s|co\s*nho|ly\s*nho)\b") ? "S"
+                            : "M";
+
+                bool hasPearl = optionSegment.Contains("tran chau");
+                string sugar = optionSegment.Contains("it duong") ? "Ít đường"
+                             : optionSegment.Contains("nhieu duong") ? "Nhiều đường"
+                             : optionSegment.Contains("khong duong") ? "Không đường"
+                             : "Đường thường";
+                string ice = optionSegment.Contains("it da") ? "Ít đá"
+                           : optionSegment.Contains("khong da") ? "Không đá"
+                           : optionSegment.Contains("nhieu da") ? "Nhiều đá"
+                           : "Đá thường";
+
+                decimal extraSize = size == "L" ? 10000m : 0m;
+                decimal extraPearl = hasPearl ? 10000m : 0m;
+                results.Add(new PendingOrderItem
+                {
+                    MaSanPham = match.Product.MaSanPham,
+                    TenSanPham = match.Product.TenSanPham,
+                    Size = isFood ? "" : size,
+                    HasExplicitSize = !isFood && hasExplicitSize,
+                    SoLuong = quantity,
+                    DonGiaCoBan = match.Product.DonGia,
+                    DonGia = match.Product.DonGia + (isFood ? 0m : extraSize + extraPearl),
+                    CoTranChau = !isFood && hasPearl,
+                    HasExplicitTopping = !isFood && hasPearl,
+                    GhiChu = isFood ? "Phục vụ ngay" : $"{sugar}, {ice}"
+                });
+            }
+
+            return results;
+        }
 
         private static bool TryGetExplicitSizeFromTranscript(string normalizedTranscript, out string size)
         {
@@ -584,21 +585,13 @@ namespace CoffeeAgent.Controllers
 
         private async Task<string?> SynthesizeTtsBase64Async(string text)
         {
-            // Dùng cùng bộ tổng hợp tiếng Việt với endpoint Speak để cả phản hồi
-            // giọng nói và phản hồi chat đều có âm thanh đính kèm.
-            try
-            {
-                byte[]? audioBytes = await SynthesizeTtsWavBytesAsync(text);
-                if (audioBytes == null || audioBytes.Length == 0)
-                    return null;
-
-                return Convert.ToBase64String(audioBytes);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Không thể tạo audio Base64 cho phản hồi Robot.");
+            // Dùng cùng bộ tổng hợp TTS đang được endpoint Speak sử dụng.
+            // Hàm này trả MP3 hoặc WAV dưới dạng Base64 để giao diện phát trực tiếp.
+            var audioBytes = await SynthesizeTtsWavBytesAsync(text);
+            if (audioBytes == null || audioBytes.Length == 0)
                 return null;
-            }
+
+            return Convert.ToBase64String(audioBytes);
         }
 
         private static List<int> ReadSuggestedProductIds(JsonNode? node, int maxCount = 3)
@@ -1502,14 +1495,6 @@ Nghe file âm thanh của khách kết hợp NGỮ CẢNH PHIÊN BÀN và THỰC
 NGỮ CẢNH PHIÊN BÀN HIỆN TẠI:
 {sessionContext}
 
-QUY TẮC NHẬN DIỆN TIẾNG VIỆT VÀ TÊN MÓN (ƯU TIÊN CAO):
-- Đây là hội thoại tiếng Việt tại quán café. Hãy ưu tiên nghe và ghi transcript bằng tiếng Việt, không tự chuyển sang ngôn ngữ khác.
-- Danh sách THỰC ĐƠN bên dưới là từ điển tên món chuẩn. Khi âm thanh gần giống một tên món trong menu, hãy đối chiếu cả ngữ cảnh gọi món và tên món; không tự thay bằng một món khác chỉ vì phát âm gần giống.
-- Giữ nguyên tên món đúng như cột Ten trong thực đơn. Ví dụ, nếu menu có “Bạc xỉu” thì không tự đổi thành “trà sữa”; nếu không đủ chắc chắn giữa hai món, hỏi khách xác nhận thay vì tự chọn.
-- Phải phân biệt số lượng (một/hai/ba), size S/M/L, mức đường, mức đá và topping. Không tự thêm số lượng, size hoặc topping mà khách chưa nói.
-- Nếu transcript không đủ rõ để xác định món hoặc số lượng ảnh hưởng đến đơn, không tạo đơn nháp; hỏi lại đúng phần chưa rõ.
-- Không được bịa transcript. Nếu không nghe được tiếng người nói rõ ràng, trả transcript rỗng và hỏi khách nói lại.
-
 CÁC QUY TẮC PHÂN LOẠI YÊU CẦU:
 1. `confirm_yes`: Khi ĐƠN NHÁP đang có món và khách đồng ý xác nhận (đúng, vâng, ok, chốt, gửi đi, chuẩn...).
 2. `confirm_no`: Khi ĐƠN NHÁP đang có món và khách hủy toàn bộ (không, sai rồi, hủy đơn...).
@@ -2174,7 +2159,8 @@ THỰC ĐƠN ĐANG BÁN:
                     }
                 };
 
-                string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}";
+                // Không đưa API key vào URL để tránh lộ key trong access log/proxy log.
+                string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent";
 
                 string finalReply = "";
                 JsonNode? pendingOrder = null;
@@ -2191,7 +2177,10 @@ THỰC ĐƠN ĐANG BÁN:
                         ["tools"] = JsonNode.Parse(toolsDeclaration.ToJsonString())
                     };
 
-                    var httpRes = await _httpClient.PostAsync(endpoint, new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"));
+                    using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+                    request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+                    request.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+                    using var httpRes = await _httpClient.SendAsync(request);
                     string rawJson = await httpRes.Content.ReadAsStringAsync();
 
                     if (!httpRes.IsSuccessStatusCode)
