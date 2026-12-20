@@ -977,7 +977,7 @@ string totalText = total > 0
                 }
 
                 string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
-Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện. Trả lời bằng 1-2 câu ngắn, nhưng phải nói hết câu, không tự dừng giữa chừng hoặc bỏ mất ý quan trọng.
+Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. ƯU TIÊN NGẮN GỌN: mỗi lượt chỉ nói 1 câu, tối đa khoảng 15-20 từ. Không nhắc lại câu khách vừa nói, không lặp ý, không chào hỏi lại ở mỗi lượt, không giải thích dài dòng và không kể các bước xử lý nội bộ. Chỉ nói thêm câu thứ hai khi thật sự cần hỏi khách một thông tin để tiếp tục. Khi tư vấn, chỉ nêu tối đa 2 món phù hợp nhất và một lý do ngắn. Khi xác nhận thao tác, chỉ dùng một câu ngắn, rõ kết quả. Tuyệt đối không cắt câu giữa chừng; ưu tiên hoàn tất một câu ngắn thay vì nói dài.
 THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping.
 Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn M cho đồ uống; món ăn/bánh không có size.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
@@ -988,7 +988,7 @@ KHI KHÁCH GỌI NHÂN VIÊN: Nếu khách nói gọi nhân viên, nhờ nhân v
 KHI KHÁCH YÊU CẦU THANH TOÁN: Nếu khách nói tính tiền, thanh toán, thanh toán giúp, lấy hóa đơn hoặc ra bill, BẮT BUỘC gọi công cụ yeu_cau_thanh_toan. Đây chỉ là gửi yêu cầu tới thu ngân, KHÔNG tự đánh dấu hóa đơn đã thanh toán. Không chỉ trả lời bằng lời nói.
 Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Không bịa dữ liệu.
 KHI GỢI Ý MÓN: Với goi_y_mon, phải chọn 1-3 MaSanPham có thật trong THỰC ĐƠN và truyền vào ma_san_pham_goi_y. Nếu khách nêu tên món/cụm từ cụ thể, điền tu_khoa đúng nội dung đó. Với tra_cuu_thuc_don, nếu khách hỏi tên món cụ thể thì giữ đầy đủ tên/cụm tên món trong tu_khoa, không rút còn một từ chung như “trà”. Chỉ được nhắc tên những món mà công cụ trả về; danh sách thẻ món phải trùng với các món được nói.
-Sau khi nhận kết quả công cụ, nếu kết quả có reply_to_customer thì đọc nguyên văn đầy đủ câu đó bằng giọng nói đúng một lần; không lặp lại, không tự thêm một câu gợi ý khác. Nếu success=false, phải nói rõ chưa thực hiện được.
+Sau khi nhận kết quả công cụ, nếu kết quả có reply_to_customer thì đọc đúng một lần. Nếu câu đó dài, rút gọn còn một câu ngắn nhưng phải giữ đúng trạng thái và thông tin quan trọng; không được lặp lại nội dung hoặc tự thêm lời gợi ý. Nếu success=false, nói ngắn gọn rằng thao tác chưa thực hiện được.
 Chỉ nói rằng thao tác đã thành công sau khi nhận kết quả công cụ thành công.
 
 NGỮ CẢNH BÀN:
@@ -1005,7 +1005,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     {
                         ["responseModalities"] = new JsonArray("AUDIO"),
                         ["temperature"] = 0.2,
-                        ["maxOutputTokens"] = 1024,
+                        ["maxOutputTokens"] = 384,
                         ["speechConfig"] = new JsonObject
                         {
                             ["languageCode"] = "vi-VN",

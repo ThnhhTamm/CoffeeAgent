@@ -2223,11 +2223,14 @@
 
             const now = liveAudioContext.currentTime;
             const hasScheduledAudioAhead = liveOutputActive && liveNextPlaybackTime > now;
-            // Không gom/đợi từng đợt PCM. Gói mới được xếp ngay sau gói trước.
-            // Chỉ thêm một khoảng đệm ngắn nếu bộ phát đã bị hụt dữ liệu.
+            // Giữ đúng thứ tự các gói PCM và xếp nối tiếp, không trộn/gom lại dữ liệu.
+            // Tăng đệm đầu câu một chút; nếu hàng đợi bị hụt thì chỉ chèn khoảng nghỉ rất ngắn,
+            // tránh tự tạo khoảng ngắt 55 ms sau mỗi lần lịch phát bị trễ.
+            const initialBufferSeconds = 0.12;
+            const refillGapSeconds = 0.015;
             const startAt = hasScheduledAudioAhead
                 ? liveNextPlaybackTime
-                : now + (liveOutputActive ? 0.055 : 0.095);
+                : now + (liveOutputActive ? refillGapSeconds : initialBufferSeconds);
 
             liveNextPlaybackTime = startAt + buffer.duration;
             liveAudioSources.add(source);
