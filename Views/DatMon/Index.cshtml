@@ -1703,15 +1703,6 @@
     let liveToolBusy = false;
     let liveNextPlaybackTime = 0;
     let liveAudioSources = new Set();
-    // Bộ đệm phát âm thanh Live: gom các gói PCM nhỏ để tránh hở tiếng khi mạng dao động.
-    let livePendingAudioChunks = [];
-    let livePendingAudioSamples = 0;
-    let livePendingAudioSampleRate = 24000;
-    let liveAudioFlushTimer = null;
-    const LIVE_AUDIO_BATCH_TARGET_MS = 70;
-    const LIVE_AUDIO_BATCH_MAX_WAIT_MS = 45;
-    const LIVE_AUDIO_INITIAL_BUFFER_MS = 120;
-    const LIVE_AUDIO_RECOVERY_BUFFER_MS = 75;
     let liveCurrentUserTranscript = '';
     let liveCurrentAssistantTranscript = '';
     let liveTurnPlaybackTimer = null;
@@ -2056,8 +2047,6 @@
         }
 
         if (content.turnComplete && !liveToolBusy) {
-            // Flush phần PCM cuối cùng trước khi tính thời gian phát xong lượt trả lời.
-            flushGeminiLiveAudioQueue();
             const waitMs = liveAudioContext
                 ? Math.max(0, (liveNextPlaybackTime - liveAudioContext.currentTime) * 1000)
                 : 0;
@@ -2087,105 +2076,55 @@
         try {
             const match = String(mimeType || '').match(/rate=(\d+)/i);
             const sampleRate = match ? Number(match[1]) : 24000;
-            if (!Number.isFinite(sampleRate) || sampleRate < 3000 || sampleRate > 384000) {
+            if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 96000) {
                 console.warn('[GEMINI LIVE AUDIO] Sample rate không hợp lệ:', mimeType);
                 return;
             }
 
             const binary = atob(base64Audio);
+            // PCM16 luôn gồm các cặp byte; bỏ byte lẻ nếu payload bị cắt bất thường.
             const sampleCount = Math.floor(binary.length / 2);
             if (!sampleCount) return;
 
-            // Hủy timer hoàn tất lượt cũ nếu audio mới tiếp tục đến.
+            // Nếu một phản hồi mới bắt đầu khi timer của phản hồi trước còn chờ,
+            // hủy timer cũ để nó không chuyển robot về trạng thái nghe giữa câu.
             clearTimeout(liveTurnPlaybackTimer);
             liveTurnPlaybackTimer = null;
 
-            // Nếu sample rate thay đổi giữa phiên, phát hết hàng đợi cũ trước.
-            if (livePendingAudioSamples > 0 && livePendingAudioSampleRate !== sampleRate) {
-                flushGeminiLiveAudioQueue();
-            }
-            livePendingAudioSampleRate = sampleRate;
-
-            const samples = new Float32Array(sampleCount);
+            const buffer = liveAudioContext.createBuffer(1, sampleCount, sampleRate);
+            const channel = buffer.getChannelData(0);
             for (let i = 0; i < sampleCount; i++) {
                 const value = (binary.charCodeAt(i * 2) & 0xff) |
                     ((binary.charCodeAt(i * 2 + 1) & 0xff) << 8);
                 const signed = value >= 0x8000 ? value - 0x10000 : value;
-                samples[i] = signed / (signed < 0 ? 0x8000 : 0x7FFF);
+                channel[i] = signed / (signed < 0 ? 0x8000 : 0x7FFF);
             }
-
-            livePendingAudioChunks.push(samples);
-            livePendingAudioSamples += samples.length;
-            liveMicMuted = true;
-            setRobotPose('speaking', 'Bé Phin AI đang trả lời...');
-
-            const batchTarget = Math.ceil(sampleRate * LIVE_AUDIO_BATCH_TARGET_MS / 1000);
-            if (livePendingAudioSamples >= batchTarget) {
-                flushGeminiLiveAudioQueue();
-            } else if (!liveAudioFlushTimer) {
-                liveAudioFlushTimer = setTimeout(() => {
-                    liveAudioFlushTimer = null;
-                    flushGeminiLiveAudioQueue();
-                }, LIVE_AUDIO_BATCH_MAX_WAIT_MS);
-            }
-        } catch (err) {
-            console.error('[GEMINI LIVE AUDIO DECODE ERROR]', err);
-        }
-    }
-
-    function flushGeminiLiveAudioQueue() {
-        if (liveAudioFlushTimer) {
-            clearTimeout(liveAudioFlushTimer);
-            liveAudioFlushTimer = null;
-        }
-        if (!liveAudioContext || livePendingAudioSamples <= 0 || livePendingAudioChunks.length === 0) return;
-
-        const sampleRate = livePendingAudioSampleRate || 24000;
-        const totalSamples = livePendingAudioSamples;
-        const mergedSamples = new Float32Array(totalSamples);
-        let writeOffset = 0;
-        for (const chunk of livePendingAudioChunks) {
-            mergedSamples.set(chunk, writeOffset);
-            writeOffset += chunk.length;
-        }
-        livePendingAudioChunks = [];
-        livePendingAudioSamples = 0;
-
-        try {
-            const buffer = liveAudioContext.createBuffer(1, mergedSamples.length, sampleRate);
-            buffer.getChannelData(0).set(mergedSamples);
 
             const source = liveAudioContext.createBufferSource();
             source.buffer = buffer;
             source.connect(liveAudioContext.destination);
 
             const now = liveAudioContext.currentTime;
-            const hasQueuedAudio = liveNextPlaybackTime > now + 0.02;
-            const safetyBuffer = hasQueuedAudio
-                ? 0.02
-                : (liveOutputActive ? LIVE_AUDIO_RECOVERY_BUFFER_MS : LIVE_AUDIO_INITIAL_BUFFER_MS) / 1000;
-            const startAt = Math.max(now + safetyBuffer, liveNextPlaybackTime || 0);
+            const hasScheduledAudioAhead = liveOutputActive && liveNextPlaybackTime > now;
+            // Không gom/đợi từng đợt PCM. Gói mới được xếp ngay sau gói trước.
+            // Chỉ thêm một khoảng đệm ngắn nếu bộ phát đã bị hụt dữ liệu.
+            const startAt = hasScheduledAudioAhead
+                ? liveNextPlaybackTime
+                : now + (liveOutputActive ? 0.055 : 0.095);
 
             liveNextPlaybackTime = startAt + buffer.duration;
             liveAudioSources.add(source);
             source.onended = () => liveAudioSources.delete(source);
             liveOutputActive = true;
             liveMicMuted = true;
+            setRobotPose('speaking', 'Bé Phin AI đang trả lời...');
             source.start(startAt);
         } catch (err) {
             console.error('[GEMINI LIVE AUDIO PLAYBACK ERROR]', err);
-            livePendingAudioChunks = [];
-            livePendingAudioSamples = 0;
         }
     }
 
     function stopGeminiLivePlayback() {
-        if (liveAudioFlushTimer) {
-            clearTimeout(liveAudioFlushTimer);
-            liveAudioFlushTimer = null;
-        }
-        livePendingAudioChunks = [];
-        livePendingAudioSamples = 0;
         for (const source of liveAudioSources) {
             try { source.stop(); } catch {}
         }
