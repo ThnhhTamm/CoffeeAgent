@@ -405,6 +405,15 @@ namespace CoffeeAgent.Controllers
             return 1;
         }
 
+        private static bool IsExplicitOrderIntent(string normalizedText)
+        {
+            if (string.IsNullOrWhiteSpace(normalizedText)) return false;
+            // Chỉ coi là gọi món khi có động từ/yêu cầu đặt món rõ ràng; tránh biến câu hỏi
+            // tư vấn/tra cứu như "có bạc xỉu không" thành đơn hàng.
+            return Regex.IsMatch(normalizedText,
+                @"\b(dat|lay|cho minh|cho toi|minh muon|toi muon|goi (?!y)|them|mua|order)\b");
+        }
+
         private static List<PendingOrderItem> ExtractOrderedItems(string userText, List<SanPham> allProducts)
         {
             var results = new List<PendingOrderItem>();
@@ -583,15 +592,12 @@ namespace CoffeeAgent.Controllers
             return null;
         }
 
-        private async Task<string?> SynthesizeTtsBase64Async(string text)
+        private Task<string?> SynthesizeTtsBase64Async(string text)
         {
-            // Dùng cùng bộ tổng hợp TTS đang được endpoint Speak sử dụng.
-            // Hàm này trả MP3 hoặc WAV dưới dạng Base64 để giao diện phát trực tiếp.
-            var audioBytes = await SynthesizeTtsWavBytesAsync(text);
-            if (audioBytes == null || audioBytes.Length == 0)
-                return null;
-
-            return Convert.ToBase64String(audioBytes);
+            // Không gọi dịch vụ TTS bên ngoài trong request hội thoại: dịch vụ này có thể
+            // làm mỗi lượt trả lời chậm thêm vài giây. Giao diện đã có speechSynthesis
+            // của trình duyệt để đọc câu trả lời. Endpoint Speak vẫn được giữ riêng.
+            return Task.FromResult<string?>(null);
         }
 
         private static List<int> ReadSuggestedProductIds(JsonNode? node, int maxCount = 3)
@@ -1132,9 +1138,8 @@ string totalText = total > 0
 
             if (!isQuestionOrSuggest && !isModificationOrContext && pendingDraft == null)
             {
-               var extractedItems = ExtractOrderedItems(msg, sanPhams);
-bool seemsMultiItem = Regex.Matches(normMsg, @"\b(\d+|mot|hai|ba|bon|nam|ly|coc|tach|phan|suat|va|voi|them|kem)\b").Count >= 2;
-if (extractedItems.Count > 0 && !(seemsMultiItem && extractedItems.Count < 2))
+                var extractedItems = ExtractOrderedItems(msg, sanPhams);
+                if (extractedItems.Count > 0 && IsExplicitOrderIntent(normMsg))
                 {
                     AppendSessionTurn(maBan, "user", msg);
                     var fastExec = await TaoDonChoXacNhanNhieuMonAsync(extractedItems, maBan, mergeWithExisting: false);
@@ -1678,6 +1683,37 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                         action = "NONE",
                         shouldListenNext = existingDraft != null,
                         suggestedItems = Array.Empty<object>()
+                    });
+                }
+
+                // Ưu tiên xử lý gọi món theo thực đơn khi transcript đã có món khớp và
+                // khách dùng câu lệnh đặt món rõ ràng. Không phụ thuộc hoàn toàn vào nhãn
+                // tool do mô hình trả về (đôi khi mô hình trả chat dù khách đang gọi món).
+                var deterministicOrderItems = ExtractOrderedItems(transcript, sanPhams);
+                bool isExplicitEditOfExistingDraft = existingDraft != null &&
+                    Regex.IsMatch(normalizedTranscript, @"\b(doi|sua|thay|chuyen|bo|xoa|huy)\b");
+                if (deterministicOrderItems.Count > 0 && IsExplicitOrderIntent(normalizedTranscript) &&
+                    !isExplicitEditOfExistingDraft &&
+                    (toolName == "them_mon_vao_ban" || toolName == "chat" || toolName == "goi_y_mon" || toolName == "tra_cuu_thuc_don"))
+                {
+                    AppendSessionTurn(resolvedMaBan, "user", transcript);
+                    string deterministicMode = existingDraft == null ? "replace" : "append";
+                    var deterministicExec = await CapNhatDonNhapTheoCheDoAsync(
+                        resolvedMaBan, deterministicOrderItems, deterministicMode, existingDraft);
+                    string deterministicReply = BuildVoiceToolReply(deterministicExec.Action, deterministicExec.Result, tenBan);
+                    AppendSessionTurn(resolvedMaBan, "assistant", deterministicReply);
+                    JsonNode? deterministicPending = deterministicExec.Action == "ORDER_CONFIRMATION_REQUIRED"
+                        ? JsonNode.Parse(JsonSerializer.Serialize(deterministicExec.Result))
+                        : null;
+                    return Ok(new
+                    {
+                        transcript,
+                        reply = deterministicReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(deterministicReply),
+                        action = deterministicExec.Action,
+                        shouldListenNext = deterministicExec.Action == "ORDER_CONFIRMATION_REQUIRED",
+                        suggestedItems = Array.Empty<object>(),
+                        pendingOrder = deterministicPending
                     });
                 }
 
