@@ -107,21 +107,26 @@ namespace CoffeeAgent.Controllers
 
         private string GetGeminiLiveModel()
         {
+            // gemini-live-1 hiện được tài liệu Gemini hỗ trợ với ephemeral auth tokens
+            // trên BidiGenerateContent. Không tự chọn các model Live khác khi chưa xác minh.
             string configuredLive = (_config["Gemini:LiveModel"] ?? "").Trim();
-            if (string.IsNullOrWhiteSpace(configuredLive))
-                return "models/gemini-3.8-live";
-
             configuredLive = configuredLive.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
-                ? configuredLive
-                : "models/" + configuredLive;
+                ? configuredLive.Substring("models/".Length)
+                : configuredLive;
 
-            if (configuredLive.Contains("gemini-2.5", StringComparison.OrdinalIgnoreCase))
-            {
-                _logger.LogWarning("Gemini:LiveModel đang dùng model Gemini 2.5 cũ. Tự chuyển sang models/gemini-3.8-live.");
-                return "models/gemini-3.8-live";
-            }
+            if (string.IsNullOrWhiteSpace(configuredLive))
+                return "models/gemini-live-1";
 
-            return configuredLive;
+            if (string.Equals(configuredLive, "gemini-live-1", StringComparison.OrdinalIgnoreCase))
+                return "models/gemini-live-1";
+
+            if (string.Equals(configuredLive, "gemini-4-live", StringComparison.OrdinalIgnoreCase))
+                return "models/gemini-4-live";
+
+            _logger.LogWarning(
+                "Gemini:LiveModel {Model} chưa được bật trong cấu hình ephemeral-token của ứng dụng. Sử dụng models/gemini-live-1.",
+                configuredLive);
+            return "models/gemini-live-1";
         }
 
         private async Task<(bool IsValid, Ban? Ban, string ErrorMessage)> ValidateTableQrAccessAsync(
@@ -766,6 +771,7 @@ string totalText = total > 0
                 new JsonObject
                 {
                     ["name"] = "tra_cuu_thuc_don",
+                    ["behavior"] = "BLOCKING",
                     ["description"] = "Tra cứu món đang bán, giá, danh mục hoặc tình trạng đơn hàng của bàn hiện tại.",
                     ["parameters"] = new JsonObject
                     {
@@ -780,6 +786,7 @@ string totalText = total > 0
                 new JsonObject
                 {
                     ["name"] = "goi_y_mon",
+                    ["behavior"] = "BLOCKING",
                     ["description"] = "Gợi ý đồ uống, bánh hoặc combo dựa trên ngân sách và khẩu vị khách.",
                     ["parameters"] = new JsonObject
                     {
@@ -794,6 +801,7 @@ string totalText = total > 0
                 new JsonObject
                 {
                     ["name"] = "them_mon_vao_ban",
+                    ["behavior"] = "BLOCKING",
                     ["description"] = "Tạo hoặc cập nhật đơn nháp. Chỉ dùng che_do=confirm khi khách xác nhận rõ ràng đơn nháp hiện tại.",
                     ["parameters"] = new JsonObject
                     {
@@ -830,6 +838,7 @@ string totalText = total > 0
                 new JsonObject
                 {
                     ["name"] = "sua_mon_da_dat",
+                    ["behavior"] = "BLOCKING",
                     ["description"] = "Đổi size (S, M, L) hoặc ghi chú đường/đá của món ĐÃ ĐẶT xuống quầy (chỉ khi đơn nháp trống và món vẫn đang ở trạng thái chờ pha chế).",
                     ["parameters"] = new JsonObject
                     {
@@ -845,6 +854,7 @@ string totalText = total > 0
                 new JsonObject
                 {
                     ["name"] = "goi_nhan_vien",
+                    ["behavior"] = "BLOCKING",
                     ["description"] = "Gửi yêu cầu để nhân viên phục vụ đến bàn hỗ trợ khách.",
                     ["parameters"] = new JsonObject
                     {
@@ -858,6 +868,7 @@ string totalText = total > 0
                 new JsonObject
                 {
                     ["name"] = "yeu_cau_thanh_toan",
+                    ["behavior"] = "BLOCKING",
                     ["description"] = "Gửi yêu cầu thanh toán đến thu ngân cho bàn hiện tại.",
                     ["parameters"] = new JsonObject
                     {
@@ -876,29 +887,377 @@ string totalText = total > 0
             };
         }
 
-        [HttpPost]
-        public IActionResult CapTokenLive([FromBody] LiveTokenRequest? req)
+        private static JsonArray BuildGeminiLiveToolsDeclaration()
         {
-            _logger.LogInformation("Blocked Gemini Live token request because Live is disabled.");
-            return StatusCode(StatusCodes.Status410Gone, new
+            var tools = BuildGeminiToolsDeclaration();
+            var declarations = tools[0]?["functionDeclarations"] as JsonArray;
+            if (declarations == null) return tools;
+
+            declarations.Add(new JsonObject
             {
-                success = false,
-                fallback = true,
-                liveEnabled = false,
-                message = "Gemini Live đã được tắt. Vui lòng sử dụng luồng giọng nói và tin nhắn thông thường."
+                ["name"] = "xac_nhan_don_hang",
+                ["behavior"] = "BLOCKING",
+                ["description"] = "Chốt đơn nháp hiện tại và gửi các món xuống quầy pha chế. Chỉ gọi khi khách xác nhận rõ ràng.",
+                ["parameters"] = new JsonObject { ["type"] = "OBJECT", ["properties"] = new JsonObject() }
             });
+            declarations.Add(new JsonObject
+            {
+                ["name"] = "huy_don_nhap",
+                ["behavior"] = "BLOCKING",
+                ["description"] = "Hủy toàn bộ đơn nháp hiện tại khi khách yêu cầu hủy rõ ràng.",
+                ["parameters"] = new JsonObject { ["type"] = "OBJECT", ["properties"] = new JsonObject() }
+            });
+            return tools;
         }
 
         [HttpPost]
-        public IActionResult ThucThiCongCuLive([FromBody] LiveToolExecutionRequest? req)
+        public async Task<IActionResult> CapTokenLive([FromBody] LiveTokenRequest? req)
         {
-            _logger.LogInformation("Blocked Gemini Live tool request because Live is disabled.");
-            return StatusCode(StatusCodes.Status410Gone, new
+            if (req == null)
+                return BadRequest(new { success = false, message = "Thiếu thông tin bàn." });
+
+            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, message = auth.ErrorMessage });
+
+            string apiKey = (_config["Gemini:ApiKey"] ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Contains("DÁN_GEMINI", StringComparison.OrdinalIgnoreCase))
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new
+                {
+                    success = false,
+                    errorCode = "API_KEY_MISSING",
+                    message = "Máy chủ chưa cấu hình Gemini API Key."
+                });
+
+            try
             {
-                success = false,
-                liveEnabled = false,
-                message = "Gemini Live đã được tắt. Hãy sử dụng API trợ lý thông thường."
-            });
+                var products = await GetCachedMenuAsync();
+                var activeDraft = await GetActivePendingOrderForTableAsync(auth.Ban.MaBan);
+                string tableContext = BuildSessionContextSummary(auth.Ban.MaBan, products, activeDraft);
+                string menu = string.Join("\n", products.Select(p =>
+                    $"{p.MaSanPham}|{p.TenSanPham}|{p.DanhMuc?.TenDanhMuc}|{(LaMonAn(p) ? "Đồ ăn/bánh" : "Đồ uống")}|{p.DonGia:0}đ"));
+                var customVocabulary = new JsonArray();
+                foreach (string phrase in products.Select(p => p.TenSanPham)
+                    .Concat(new[] { "bạc xỉu", "trà sữa", "trà đào", "trà vải", "cà phê", "cappuccino", "matcha", "trân châu", "ít đường", "ít đá", "không đường", "size S", "size M", "size L" })
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(100))
+                {
+                    customVocabulary.Add(phrase);
+                }
+
+                string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
+Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện, câu trả lời ngắn gọn.
+THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping.
+Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn M cho đồ uống; món ăn/bánh không có size.
+Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
+Khi khách thêm món vào đơn nháp, dùng che_do=append. Khi gọi món lần đầu, dùng replace. Khi sửa đơn nháp, dùng update hoặc remove phù hợp.
+Sau khi công cụ tạo đơn nháp thành công, đọc lại món và tổng tiền rồi hỏi khách xác nhận. Không tự chốt đơn.
+Chỉ gọi xac_nhan_don_hang khi khách nói rõ đồng ý/chốt/gửi đơn/đúng. Chỉ gọi huy_don_nhap khi khách yêu cầu hủy rõ ràng.
+Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Không bịa dữ liệu.
+Chỉ nói rằng thao tác đã thành công sau khi nhận kết quả công cụ thành công.
+
+NGỮ CẢNH BÀN:
+{tableContext}
+
+THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
+{menu}";
+
+                string model = GetGeminiLiveModel();
+                var setup = new JsonObject
+                {
+                    ["model"] = model,
+                    ["generationConfig"] = new JsonObject
+                    {
+                        ["responseModalities"] = new JsonArray("AUDIO"),
+                        ["temperature"] = 0.2,
+                        ["maxOutputTokens"] = 256,
+                        ["speechConfig"] = new JsonObject
+                        {
+                            ["languageCode"] = "vi-VN",
+                            ["voiceConfig"] = new JsonObject
+                            {
+                                ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = "Aoede" }
+                            }
+                        }
+                    },
+                    ["realtimeInputConfig"] = new JsonObject
+                    {
+                        ["automaticActivityDetection"] = new JsonObject
+                        {
+                            ["startOfSpeechSensitivity"] = "START_SENSITIVITY_LOW",
+                            ["endOfSpeechSensitivity"] = "END_SENSITIVITY_HIGH",
+                            ["prefixPaddingMs"] = 200,
+                            ["silenceDurationMs"] = 450
+                        }
+                    },
+                    ["inputAudioTranscription"] = new JsonObject
+                    {
+                        ["languageCodes"] = new JsonArray("vi-VN"),
+                        ["customVocabulary"] = customVocabulary
+                    },
+                    ["outputAudioTranscription"] = new JsonObject(),
+                    ["tools"] = BuildGeminiLiveToolsDeclaration(),
+                    ["systemInstruction"] = new JsonObject
+                    {
+                        ["parts"] = new JsonArray(new JsonObject { ["text"] = systemPrompt })
+                    }
+                };
+
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                var tokenPayload = new JsonObject
+                {
+                    ["uses"] = 1,
+                    ["expireTime"] = now.AddMinutes(30).ToString("O", CultureInfo.InvariantCulture),
+                    ["newSessionExpireTime"] = now.AddMinutes(1).ToString("O", CultureInfo.InvariantCulture),
+                    ["bidiGenerateContentSetup"] = setup.DeepClone()
+                };
+
+                using var request = new HttpRequestMessage(HttpMethod.Post,
+                    "https://generativelanguage.googleapis.com/v1beta/auth_tokens");
+                request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+                request.Content = new StringContent(tokenPayload.ToJsonString(), Encoding.UTF8, "application/json");
+
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                using var response = await _httpClient.SendAsync(request, timeout.Token);
+                string body = await response.Content.ReadAsStringAsync(timeout.Token);
+                if (!response.IsSuccessStatusCode)
+                {
+                    string safeBody = body.Length > 1800 ? body[..1800] : body;
+                    _logger.LogError("Gemini Live token creation failed. HTTP={Status}; Model={Model}; Body={Body}",
+                        (int)response.StatusCode, model, safeBody);
+                    return StatusCode(StatusCodes.Status502BadGateway, new
+                    {
+                        success = false,
+                        errorCode = "LIVE_TOKEN_CREATION_FAILED",
+                        upstreamStatus = (int)response.StatusCode,
+                        message = "Chưa tạo được phiên giọng nói trực tiếp. Bạn có thể nhập tin nhắn hoặc thử lại."
+                    });
+                }
+
+                var tokenResponse = JsonNode.Parse(body);
+                string tokenName = tokenResponse?["name"]?.GetValue<string>() ?? "";
+                if (string.IsNullOrWhiteSpace(tokenName))
+                    throw new InvalidOperationException("Gemini không trả về tên ephemeral token.");
+
+                _logger.LogInformation("Gemini Live token created. Table={MaBan}; Model={Model}", auth.Ban.MaBan, model);
+                return Ok(new
+                {
+                    success = true,
+                    token = tokenName,
+                    model,
+                    setup
+                });
+            }
+            catch (TaskCanceledException ex)
+            {
+                _logger.LogWarning(ex, "Timed out while creating Gemini Live ephemeral token. Table={MaBan}", req.MaBan);
+                return StatusCode(StatusCodes.Status504GatewayTimeout, new
+                {
+                    success = false,
+                    errorCode = "LIVE_TOKEN_TIMEOUT",
+                    message = "Máy chủ đang khởi động hoặc Gemini phản hồi chậm. Bạn thử lại giúp mình nhé!"
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Unexpected error while creating Gemini Live token. Table={MaBan}", req.MaBan);
+                return StatusCode(StatusCodes.Status500InternalServerError, new
+                {
+                    success = false,
+                    errorCode = "LIVE_TOKEN_ERROR",
+                    message = "Chưa khởi tạo được phiên giọng nói. Bạn có thể nhập tin nhắn để gọi món."
+                });
+            }
+        }
+
+        [HttpPost]
+        public async Task<IActionResult> ThucThiCongCuLive([FromBody] LiveToolExecutionRequest? req)
+        {
+            if (req == null || string.IsNullOrWhiteSpace(req.ToolName))
+                return BadRequest(new { success = false, message = "Thiếu tên công cụ." });
+
+            var auth = await ValidateTableQrAccessAsync(req.MaBan, req.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, message = auth.ErrorMessage });
+
+            JsonObject args;
+            try
+            {
+                args = JsonNode.Parse(string.IsNullOrWhiteSpace(req.ArgsJson) ? "{}" : req.ArgsJson) as JsonObject
+                    ?? new JsonObject();
+            }
+            catch
+            {
+                return BadRequest(new { success = false, message = "Tham số công cụ không hợp lệ." });
+            }
+
+            try
+            {
+                var products = await GetCachedMenuAsync();
+                var suggestedItems = new List<object>();
+                object result;
+                string action;
+                string reply;
+                JsonNode? pendingOrder = null;
+
+                switch (req.ToolName.Trim())
+                {
+                    case "them_mon_vao_ban":
+                    {
+                        string mode = (args["che_do"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
+                        if (mode == "confirm")
+                        {
+                            var draftToConfirm = await GetActivePendingOrderForTableAsync(req.MaBan);
+                            if (draftToConfirm == null)
+                            {
+                                result = new { success = false, message = "Không tìm thấy đơn nháp để xác nhận." };
+                                action = "NONE";
+                            }
+                            else
+                            {
+                                IActionResult confirmResult = await ThucThiChotDonBanNhap(draftToConfirm, products, req.UserTranscript ?? "");
+                                var confirmObject = confirmResult as ObjectResult;
+                                var confirmNode = JsonSerializer.SerializeToNode(confirmObject?.Value);
+                                result = confirmObject?.Value ?? new { success = false, message = "Không lấy được kết quả chốt đơn." };
+                                action = confirmNode?["action"]?.GetValue<string>() ?? "NONE";
+                                reply = confirmNode?["reply"]?.GetValue<string>() ?? "Dạ mình chưa chốt được đơn, bạn thử lại giúp mình nhé!";
+                                bool confirmSuccess = confirmNode?["success"]?.GetValue<bool>() ?? ((confirmObject?.StatusCode ?? 200) < 400);
+                                JsonNode? remainingDraft = confirmSuccess ? null :
+                                    (confirmNode?["pendingOrder"]?.DeepClone() ?? JsonSerializer.SerializeToNode(new
+                                    {
+                                        token = draftToConfirm.Token,
+                                        items = draftToConfirm.Items.Select(i => new
+                                        {
+                                            maSanPham = i.MaSanPham,
+                                            tenSanPham = i.TenSanPham,
+                                            soLuong = i.SoLuong,
+                                            size = i.Size,
+                                            ghiChu = i.GhiChu
+                                        }).ToList(),
+                                        tongTienDuKien = draftToConfirm.TongTienDuKien
+                                    }));
+                                return Ok(new
+                                {
+                                    success = confirmSuccess,
+                                    action,
+                                    reply,
+                                    toolResult = result,
+                                    pendingOrder = remainingDraft,
+                                    suggestedItems
+                                });
+                            }
+                        }
+                        else
+                        {
+                            var items = ParseAiOrderItems(args["danh_sach_mon"] as JsonArray, products);
+                            var existing = await GetActivePendingOrderForTableAsync(req.MaBan);
+                            var exec = await CapNhatDonNhapTheoCheDoAsync(req.MaBan, items, mode, existing);
+                            result = exec.Result;
+                            action = exec.Action;
+                        }
+                        break;
+                    }
+                    case "xac_nhan_don_hang":
+                    {
+                        var draft = await GetActivePendingOrderForTableAsync(req.MaBan);
+                        if (draft == null)
+                        {
+                            result = new { success = false, message = "Không tìm thấy đơn nháp đang chờ xác nhận." };
+                            action = "NONE";
+                        }
+                        else
+                        {
+                            IActionResult confirmResult = await ThucThiChotDonBanNhap(draft, products, req.UserTranscript ?? "");
+                            var confirmObject = confirmResult as ObjectResult;
+                            var confirmNode = JsonSerializer.SerializeToNode(confirmObject?.Value);
+                            result = confirmObject?.Value ?? new { success = false, message = "Không lấy được kết quả chốt đơn." };
+                            action = confirmNode?["action"]?.GetValue<string>() ?? "NONE";
+                            reply = confirmNode?["reply"]?.GetValue<string>() ?? "Dạ mình chưa chốt được đơn, bạn thử lại giúp mình nhé!";
+                            bool confirmSuccess = confirmNode?["success"]?.GetValue<bool>() ?? ((confirmObject?.StatusCode ?? 200) < 400);
+                            JsonNode? remainingDraft = confirmSuccess ? null :
+                                (confirmNode?["pendingOrder"]?.DeepClone() ?? JsonSerializer.SerializeToNode(new
+                                {
+                                    token = draft.Token,
+                                    items = draft.Items.Select(i => new
+                                    {
+                                        maSanPham = i.MaSanPham,
+                                        tenSanPham = i.TenSanPham,
+                                        soLuong = i.SoLuong,
+                                        size = i.Size,
+                                        ghiChu = i.GhiChu
+                                    }).ToList(),
+                                    tongTienDuKien = draft.TongTienDuKien
+                                }));
+                            return Ok(new
+                            {
+                                success = confirmSuccess,
+                                action,
+                                reply,
+                                toolResult = result,
+                                pendingOrder = remainingDraft,
+                                suggestedItems
+                            });
+                        }
+                        break;
+                    }
+                    case "huy_don_nhap":
+                    {
+                        bool cleared = await ClearPendingOrdersForTableAsync(req.MaBan);
+                        result = new { success = cleared, message = cleared ? "Đã hủy đơn nháp." : "Không có đơn nháp để hủy." };
+                        action = "NONE";
+                        break;
+                    }
+                    case "tra_cuu_thuc_don":
+                        (result, action) = await ToolTraCuuThucDon(args, req.MaBan, products, suggestedItems);
+                        break;
+                    case "goi_y_mon":
+                        (result, action) = ToolGoiYMon(args, req.MaBan, products, suggestedItems);
+                        break;
+                    case "sua_mon_da_dat":
+                        (result, action) = await ToolSuaMonDaDat(args, req.MaBan);
+                        break;
+                    case "goi_nhan_vien":
+                        (result, action) = await ToolGoiNhanVien(args, req.MaBan);
+                        break;
+                    case "yeu_cau_thanh_toan":
+                        (result, action) = await ToolYeuCauThanhToan(args, req.MaBan);
+                        break;
+                    default:
+                        return BadRequest(new { success = false, message = "Công cụ này không được hỗ trợ." });
+                }
+
+                JsonNode resultNode = JsonSerializer.SerializeToNode(result) ?? new JsonObject();
+                bool success = resultNode["success"]?.GetValue<bool>() ?? true;
+                if (action == "ORDER_CONFIRMATION_REQUIRED")
+                    pendingOrder = resultNode.DeepClone();
+
+                if (string.IsNullOrWhiteSpace(req.UserTranscript) == false)
+                    AppendSessionTurn(req.MaBan, "user", req.UserTranscript.Trim());
+                reply = BuildVoiceToolReply(action, result, auth.Ban.TenBan);
+                AppendSessionTurn(req.MaBan, "assistant", reply);
+
+                return Ok(new
+                {
+                    success,
+                    action,
+                    reply,
+                    toolResult = result,
+                    pendingOrder,
+                    suggestedItems
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Gemini Live tool execution failed. Table={MaBan}; Tool={ToolName}", req.MaBan, req.ToolName);
+                return StatusCode(StatusCodes.Status500InternalServerError, new
+                {
+                    success = false,
+                    action = "NONE",
+                    reply = "Dạ mình gặp lỗi khi thực hiện thao tác. Bạn thử lại hoặc nhờ nhân viên hỗ trợ nhé!",
+                    message = "Không thực hiện được công cụ trên máy chủ."
+                });
+            }
         }
 
         // 1. Mở trang đặt món từ QR: /DatMon?maBan=2&token=...
@@ -1445,6 +1804,8 @@ string totalText = total > 0
                 });
             }
 
+            var voiceRequestTimer = System.Diagnostics.Stopwatch.StartNew();
+            int uploadedAudioBytes = 0;
             try
             {
                 byte[] audioBytes;
@@ -1452,6 +1813,7 @@ string totalText = total > 0
                 {
                     await audio.CopyToAsync(ms);
                     audioBytes = ms.ToArray();
+                    uploadedAudioBytes = audioBytes.Length;
                 }
 
                 if (!IsWavFile(audioBytes))
@@ -1549,6 +1911,9 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 };
 
                 var geminiResponse = await PostGeminiVoiceRequestAsync(model, apiKey, payload);
+                _logger.LogInformation(
+                    "Gemini WAV request completed. Table={MaBan}; Model={Model}; HttpStatus={HttpStatus}; AudioBytes={AudioBytes}; ElapsedMs={ElapsedMs}",
+                    resolvedMaBan, model, geminiResponse.StatusCode, uploadedAudioBytes, voiceRequestTimer.ElapsedMilliseconds);
                 string rawBody = geminiResponse.Body;
 
                 if (!geminiResponse.Success)
@@ -2095,7 +2460,10 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
             }
             catch (TaskCanceledException ex)
             {
-                _logger.LogWarning(ex, "Gemini voice request timed out. Model={Model}", model);
+                _logger.LogWarning(
+                    ex,
+                    "Gemini voice request timed out. Table={MaBan}; Model={Model}; AudioBytes={AudioBytes}; ElapsedMs={ElapsedMs}; HttpClientTimeoutSeconds={TimeoutSeconds}",
+                    resolvedMaBan, model, uploadedAudioBytes, voiceRequestTimer.ElapsedMilliseconds, _httpClient.Timeout.TotalSeconds);
                 string timeoutReply = "Dạ trợ lý đang phản hồi chậm. Bạn đợi một chút rồi thử nói lại giúp mình nhé!";
                 return Ok(new
                 {
