@@ -665,6 +665,36 @@ namespace CoffeeAgent.Controllers
                     : "Dạ, " + message;
             }
 
+            if (node?["hasActiveOrder"]?.GetValue<bool>() == false)
+                return "Dạ, bàn mình hiện chưa có đơn nào được gửi xuống quầy pha chế ạ.";
+
+            if (node?["hasActiveOrder"]?.GetValue<bool>() == true)
+            {
+                var orderItems = node["items"] as JsonArray;
+                var itemNames = orderItems?
+                    .Select(item =>
+                    {
+                        string name = item?["tenSanPham"]?.GetValue<string>() ?? "món";
+                        int quantity = item?["soLuong"]?.GetValue<int>() ?? 1;
+                        return $"{name} x{quantity}";
+                    })
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Take(4)
+                    .ToList() ?? new List<string>();
+
+                bool allReady = orderItems != null && orderItems.Count > 0 &&
+                    orderItems.All(item => string.Equals(
+                        item?["trangThai"]?.GetValue<string>(),
+                        "Đã hoàn thành & lên món",
+                        StringComparison.OrdinalIgnoreCase));
+                string statusText = allReady ? "đã hoàn thành và lên món" : "đang được quầy pha chế xử lý";
+                string itemsText = itemNames.Count > 0 ? string.Join(", ", itemNames) : "đơn hàng của mình";
+                return $"Dạ, {itemsText} hiện {statusText} ạ.";
+            }
+
+            if (!string.IsNullOrWhiteSpace(message))
+                return "Dạ, " + message;
+
             return action switch
             {
                 "ORDER_ADDED" => BuildOrderAddedReply(node, tenBan),
@@ -700,11 +730,11 @@ var viCulture = CultureInfo.GetCultureInfo("vi-VN");
         private static string BuildOrderConfirmationReply(JsonNode? node, string? tenBan = null)
         {
             var itemsArray = node?["items"]?.AsArray();
-decimal total = node?["tongTienDuKien"]?.GetValue<decimal>() ?? 0m;
-var viCulture = CultureInfo.GetCultureInfo("vi-VN");
-string totalText = total > 0
-    ? $", tổng tạm tính {total.ToString("N0", viCulture)}đ"
-    : "";
+            decimal total = node?["tongTienDuKien"]?.GetValue<decimal>() ?? 0m;
+            var viCulture = CultureInfo.GetCultureInfo("vi-VN");
+            string totalText = total > 0
+                ? $", tổng tạm tính {total.ToString("N0", viCulture)}đ"
+                : "";
 
             if (itemsArray != null && itemsArray.Count > 0)
             {
@@ -714,20 +744,39 @@ string totalText = total > 0
                     string itemName = it?["tenSanPham"]?.GetValue<string>() ?? "món";
                     string itemSize = it?["size"]?.GetValue<string>() ?? "";
                     string rawNote = it?["ghiChu"]?.GetValue<string>() ?? "";
+                    bool hasPearl = it?["coTranChau"]?.GetValue<bool>() ?? false;
 
                     string szTxt = string.IsNullOrWhiteSpace(itemSize) ? "" : $" size {itemSize}";
-
                     string customNote = rawNote
                         .Replace("Đường thường", "", StringComparison.OrdinalIgnoreCase)
                         .Replace("Đá thường", "", StringComparison.OrdinalIgnoreCase)
                         .Replace("Phục vụ ngay", "", StringComparison.OrdinalIgnoreCase)
                         .Trim(' ', ',');
+                    if (hasPearl && !customNote.Contains("trân châu", StringComparison.OrdinalIgnoreCase))
+                        customNote = string.IsNullOrWhiteSpace(customNote) ? "trân châu" : customNote + ", trân châu";
                     string noteTxt = string.IsNullOrWhiteSpace(customNote) ? "" : $" ({customNote})";
-
                     return $"{qty} {itemName}{szTxt}{noteTxt}";
                 });
 
-                return $"Dạ em lên giúp anh chị {string.Join(", ", summaryParts)}{totalText}. Anh chị chốt đơn này để em gửi xuống quầy pha chế luôn nhé!";
+                // Món đồ uống có size; món bánh/đồ ăn không có size trong dữ liệu đơn nháp.
+                var drinkItems = itemsArray
+                    .Where(it => !string.IsNullOrWhiteSpace(it?["size"]?.GetValue<string>()))
+                    .ToList();
+                bool hasFood = itemsArray.Any(it => string.IsNullOrWhiteSpace(it?["size"]?.GetValue<string>()));
+                bool hasDrink = drinkItems.Count > 0;
+                bool hasDrinkWithoutPearl = drinkItems.Any(it => !(it?["coTranChau"]?.GetValue<bool>() ?? false));
+
+                string followUp;
+                if (hasDrink && hasDrinkWithoutPearl && !hasFood)
+                    followUp = "Mình có muốn thêm trân châu hoặc gọi kèm bánh không ạ?";
+                else if (hasDrink && hasDrinkWithoutPearl && hasFood)
+                    followUp = "Mình có muốn thêm trân châu cho đồ uống không ạ?";
+                else if (hasDrink && !hasFood)
+                    followUp = "Mình có muốn gọi thêm bánh ăn kèm không ạ?";
+                else
+                    followUp = "Anh chị chốt đơn này để em gửi xuống quầy pha chế nhé?";
+
+                return $"Dạ em lên giúp anh chị {string.Join(", ", summaryParts)}{totalText}. {followUp}";
             }
 
             string name = node?["tenSanPham"]?.GetValue<string>() ?? "món bạn chọn";
@@ -735,7 +784,7 @@ string totalText = total > 0
             string size = node?["size"]?.GetValue<string>() ?? "";
             string sizeText = string.IsNullOrWhiteSpace(size) ? "" : $" size {size}";
 
-            return $"Dạ em lên giúp anh chị {quantity} {name}{sizeText}{totalText}. Anh chị chốt đơn này để em gửi xuống quầy pha chế luôn nhé!";
+            return $"Dạ em lên giúp anh chị {quantity} {name}{sizeText}{totalText}. Anh chị chốt đơn này để em gửi xuống quầy pha chế nhé!";
         }
 
         private static string BuildLiveSuggestedItemsReply(List<object> suggestedItems)
@@ -982,7 +1031,7 @@ THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPha
 Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn M cho đồ uống; món ăn/bánh không có size.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
 Khi khách thêm món vào đơn nháp, dùng che_do=append. Khi gọi món lần đầu, dùng replace. Khi sửa đơn nháp, dùng update hoặc remove phù hợp.
-Sau khi công cụ tạo đơn nháp thành công, đọc lại món và tổng tiền rồi hỏi khách xác nhận. Không tự chốt đơn.
+Sau khi công cụ tạo đơn nháp thành công, đọc lại món và tổng tiền. Nếu đơn có đồ uống chưa thêm trân châu và chưa có bánh, hỏi đúng một câu: “Mình có muốn thêm trân châu hoặc gọi kèm bánh không ạ?”. Nếu đơn đã có bánh nhưng đồ uống chưa có trân châu, chỉ hỏi có muốn thêm trân châu; nếu đồ uống đã có trân châu nhưng chưa có bánh, chỉ hỏi có muốn gọi kèm bánh. Nếu khách nói “không”, “không cần”, “thôi” ngay sau câu hỏi món kèm, hiểu là từ chối món thêm chứ KHÔNG phải hủy đơn; giữ nguyên đơn nháp và hỏi khách xác nhận chốt đơn. Chỉ hủy đơn khi khách nói rõ “hủy đơn”, “bỏ toàn bộ đơn” hoặc “không đặt nữa”. Nếu khách đồng ý thêm nhưng chưa nói rõ món nào, hỏi lại; không tự ý thêm món. Chỉ chốt đơn khi khách đồng ý rõ ràng.
 Chỉ gọi xac_nhan_don_hang khi khách nói rõ đồng ý/chốt/gửi đơn/đúng. Chỉ gọi huy_don_nhap khi khách yêu cầu hủy rõ ràng.
 KHI KHÁCH GỌI NHÂN VIÊN: Nếu khách nói gọi nhân viên, nhờ nhân viên, cần phục vụ, xin nước lọc/khăn giấy/ống hút/thìa/đũa hoặc cần hỗ trợ tại bàn, BẮT BUỘC gọi công cụ goi_nhan_vien. Điền noi_dung bằng đúng lý do khách vừa nói. Không chỉ trả lời bằng lời nói và không tự nhận đã gọi nếu chưa gọi công cụ.
 KHI KHÁCH YÊU CẦU THANH TOÁN: Nếu khách nói tính tiền, thanh toán, thanh toán giúp, lấy hóa đơn hoặc ra bill, BẮT BUỘC gọi công cụ yeu_cau_thanh_toan. Đây chỉ là gửi yêu cầu tới thu ngân, KHÔNG tự đánh dấu hóa đơn đã thanh toán. Không chỉ trả lời bằng lời nói.
@@ -1005,7 +1054,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     {
                         ["responseModalities"] = new JsonArray("AUDIO"),
                         ["temperature"] = 0.2,
-                        ["maxOutputTokens"] = 384,
+                        ["maxOutputTokens"] = 1024,
                         ["speechConfig"] = new JsonObject
                         {
                             ["languageCode"] = "vi-VN",
@@ -1129,8 +1178,33 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
             try
             {
                 _logger.LogInformation("Gemini Live tool received. Table={MaBan}; Tool={ToolName}", req.MaBan, req.ToolName);
-                var products = await GetCachedMenuAsync();
                 var suggestedItems = new List<object>();
+
+                string requestedTool = req.ToolName.Trim();
+                string orderQuery = !string.IsNullOrWhiteSpace(req.UserTranscript)
+                    ? req.UserTranscript.Trim()
+                    : (args["tu_khoa"]?.GetValue<string>() ?? string.Empty).Trim();
+                if (requestedTool == "tra_cuu_thuc_don" && IsOrderProgressLookup(orderQuery))
+                {
+                    var lookupArgs = args.DeepClone() as JsonObject ?? new JsonObject();
+                    if (string.IsNullOrWhiteSpace(lookupArgs["tu_khoa"]?.GetValue<string>()))
+                        lookupArgs["tu_khoa"] = orderQuery;
+                    var lookup = await ToolTraCuuThucDon(lookupArgs, req.MaBan, new List<SanPham>(), suggestedItems);
+                    string quickReply = BuildVoiceToolReply(lookup.Action, lookup.Result, auth.Ban.TenBan);
+                    AppendSessionTurn(req.MaBan, "user", orderQuery);
+                    AppendSessionTurn(req.MaBan, "assistant", quickReply);
+                    return Ok(new
+                    {
+                        success = true,
+                        action = lookup.Action,
+                        reply = quickReply,
+                        toolResult = lookup.Result,
+                        pendingOrder = (object?)null,
+                        suggestedItems
+                    });
+                }
+
+                var products = await GetCachedMenuAsync();
                 object result;
                 string action;
                 string reply;
@@ -1493,6 +1567,27 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
             var ban = auth.Ban;
             int maBan = ban.MaBan;
             string tenBanHienThi = ban.TenBan;
+
+            if (IsOrderProgressLookup(msg))
+            {
+                var lookup = await ToolTraCuuThucDon(
+                    new JsonObject { ["tu_khoa"] = msg },
+                    maBan,
+                    new List<SanPham>(),
+                    new List<object>());
+                string quickReply = BuildVoiceToolReply(lookup.Action, lookup.Result, tenBanHienThi);
+                AppendSessionTurn(maBan, "user", msg);
+                AppendSessionTurn(maBan, "assistant", quickReply);
+                return Ok(new
+                {
+                    transcript = msg,
+                    reply = quickReply,
+                    audioBase64 = (string?)null,
+                    action = lookup.Action,
+                    shouldListenNext = false,
+                    suggestedItems = Array.Empty<object>()
+                });
+            }
 
             var sanPhams = await GetCachedMenuAsync();
             var pendingDraft = await GetActivePendingOrderForTableAsync(maBan);
@@ -2581,7 +2676,7 @@ Bạn có các công cụ nghiệp vụ sau để phục vụ khách từ đầu
 
 Quy tắc giao tiếp:
 - Tận dụng NGỮ CẢNH PHIÊN BÀN để hiểu câu nối tiếp ('lấy món thứ 2', 'thêm 1 ly nữa', 'đổi sang size L ít đá', 'kèm thêm bánh').
-- Chủ động gợi ý nhẹ bánh dùng kèm hoặc nâng size khi phù hợp, không ép buộc.
+- Sau khi khách thêm đồ uống vào đơn nháp, chủ động hỏi ngắn gọn khách có muốn thêm trân châu hoặc bánh ăn kèm không; nếu đơn đã có bánh thì chỉ hỏi về trân châu, nếu đồ uống đã có trân châu thì chỉ hỏi về bánh. Không hỏi lặp lại khi đơn đã có cả hai. Nếu khách nói không/không cần/thôi ngay sau câu hỏi này, hiểu là từ chối món kèm chứ không hủy đơn; giữ đơn nháp và hỏi xác nhận chốt đơn. Chỉ hủy khi khách yêu cầu hủy rõ ràng.
 - Trả lời tiếng Việt ấm áp, súc tích (1-3 câu), không dùng ký tự markdown (*, #, `).
 
 NGỮ CẢNH PHIÊN BÀN:
@@ -2972,15 +3067,25 @@ THỰC ĐƠN ĐANG BÁN:
             string kw = NormalizeProductText(args["tu_khoa"]?.GetValue<string>() ?? "");
             decimal maxPrice = args["gia_toi_da"]?.GetValue<decimal>() ?? 0m;
 
-            if (kw.Contains("don hang") || kw.Contains("pha che") || kw.Contains("xong chua") || kw.Contains("trang thai"))
+            if (IsOrderProgressLookup(kw))
             {
                 var hoaDon = await _context.HoaDons
                     .AsNoTracking()
-                    .Include(h => h.ChiTietHoaDons!)
-                    .ThenInclude(c => c.SanPham)
-                    .FirstOrDefaultAsync(h => h.MaBan == maBan && h.TrangThai == "DangPhucVu");
+                    .Where(h => h.MaBan == maBan && h.TrangThai == "DangPhucVu")
+                    .OrderByDescending(h => h.NgayTao)
+                    .Select(h => new
+                    {
+                        h.TongTien,
+                        Items = h.ChiTietHoaDons!.Select(c => new
+                        {
+                            tenSanPham = c.SanPham != null ? c.SanPham.TenSanPham : "Món",
+                            soLuong = c.SoLuong,
+                            trangThai = c.TrangThaiMon == "DaLenMon" ? "Đã hoàn thành & lên món" : "Đang pha chế"
+                        }).ToList()
+                    })
+                    .FirstOrDefaultAsync();
 
-                if (hoaDon == null || hoaDon.ChiTietHoaDons == null || !hoaDon.ChiTietHoaDons.Any())
+                if (hoaDon == null || hoaDon.Items == null || hoaDon.Items.Count == 0)
                 {
                     return (new
                     {
@@ -2989,18 +3094,11 @@ THỰC ĐƠN ĐANG BÁN:
                     }, "NONE");
                 }
 
-                var orderItems = hoaDon.ChiTietHoaDons.Select(c => new
-                {
-                    tenSanPham = c.SanPham?.TenSanPham ?? "Món",
-                    soLuong = c.SoLuong,
-                    trangThai = c.TrangThaiMon == "DaLenMon" ? "Đã hoàn thành & lên món" : "Đang pha chế"
-                }).ToList();
-
                 return (new
                 {
                     hasActiveOrder = true,
                     tongTien = hoaDon.TongTien,
-                    items = orderItems
+                    items = hoaDon.Items
                 }, "NONE");
             }
 
@@ -3268,6 +3366,35 @@ THỰC ĐƠN ĐANG BÁN:
             }
 
             return Regex.Replace(builder.ToString(), @"\s+", " ").Trim();
+        }
+
+        private static bool IsOrderProgressLookup(string? text)
+        {
+            string normalized = NormalizeProductText(text);
+            if (string.IsNullOrWhiteSpace(normalized)) return false;
+
+            bool mentionsOrder = normalized.Contains("don hang") ||
+                                 normalized.Contains("don cua") ||
+                                 normalized.Contains("don minh") ||
+                                 normalized.Contains("don toi") ||
+                                 normalized.Contains("don ban") ||
+                                 Regex.IsMatch(normalized, @"\bdon\b");
+            bool asksProgress = normalized.Contains("tien do") ||
+                                normalized.Contains("trang thai") ||
+                                normalized.Contains("pha che") ||
+                                normalized.Contains("xong chua") ||
+                                normalized.Contains("toi dau") ||
+                                normalized.Contains("den dau") ||
+                                normalized.Contains("bao gio") ||
+                                normalized.Contains("khi nao") ||
+                                normalized.Contains("bao lau") ||
+                                normalized.Contains("the nao") ||
+                                normalized.Contains("kiem tra") ||
+                                normalized.Contains("tra cuu") ||
+                                normalized.Contains("xem") ||
+                                normalized.Contains("tim");
+
+            return mentionsOrder && asksProgress;
         }
 
         private async Task<(object Result, string Action)> TaoDonChoXacNhanNhieuMonAsync(
