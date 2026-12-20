@@ -1694,10 +1694,12 @@
     let liveLastAssistantTextChunk = '';
     let liveLastUserTranscriptChunk = '';
     let liveMicStream = null;
+    let liveMicTrack = null;
     let liveAudioContext = null;
     let liveMicSource = null;
     let liveMicProcessor = null;
     let liveSilentGain = null;
+    let liveAudioLifecycleHandlersBound = false;
     let liveMicMuted = false;
     let liveSpeechActive = false;
     let liveSpeechFrames = 0;
@@ -1934,44 +1936,209 @@
         }
     }
 
+    function bindLiveAudioLifecycleHandlers() {
+        if (liveAudioLifecycleHandlersBound) return;
+        liveAudioLifecycleHandlersBound = true;
+
+        const resumeAfterReturn = () => {
+            if (document.visibilityState === 'hidden' || !liveSessionActive || !liveMicEnabled || !liveAudioContext) return;
+            if (liveAudioContext.state !== 'running') {
+                liveAudioContext.resume().catch((err) => {
+                    console.warn('[GEMINI LIVE AUDIO RESUME]', err);
+                    // Một số trình duyệt di động chỉ cho resume sau thao tác chạm của người dùng.
+                });
+            }
+        };
+
+        document.addEventListener('visibilitychange', resumeAfterReturn, { passive: true });
+        window.addEventListener('pageshow', resumeAfterReturn, { passive: true });
+        window.addEventListener('focus', resumeAfterReturn, { passive: true });
+    }
+
     async function prepareGeminiLiveAudio() {
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
         if (!AudioContextClass) throw new Error('Trình duyệt không hỗ trợ AudioContext.');
 
         if (!liveAudioContext) {
-            liveAudioContext = new AudioContextClass({ latencyHint: 'interactive' });
+            try {
+                liveAudioContext = new AudioContextClass({ latencyHint: 'interactive' });
+            } catch {
+                // Fallback cho các phiên bản WebKit cũ không nhận AudioContext options.
+                liveAudioContext = new AudioContextClass();
+            }
             liveNextPlaybackTime = 0;
             liveCurrentUserTranscript = '';
             liveCurrentAssistantTranscript = '';
             liveLastUserTranscriptChunk = '';
             liveOutputActive = false;
         }
+        bindLiveAudioLifecycleHandlers();
         if (liveAudioContext.state !== 'running') {
             await liveAudioContext.resume();
         }
         if (liveAudioContext.state !== 'running') {
-            throw new Error('Trình duyệt chưa kích hoạt được âm thanh.');
+            throw new Error('Trình duyệt chưa kích hoạt được âm thanh. Hãy chạm lại nút Bé Phin AI.');
+        }
+    }
+
+    async function getCompatibleMicrophoneStream() {
+        const preferredConstraints = {
+            channelCount: { ideal: 1 },
+            echoCancellation: { ideal: true },
+            noiseSuppression: { ideal: true },
+            autoGainControl: { ideal: true }
+        };
+        try {
+            return await navigator.mediaDevices.getUserMedia({ audio: preferredConstraints });
+        } catch (err) {
+            const canRetryWithBasicAudio = err?.name === 'OverconstrainedError' ||
+                err?.name === 'ConstraintNotSatisfiedError' || err?.name === 'NotSupportedError' ||
+                err instanceof TypeError;
+            if (!canRetryWithBasicAudio) throw err;
+            console.warn('[MIC] Thiết bị không hỗ trợ một số audio constraints; thử cấu hình mặc định.', err);
+            return await navigator.mediaDevices.getUserMedia({ audio: true });
         }
     }
 
     async function prepareGeminiLiveMic() {
         await prepareGeminiLiveAudio();
-        if (!liveMicStream) {
-            liveMicStream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    channelCount: 1,
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true
-                }
-            });
+        const currentTrack = liveMicStream?.getAudioTracks?.()[0];
+        if (liveMicStream && currentTrack && currentTrack.readyState === 'live') {
+            liveMicTrack = currentTrack;
+            return;
         }
+
+        // Ưu tiên cấu hình tương thích, tự chuyển về audio:true nếu thiết bị không hỗ trợ constraint.
+        liveMicStream = await getCompatibleMicrophoneStream();
+
+        liveMicTrack = liveMicStream?.getAudioTracks?.()[0] || null;
+        if (!liveMicTrack || liveMicTrack.readyState !== 'live') {
+            liveMicStream?.getTracks?.().forEach(track => track.stop());
+            liveMicStream = null;
+            liveMicTrack = null;
+            throw new Error('Không tìm thấy luồng micro đang hoạt động. Hãy kiểm tra quyền truy cập micro của trình duyệt.');
+        }
+
+        liveMicTrack.addEventListener?.('ended', () => {
+            if (liveMicTrack !== liveMicStream?.getAudioTracks?.()[0] || !liveSessionActive || !liveMicEnabled) return;
+            liveMicEnabled = false;
+            liveMicMuted = true;
+            disposeLiveMicProcessor();
+            if (liveMicSource) {
+                try { liveMicSource.disconnect(); } catch {}
+                liveMicSource = null;
+            }
+            if (liveSilentGain) {
+                try { liveSilentGain.disconnect(); } catch {}
+                liveSilentGain = null;
+            }
+            setRobotPose('idle', 'Micro đã ngắt kết nối');
+            document.getElementById('robotSpeechText').textContent =
+                'Micro vừa bị ngắt. Bạn kiểm tra quyền micro hoặc thiết bị tai nghe rồi chạm Bé Phin AI để bật lại nhé!';
+        });
+        liveMicTrack.addEventListener?.('unmute', () => {
+            if (liveAudioContext && liveAudioContext.state !== 'running' && liveSessionActive && liveMicEnabled) {
+                liveAudioContext.resume().catch(err => console.warn('[GEMINI LIVE MIC RESUME]', err));
+            }
+        });
+    }
+
+    function handleLiveMicSamples(samples) {
+        // Chỉ tạm ngắt micro khi Bé Phin đang phát giọng nói để tránh thu lại loa.
+        // Không tự lọc theo RMS/peak tại thiết bị: Gemini Live đã bật VAD phía máy chủ.
+        if (!liveSessionActive || liveMicMuted || liveOutputActive || !liveSocket || liveSocket.readyState !== WebSocket.OPEN) return;
+        const chunk = encodeLivePcm16kBase64(samples, liveAudioContext?.sampleRate);
+        if (chunk) sendLiveAudioChunk(chunk);
+    }
+
+    async function createLiveMicProcessorNode() {
+        // Ưu tiên AudioWorklet để xử lý thu âm ngoài luồng giao diện trên trình duyệt mới.
+        // Trình duyệt cũ hoặc CSP không cho phép Blob module sẽ tự dùng ScriptProcessor.
+        if (liveAudioContext.audioWorklet && typeof window.AudioWorkletNode === 'function' &&
+            typeof window.Blob === 'function' && typeof window.URL?.createObjectURL === 'function') {
+            let moduleUrl = null;
+            try {
+                const moduleSource = `
+                    class CoffeeAgentMicCaptureProcessor extends AudioWorkletProcessor {
+                        constructor() {
+                            super();
+                            this.blockSize = 2048;
+                            this.buffer = new Float32Array(this.blockSize);
+                            this.offset = 0;
+                        }
+                        process(inputs, outputs) {
+                            const outputChannels = outputs[0] || [];
+                            for (let i = 0; i < outputChannels.length; i++) outputChannels[i].fill(0);
+                            const inputChannels = inputs[0] || [];
+                            const input = inputChannels[0];
+                            if (!input || input.length === 0) return true;
+                            let readOffset = 0;
+                            while (readOffset < input.length) {
+                                const count = Math.min(this.blockSize - this.offset, input.length - readOffset);
+                                this.buffer.set(input.subarray(readOffset, readOffset + count), this.offset);
+                                this.offset += count;
+                                readOffset += count;
+                                if (this.offset >= this.blockSize) {
+                                    const completedBlock = this.buffer;
+                                    this.buffer = new Float32Array(this.blockSize);
+                                    this.offset = 0;
+                                    this.port.postMessage(completedBlock, [completedBlock.buffer]);
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                    registerProcessor('coffeeagent-live-mic-capture', CoffeeAgentMicCaptureProcessor);
+                `;
+                const moduleBlob = new Blob([moduleSource], { type: 'application/javascript' });
+                moduleUrl = URL.createObjectURL(moduleBlob);
+                await liveAudioContext.audioWorklet.addModule(moduleUrl);
+                const node = new window.AudioWorkletNode(liveAudioContext, 'coffeeagent-live-mic-capture', {
+                    numberOfInputs: 1,
+                    numberOfOutputs: 1,
+                    channelCount: 1,
+                    channelCountMode: 'explicit',
+                    outputChannelCount: [1]
+                });
+                node.port.onmessage = event => handleLiveMicSamples(event.data);
+                node.onprocessorerror = event => console.error('[GEMINI LIVE AUDIO WORKLET]', event);
+                return node;
+            } catch (err) {
+                console.warn('[GEMINI LIVE AUDIO WORKLET] Không dùng được AudioWorklet, chuyển sang ScriptProcessor.', err);
+            } finally {
+                if (moduleUrl) {
+                    try { URL.revokeObjectURL(moduleUrl); } catch {}
+                }
+            }
+        }
+
+        if (typeof liveAudioContext.createScriptProcessor !== 'function') {
+            throw new Error('Trình duyệt không hỗ trợ bộ xử lý micro tương thích.');
+        }
+        const fallbackNode = liveAudioContext.createScriptProcessor(2048, 1, 1);
+        fallbackNode.onaudioprocess = event => handleLiveMicSamples(event.inputBuffer.getChannelData(0));
+        return fallbackNode;
+    }
+
+    function disposeLiveMicProcessor() {
+        if (!liveMicProcessor) return;
+        if ('onaudioprocess' in liveMicProcessor) liveMicProcessor.onaudioprocess = null;
+        if (liveMicProcessor.port) {
+            liveMicProcessor.port.onmessage = null;
+            try { liveMicProcessor.port.close(); } catch {}
+        }
+        try { liveMicProcessor.disconnect(); } catch {}
+        liveMicProcessor = null;
     }
 
     async function startGeminiLiveMic() {
+        if (liveMicProcessor) return;
         await prepareGeminiLiveMic();
+        if (liveAudioContext.state !== 'running') await liveAudioContext.resume();
+        if (liveAudioContext.state !== 'running') throw new Error('Micro đã được cấp quyền nhưng trình duyệt chưa chạy được luồng âm thanh.');
+        if (!liveMicTrack || liveMicTrack.readyState !== 'live') throw new Error('Micro không còn hoạt động. Hãy bật lại quyền micro.');
+
         liveMicSource = liveAudioContext.createMediaStreamSource(liveMicStream);
-        liveMicProcessor = liveAudioContext.createScriptProcessor(2048, 1, 1);
         liveSilentGain = liveAudioContext.createGain();
         liveSilentGain.gain.value = 0;
         liveSpeechActive = false;
@@ -1983,80 +2150,27 @@
         liveOutputActive = false;
         liveNextPlaybackTime = liveAudioContext.currentTime;
 
-        liveMicProcessor.onaudioprocess = (event) => {
-            if (!liveSessionActive || liveMicMuted || liveOutputActive || !liveSocket || liveSocket.readyState !== WebSocket.OPEN) return;
-
-            const input = event.inputBuffer.getChannelData(0);
-            let sum = 0;
-            let peak = 0;
-            for (let i = 0; i < input.length; i++) {
-                const value = input[i];
-                const absolute = Math.abs(value);
-                sum += value * value;
-                if (absolute > peak) peak = absolute;
-            }
-            const rms = Math.sqrt(sum / Math.max(1, input.length));
-            const now = Date.now();
-            const chunk = encodeLivePcm16kBase64(input, liveAudioContext.sampleRate);
-            if (!chunk) return;
-
-            const speechFrame = rms >= 0.0065 && peak >= 0.014;
-            if (speechFrame) {
-                liveSpeechFrames++;
-                liveLastVoiceAt = now;
-                if (!liveSpeechActive && liveSpeechFrames >= 2) {
-                    liveSpeechActive = true;
-                    setRobotPose('listening', 'Đang nghe trực tiếp...');
-                    for (const previousChunk of livePreRoll) sendLiveAudioChunk(previousChunk);
-                    livePreRoll = [];
-                    sendLiveAudioChunk(chunk);
-                } else if (liveSpeechActive) {
-                    sendLiveAudioChunk(chunk);
-                } else {
-                    livePreRoll.push(chunk);
-                    if (livePreRoll.length > 4) livePreRoll.shift();
-                }
-            } else {
-                liveSpeechFrames = 0;
-                if (liveSpeechActive) {
-                    // Gửi một ít khoảng lặng để giữ nhịp VAD, sau đó báo kết thúc lượt nói.
-                    sendLiveAudioChunk(chunk);
-                    if (now - liveLastVoiceAt >= 700) {
-                        // Gửi khoảng lặng để Gemini tự kết thúc lượt theo automaticActivityDetection.
-                        // audioStreamEnd chỉ dùng khi tắt hẳn micro, không gửi ở mỗi câu nói.
-                        liveSpeechActive = false;
-                        livePreRoll = [];
-                        setRobotPose('thinking', 'Bé Phin đang xử lý yêu cầu...');
-                    }
-                } else {
-                    livePreRoll.push(chunk);
-                    if (livePreRoll.length > 4) livePreRoll.shift();
-                }
-            }
-        };
-
+        liveMicProcessor = await createLiveMicProcessorNode();
         liveMicSource.connect(liveMicProcessor);
         liveMicProcessor.connect(liveSilentGain);
         liveSilentGain.connect(liveAudioContext.destination);
     }
 
     function encodeLivePcm16kBase64(samples, inputRate) {
-        if (!samples || !samples.length || !inputRate || inputRate < 16000) return null;
-        const ratio = inputRate / 16000;
-        const targetLength = Math.floor(samples.length / ratio);
-        if (targetLength <= 0) return null;
-
+        if (!samples || !samples.length || !Number.isFinite(inputRate) || inputRate <= 0) return null;
+        // Resample tuyến tính về 16 kHz, hỗ trợ cả context 44.1/48 kHz và các thiết bị
+        // báo sample rate thấp hơn 16 kHz thay vì bỏ toàn bộ âm thanh đầu vào.
+        const targetLength = Math.max(1, Math.round(samples.length * 16000 / inputRate));
         const pcm = new Int16Array(targetLength);
+        const ratio = inputRate / 16000;
+
         for (let i = 0; i < targetLength; i++) {
-            const start = Math.floor(i * ratio);
-            const end = Math.min(samples.length, Math.floor((i + 1) * ratio));
-            let total = 0;
-            let count = 0;
-            for (let j = start; j < end; j++) {
-                total += samples[j];
-                count++;
-            }
-            const sample = Math.max(-1, Math.min(1, count ? total / count : 0));
+            const sourcePosition = i * ratio;
+            const leftIndex = Math.min(samples.length - 1, Math.floor(sourcePosition));
+            const rightIndex = Math.min(samples.length - 1, leftIndex + 1);
+            const fraction = Math.min(1, Math.max(0, sourcePosition - leftIndex));
+            const interpolated = samples[leftIndex] + (samples[rightIndex] - samples[leftIndex]) * fraction;
+            const sample = Math.max(-1, Math.min(1, interpolated));
             pcm[i] = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
         }
 
@@ -2071,11 +2185,15 @@
 
     function sendLiveAudioChunk(base64Audio) {
         if (!base64Audio || !liveSocket || liveSocket.readyState !== WebSocket.OPEN) return;
-        liveSocket.send(JSON.stringify({
-            realtimeInput: {
-                audio: { data: base64Audio, mimeType: 'audio/pcm;rate=16000' }
-            }
-        }));
+        try {
+            liveSocket.send(JSON.stringify({
+                realtimeInput: {
+                    audio: { data: base64Audio, mimeType: 'audio/pcm;rate=16000' }
+                }
+            }));
+        } catch (err) {
+            console.warn('[GEMINI LIVE MIC SEND]', err);
+        }
     }
 
     function mergeLiveAssistantTranscript(currentText, incomingText) {
@@ -2788,11 +2906,7 @@
         clearTimeout(liveTurnPlaybackTimer);
         stopGeminiLivePlayback();
 
-        if (liveMicProcessor) {
-            liveMicProcessor.onaudioprocess = null;
-            try { liveMicProcessor.disconnect(); } catch {}
-            liveMicProcessor = null;
-        }
+        disposeLiveMicProcessor();
         if (liveMicSource) {
             try { liveMicSource.disconnect(); } catch {}
             liveMicSource = null;
@@ -2804,6 +2918,7 @@
         if (liveMicStream) {
             liveMicStream.getTracks().forEach(track => track.stop());
             liveMicStream = null;
+            liveMicTrack = null;
         }
         if (liveAudioContext) {
             liveAudioContext.close().catch(() => {});
@@ -3017,21 +3132,18 @@
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (!AudioContextClass) throw new Error('Trình duyệt không hỗ trợ AudioContext.');
 
-            audioCtx = new AudioContextClass({ latencyHint: 'interactive' });
+            try {
+                audioCtx = new AudioContextClass({ latencyHint: 'interactive' });
+            } catch {
+                audioCtx = new AudioContextClass();
+            }
             let audioResumePromise = Promise.resolve();
             if (audioCtx.state !== 'running') {
                 try { audioResumePromise = audioCtx.resume(); }
                 catch (resumeError) { console.warn('[AUDIO CONTEXT RESUME]', resumeError); }
             }
 
-            micStream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    channelCount: 1,
-                    echoCancellation: false,
-                    noiseSuppression: false,
-                    autoGainControl: true
-                }
-            });
+            micStream = await getCompatibleMicrophoneStream();
 
             const micTrack = micStream.getAudioTracks()[0];
             if (!micTrack || micTrack.readyState !== 'live') {
