@@ -855,7 +855,7 @@ string totalText = total > 0
                 {
                     ["name"] = "goi_nhan_vien",
                     ["behavior"] = "BLOCKING",
-                    ["description"] = "Gửi yêu cầu để nhân viên phục vụ đến bàn hỗ trợ khách.",
+                    ["description"] = "BẮT BUỘC gọi khi khách nói: gọi nhân viên, nhờ nhân viên, gọi phục vụ, xin nước lọc/khăn giấy hoặc cần người hỗ trợ tại bàn. Đây là thao tác thật, không chỉ trả lời bằng lời nói.",
                     ["parameters"] = new JsonObject
                     {
                         ["type"] = "OBJECT",
@@ -869,7 +869,7 @@ string totalText = total > 0
                 {
                     ["name"] = "yeu_cau_thanh_toan",
                     ["behavior"] = "BLOCKING",
-                    ["description"] = "Gửi yêu cầu thanh toán đến thu ngân cho bàn hiện tại.",
+                    ["description"] = "BẮT BUỘC gọi khi khách nói tính tiền, thanh toán, trả tiền, lấy/in hóa đơn hoặc ra bill. Chỉ gửi yêu cầu cho thu ngân, không tự đánh dấu đã thanh toán.",
                     ["parameters"] = new JsonObject
                     {
                         ["type"] = "OBJECT",
@@ -938,7 +938,7 @@ string totalText = total > 0
                     $"{p.MaSanPham}|{p.TenSanPham}|{p.DanhMuc?.TenDanhMuc}|{(LaMonAn(p) ? "Đồ ăn/bánh" : "Đồ uống")}|{p.DonGia:0}đ"));
                 var customVocabulary = new JsonArray();
                 foreach (string phrase in products.Select(p => p.TenSanPham)
-                    .Concat(new[] { "bạc xỉu", "trà sữa", "trà đào", "trà vải", "cà phê", "cappuccino", "matcha", "trân châu", "ít đường", "ít đá", "không đường", "size S", "size M", "size L" })
+                    .Concat(new[] { "bạc xỉu", "trà sữa", "trà đào", "trà vải", "cà phê", "cappuccino", "matcha", "trân châu", "ít đường", "ít đá", "không đường", "size S", "size M", "size L", "gọi nhân viên", "nhân viên", "phục vụ", "gọi phục vụ", "tính tiền", "thanh toán", "thu ngân", "lấy hóa đơn", "in hóa đơn", "nước lọc", "khăn giấy", "ống hút", "thìa", "đũa" })
                     .Where(p => !string.IsNullOrWhiteSpace(p))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Take(100))
@@ -947,14 +947,17 @@ string totalText = total > 0
                 }
 
                 string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
-Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện, câu trả lời ngắn gọn.
+Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện. Trả lời bằng 1-2 câu ngắn, nhưng phải nói hết câu, không tự dừng giữa chừng hoặc bỏ mất ý quan trọng.
 THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping.
 Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn M cho đồ uống; món ăn/bánh không có size.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
 Khi khách thêm món vào đơn nháp, dùng che_do=append. Khi gọi món lần đầu, dùng replace. Khi sửa đơn nháp, dùng update hoặc remove phù hợp.
 Sau khi công cụ tạo đơn nháp thành công, đọc lại món và tổng tiền rồi hỏi khách xác nhận. Không tự chốt đơn.
 Chỉ gọi xac_nhan_don_hang khi khách nói rõ đồng ý/chốt/gửi đơn/đúng. Chỉ gọi huy_don_nhap khi khách yêu cầu hủy rõ ràng.
+KHI KHÁCH GỌI NHÂN VIÊN: Nếu khách nói gọi nhân viên, nhờ nhân viên, cần phục vụ, xin nước lọc/khăn giấy/ống hút/thìa/đũa hoặc cần hỗ trợ tại bàn, BẮT BUỘC gọi công cụ goi_nhan_vien. Điền noi_dung bằng đúng lý do khách vừa nói. Không chỉ trả lời bằng lời nói và không tự nhận đã gọi nếu chưa gọi công cụ.
+KHI KHÁCH YÊU CẦU THANH TOÁN: Nếu khách nói tính tiền, thanh toán, thanh toán giúp, lấy hóa đơn hoặc ra bill, BẮT BUỘC gọi công cụ yeu_cau_thanh_toan. Đây chỉ là gửi yêu cầu tới thu ngân, KHÔNG tự đánh dấu hóa đơn đã thanh toán. Không chỉ trả lời bằng lời nói.
 Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Không bịa dữ liệu.
+Sau khi nhận kết quả công cụ, nếu kết quả có reply_to_customer thì đọc nguyên văn đầy đủ câu đó bằng giọng nói; không tự rút gọn, không lặp lại, không thêm nội dung khác. Nếu success=false, phải nói rõ chưa thực hiện được.
 Chỉ nói rằng thao tác đã thành công sau khi nhận kết quả công cụ thành công.
 
 NGỮ CẢNH BÀN:
@@ -971,7 +974,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     {
                         ["responseModalities"] = new JsonArray("AUDIO"),
                         ["temperature"] = 0.2,
-                        ["maxOutputTokens"] = 256,
+                        ["maxOutputTokens"] = 1024,
                         ["speechConfig"] = new JsonObject
                         {
                             ["languageCode"] = "vi-VN",
@@ -1094,6 +1097,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
 
             try
             {
+                _logger.LogInformation("Gemini Live tool received. Table={MaBan}; Tool={ToolName}", req.MaBan, req.ToolName);
                 var products = await GetCachedMenuAsync();
                 var suggestedItems = new List<object>();
                 object result;
@@ -1229,6 +1233,8 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
 
                 JsonNode resultNode = JsonSerializer.SerializeToNode(result) ?? new JsonObject();
                 bool success = resultNode["success"]?.GetValue<bool>() ?? true;
+                _logger.LogInformation("Gemini Live tool completed. Table={MaBan}; Tool={ToolName}; Action={Action}; Success={Success}",
+                    req.MaBan, req.ToolName, action, success);
                 if (action == "ORDER_CONFIRMATION_REQUIRED")
                     pendingOrder = resultNode.DeepClone();
 
