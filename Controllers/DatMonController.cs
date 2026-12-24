@@ -556,8 +556,6 @@ namespace CoffeeAgent.Controllers
     clean = Regex.Replace(clean, @"\b(\d+)[.,](\d{3})\s*đ\b", "$1 nghìn $2 đồng", RegexOptions.IgnoreCase);
     // Đổi các chữ "đ" còn sót thành "đồng"
     clean = Regex.Replace(clean, @"\b(\d+)\s*đ\b", "$1 đồng", RegexOptions.IgnoreCase);
-    if (clean.Length > 450)
-        clean = clean.Substring(0, 450);
     return clean;
 }
 
@@ -572,8 +570,10 @@ namespace CoffeeAgent.Controllers
 
             try
             {
-                string ttsText = cleanText.Length > 200 ? cleanText.Substring(0, 200) : cleanText;
-                string fallbackUrl = $"https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q={Uri.EscapeDataString(ttsText)}";
+                // Endpoint TTS ngoài chỉ nhận một đoạn ngắn; không âm thầm cắt mất phần cuối câu.
+                // Nếu nội dung dài, để giao diện đọc toàn bộ bằng Web Speech/Gemini Live.
+                if (cleanText.Length > 200) return null;
+                string fallbackUrl = $"https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q={Uri.EscapeDataString(cleanText)}";
                 using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(5000));
                 using var req = new HttpRequestMessage(HttpMethod.Get, fallbackUrl);
                 req.Headers.UserAgent.ParseAdd("Mozilla/5.0");
@@ -2541,14 +2541,6 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                         }
                     }
 
-                    // Nếu khách hỏi đúng tên món nhưng quán không bán, tìm món thay thế
-                    // cùng nhóm (đồ uống/bánh) từ dữ liệu menu thật để hiển thị thẻ sản phẩm.
-                    bool requestedSpecificNotFound = specificQueryTerms.Count > 0 && matchedProducts.Count == 0;
-                    if (requestedSpecificNotFound)
-                    {
-                        matchedProducts = FindRelatedMenuAlternatives(tuKhoa, sanPhams, 3);
-                    }
-
                     string finalSuggestReply;
                     if (matchedProducts.Count > 0)
                     {
@@ -2575,25 +2567,16 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 
                         string productSummary = string.Join(", ", matchedProducts.Select(sp =>
                             $"{sp.TenSanPham} ({sp.DonGia.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))}đ)"));
-                        if (requestedSpecificNotFound)
-                        {
-                            finalSuggestReply = $"Dạ, quán hiện chưa có món {tuKhoa.Trim()}. Bạn có thể thử {productSummary} nhé.";
-                        }
-                        else
-                        {
-                            finalSuggestReply = matchedProducts.Count == 1
-                                ? $"Dạ, món phù hợp là {productSummary}. Bạn muốn mình thêm món này vào đơn không ạ?"
-                                : $"Dạ, mình gợi ý bạn thử {productSummary}. Bạn muốn chọn món nào để mình thêm vào đơn ạ?";
-                        }
+                        finalSuggestReply = matchedProducts.Count == 1
+                            ? $"Dạ, món phù hợp là {productSummary}. Bạn muốn mình thêm món này vào đơn không ạ?"
+                            : $"Dạ, mình gợi ý bạn thử {productSummary}. Bạn muốn chọn món nào để mình thêm vào đơn ạ?";
                         execAction = "SUGGEST_ITEMS";
                     }
                     else
                     {
                         finalSuggestReply = isOrderStatusQuery && !string.IsNullOrWhiteSpace(reply)
                             ? reply
-                            : requestedSpecificNotFound
-                                ? $"Dạ, quán hiện chưa có món {tuKhoa.Trim()} và chưa tìm được món thay thế phù hợp trong thực đơn ạ."
-                                : "Dạ mình chưa tìm thấy món phù hợp trong thực đơn đang bán. Bạn cho mình biết tên món, khẩu vị hoặc mức giá mong muốn nhé!";
+                            : "Dạ mình chưa tìm thấy món phù hợp trong thực đơn đang bán. Bạn cho mình biết tên món, khẩu vị hoặc mức giá mong muốn nhé!";
                     }
 
                     AppendSessionTurn(resolvedMaBan, "assistant", finalSuggestReply);
@@ -3156,72 +3139,6 @@ THỰC ĐƠN ĐANG BÁN:
                 .Where(term => term.Length >= 2 && !genericWords.Contains(term) && !int.TryParse(term, out _))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
-        }
-
-        private static List<SanPham> FindRelatedMenuAlternatives(
-            string? requestedText,
-            List<SanPham> sanPhams,
-            int take = 3)
-        {
-            string query = NormalizeProductText(requestedText);
-            if (string.IsNullOrWhiteSpace(query) || sanPhams == null || sanPhams.Count == 0)
-                return new List<SanPham>();
-
-            bool asksFood = Regex.IsMatch(query,
-                @"\\b(banh|mousse|croissant|cheesecake|tiramisu|snack|do an|an vat)\\b");
-            bool asksDrink = Regex.IsMatch(query,
-                @"\\b(tra|ca phe|cafe|nuoc|do uong|matcha|latte|bac xiu|cacao|socola|sinh to|da xay)\\b");
-
-            // Từ khóa cùng nhóm giúp tìm món thay thế gần nghĩa khi tên món không tồn tại.
-            var groups = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["coffee"] = new[] { "ca phe", "cafe", "phin", "bac xiu", "latte", "espresso", "americano", "mocha" },
-                ["tea"] = new[] { "tra", "dao", "vai", "chanh", "olong", "hong tra", "tra sua", "matcha" },
-                ["chocolate"] = new[] { "cacao", "socola", "chocolate", "mocha" },
-                ["fruit"] = new[] { "chanh", "cam", "xoai", "vai", "dao", "dau", "viet quat", "nhiet doi" },
-                ["cake"] = new[] { "banh", "mousse", "cheesecake", "tiramisu", "croissant", "cookie", "brownie" }
-            };
-
-            var queryGroups = groups
-                .Where(g => g.Value.Any(term => query.Contains(term, StringComparison.Ordinal)))
-                .Select(g => g.Key)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            var tokens = GetSpecificMenuSearchTerms(requestedText);
-            var ranked = sanPhams
-                .Where(p => asksFood && !asksDrink ? LaMonAn(p) :
-                            asksDrink && !asksFood ? !LaMonAn(p) : true)
-                .Select(p =>
-                {
-                    string name = NormalizeProductText(p.TenSanPham);
-                    string category = NormalizeProductText(p.DanhMuc?.TenDanhMuc ?? "");
-                    string searchable = name + " " + category;
-                    int score = 0;
-
-                    foreach (var token in tokens)
-                        if (searchable.Contains(token, StringComparison.Ordinal))
-                            score += name.Contains(token, StringComparison.Ordinal) ? 5 : 2;
-
-                    foreach (var group in queryGroups)
-                    {
-                        if (groups[group].Any(term => searchable.Contains(term, StringComparison.Ordinal)))
-                            score += 4;
-                    }
-
-                    if (asksFood && LaMonAn(p)) score += 8;
-                    if (asksDrink && !LaMonAn(p)) score += 8;
-                    return new { Product = p, Score = score };
-                })
-                .Where(x => x.Score > 0)
-                .OrderByDescending(x => x.Score)
-                .ThenBy(x => x.Product.DonGia)
-                .Select(x => x.Product)
-                .DistinctBy(x => x.MaSanPham)
-                .Take(Math.Clamp(take, 1, 3))
-                .ToList();
-
-            // Không có đủ dấu hiệu tương đồng thì không bịa món thay thế.
-            return ranked;
         }
 
         private async Task<(object Result, string Action)> ToolTraCuuThucDon(

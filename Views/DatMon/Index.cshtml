@@ -1513,15 +1513,34 @@
     }
 
     function splitNaturalPhrases(text) {
-        return String(text || '')
+        const cleaned = String(text || '')
             .replace(/[*_#`~]/g, '')
             .replace(/\b(\d+)\.000đ\b/gi, '$1 nghìn đồng')
             .replace(/\bsize\s*M\b/gi, 'Size M')
             .replace(/\bsize\s*L\b/gi, 'Size L')
             .replace(/\bsize\s*S\b/gi, 'Size S')
-            .split(/(?<=[.!?])\s+/)
-            .map(s => s.trim())
-            .filter(Boolean);
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!cleaned) return [];
+
+        // Tách câu dài thành các đoạn ngắn để trình duyệt không tự cắt audio.
+        const sentences = cleaned.match(/[^.!?]+[.!?]?/g) || [cleaned];
+        const chunks = [];
+        for (const sentence of sentences) {
+            let remaining = sentence.trim();
+            while (remaining.length > 180) {
+                let cut = Math.max(
+                    remaining.lastIndexOf(', ', 180),
+                    remaining.lastIndexOf('; ', 180),
+                    remaining.lastIndexOf(' ', 180)
+                );
+                if (cut < 70) cut = 180;
+                chunks.push(remaining.slice(0, cut).trim());
+                remaining = remaining.slice(cut).trim();
+            }
+            if (remaining) chunks.push(remaining);
+        }
+        return chunks;
     }
 
     function stopRobotSpeaking() {
@@ -1542,72 +1561,52 @@
 
     function speakWithWebSpeechAsync(phrases, voice) {
         return new Promise((resolve) => {
-            if (!('speechSynthesis' in window)) {
-                resolve();
-                return;
-            }
-
+            if (!('speechSynthesis' in window)) { resolve(false); return; }
             const synth = window.speechSynthesis;
             synth.cancel();
             if (synth.paused) synth.resume();
 
             let aborted = false;
-            const keepAliveTimer = setInterval(() => {
-                if (synth.speaking && !synth.paused) {
-                    synth.pause();
-                    synth.resume();
-                }
-            }, 3500);
-
-            const finishAll = () => {
+            let index = 0;
+            let keepAliveTimer = null;
+            const finish = (completed) => {
                 if (aborted) return;
                 aborted = true;
-                clearInterval(keepAliveTimer);
-                resolve();
+                if (keepAliveTimer) clearInterval(keepAliveTimer);
+                resolve(Boolean(completed));
             };
+            speechAbortResolvers.push(() => finish(false));
 
-            speechAbortResolvers.push(finishAll);
+            // Một số trình duyệt di động tự pause utterance dài; chỉ resume, không pause/resume liên tục.
+            keepAliveTimer = setInterval(() => {
+                if (!aborted && synth.paused) synth.resume();
+            }, 1000);
 
-            let idx = 0;
-            const speakNext = () => {
-                if (aborted || idx >= phrases.length) {
-                    finishAll();
-                    return;
-                }
-
-                const currentPhrase = phrases[idx];
-                const utter = new SpeechSynthesisUtterance(currentPhrase);
+            const next = () => {
+                if (aborted) return;
+                if (index >= phrases.length) { finish(true); return; }
+                const utter = new SpeechSynthesisUtterance(phrases[index]);
                 utter.lang = 'vi-VN';
                 if (voice) utter.voice = voice;
-                utter.rate = 1.05;
+                utter.rate = 0.98;
                 utter.pitch = 1.0;
                 utter.volume = 1.0;
-
-                const phraseTimeout = setTimeout(() => {
-                    idx++;
-                    speakNext();
-                }, Math.max(4000, currentPhrase.length * 85));
-
                 utter.onend = () => {
-                    clearTimeout(phraseTimeout);
-                    idx++;
-                    setTimeout(speakNext, 100);
+                    if (aborted) return;
+                    index++;
+                    setTimeout(next, 120);
                 };
-                utter.onerror = () => {
-                    clearTimeout(phraseTimeout);
-                    idx++;
-                    setTimeout(speakNext, 80);
+                utter.onerror = (event) => {
+                    if (aborted) return;
+                    // Không đánh dấu hoàn tất toàn bộ khi một đoạn gặp lỗi.
+                    console.warn('[TTS UTTERANCE ERROR]', event && event.error);
+                    index++;
+                    setTimeout(next, 180);
                 };
-
-                try {
-                    synth.speak(utter);
-                } catch {
-                    clearTimeout(phraseTimeout);
-                    finishAll();
-                }
+                try { synth.speak(utter); }
+                catch (err) { console.warn('[TTS SPEAK ERROR]', err); finish(false); }
             };
-
-            setTimeout(speakNext, 120);
+            setTimeout(next, 100);
         });
     }
 
@@ -1621,30 +1620,24 @@
         speechAbortResolvers.push(() => { interruptedByUser = true; });
         setRobotPose('speaking', 'Đang nói... (Chạm để ngắt lời)');
 
-        const dynamicMaxMs = Math.min(22000, Math.max(8000, rawText.length * 100));
-
         try {
-            let playedServerAudio = false;
+            let completed = false;
             if (preloadedAudioBase64) {
-                playedServerAudio = await Promise.race([
-                    playWavBase64Async(preloadedAudioBase64),
-                    new Promise(r => setTimeout(() => r(false), dynamicMaxMs))
-                ]);
+                // Không dùng timeout cố định: audio dài phải được phát hết mới chuyển trạng thái.
+                completed = await playWavBase64Async(preloadedAudioBase64);
             }
-            if (!playedServerAudio && !interruptedByUser) {
-                await Promise.race([
-                    speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()),
-                    new Promise(r => setTimeout(r, dynamicMaxMs))
-                ]);
+            if (!completed && !interruptedByUser) {
+                completed = await speakWithWebSpeechAsync(phrases, getBestVietnameseVoice());
             }
         } catch (err) {
-            console.warn('[TTS FALLBACK]', err);
+            console.warn('[TTS PLAYBACK ERROR]', err);
+            if (!interruptedByUser) {
+                try { await speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()); } catch {}
+            }
         }
 
         isRobotSpeaking = false;
-        if (!interruptedByUser) {
-            setRobotPose('idle');
-        }
+        if (!interruptedByUser) setRobotPose('idle');
         return interruptedByUser;
     }
 
