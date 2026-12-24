@@ -1026,8 +1026,8 @@ var viCulture = CultureInfo.GetCultureInfo("vi-VN");
                 }
 
                 string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
-Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. ƯU TIÊN NGẮN GỌN: mỗi lượt chỉ nói 1 câu, tối đa khoảng 15-20 từ. Không nhắc lại câu khách vừa nói, không lặp ý, không chào hỏi lại ở mỗi lượt, không giải thích dài dòng và không kể các bước xử lý nội bộ. Chỉ nói thêm câu thứ hai khi thật sự cần hỏi khách một thông tin để tiếp tục. Khi tư vấn, chỉ nêu tối đa 2 món phù hợp nhất và một lý do ngắn. Khi xác nhận thao tác, chỉ dùng một câu ngắn, rõ kết quả. Tuyệt đối không cắt câu giữa chừng; ưu tiên hoàn tất một câu ngắn thay vì nói dài.
-THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping.
+Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. QUY TẮC TRẢ LỜI: mặc định chỉ 1 câu ngắn, khoảng 8-18 từ; tối đa 2 câu nếu cần hỏi thông tin để tiếp tục. Đi thẳng vào điều khách hỏi, không mở đầu xã giao, không nhắc lại câu khách, không lặp món đã nói, không giải thích quy trình và không tự thêm lời mời/gợi ý ngoài yêu cầu. Khi tư vấn chỉ nêu tối đa 2 món phù hợp nhất. Khi xác nhận thao tác, nói đúng kết quả đã được công cụ trả về. Ưu tiên câu ngắn hoàn chỉnh, không kéo dài khiến âm thanh bị ngắt.
+THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping. Nếu khách gọi tên một món cụ thể, phải tra đúng tên/cụm từ đó; chỉ được giới thiệu món khớp với kết quả công cụ. Nếu không có món khớp, nói rõ chưa tìm thấy và hỏi khách muốn xem món khác hay không; tuyệt đối không thay bằng món không liên quan. Thẻ món hiển thị phải trùng hoàn toàn với tên món được nói.
 Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn M cho đồ uống; món ăn/bánh không có size.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
 Khi khách thêm món vào đơn nháp, dùng che_do=append. Khi gọi món lần đầu, dùng replace. Khi sửa đơn nháp, dùng update hoặc remove phù hợp.
@@ -1036,7 +1036,7 @@ Chỉ gọi xac_nhan_don_hang khi khách nói rõ đồng ý/chốt/gửi đơn/
 KHI KHÁCH GỌI NHÂN VIÊN: Nếu khách nói gọi nhân viên, nhờ nhân viên, cần phục vụ, xin nước lọc/khăn giấy/ống hút/thìa/đũa hoặc cần hỗ trợ tại bàn, BẮT BUỘC gọi công cụ goi_nhan_vien. Điền noi_dung bằng đúng lý do khách vừa nói. Không chỉ trả lời bằng lời nói và không tự nhận đã gọi nếu chưa gọi công cụ.
 KHI KHÁCH YÊU CẦU THANH TOÁN: Nếu khách nói tính tiền, thanh toán, thanh toán giúp, lấy hóa đơn hoặc ra bill, BẮT BUỘC gọi công cụ yeu_cau_thanh_toan. Đây chỉ là gửi yêu cầu tới thu ngân, KHÔNG tự đánh dấu hóa đơn đã thanh toán. Không chỉ trả lời bằng lời nói.
 Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Không bịa dữ liệu.
-KHI GỢI Ý MÓN: Với goi_y_mon, phải chọn 1-3 MaSanPham có thật trong THỰC ĐƠN và truyền vào ma_san_pham_goi_y. Nếu khách nêu tên món/cụm từ cụ thể, điền tu_khoa đúng nội dung đó. Với tra_cuu_thuc_don, nếu khách hỏi tên món cụ thể thì giữ đầy đủ tên/cụm tên món trong tu_khoa, không rút còn một từ chung như “trà”. Chỉ được nhắc tên những món mà công cụ trả về; danh sách thẻ món phải trùng với các món được nói.
+KHI GỢI Ý MÓN: Với goi_y_mon, phải chọn 1-3 MaSanPham có thật trong THỰC ĐƠN và truyền vào ma_san_pham_goi_y. Nếu khách nêu tên món/cụm từ cụ thể, điền tu_khoa đúng nội dung đó. Với tra_cuu_thuc_don, nếu khách hỏi tên món cụ thể thì giữ đầy đủ tên/cụm tên món trong tu_khoa, không rút còn một từ chung như “trà”. Nếu khách nêu tên một món cụ thể mà thực đơn không có kết quả khớp, phải nói rõ chưa tìm thấy; tuyệt đối không thay bằng món ngẫu nhiên. Chỉ được nhắc tên những món mà công cụ trả về; danh sách thẻ món phải trùng với các món được nói.
 Sau khi nhận kết quả công cụ, nếu kết quả có reply_to_customer thì đọc đúng một lần. Nếu câu đó dài, rút gọn còn một câu ngắn nhưng phải giữ đúng trạng thái và thông tin quan trọng; không được lặp lại nội dung hoặc tự thêm lời gợi ý. Nếu success=false, nói ngắn gọn rằng thao tác chưa thực hiện được.
 Chỉ nói rằng thao tác đã thành công sau khi nhận kết quả công cụ thành công.
 
@@ -1054,7 +1054,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     {
                         ["responseModalities"] = new JsonArray("AUDIO"),
                         ["temperature"] = 0.2,
-                        ["maxOutputTokens"] = 512,
+                        ["maxOutputTokens"] = 192,
                         ["speechConfig"] = new JsonObject
                         {
                             ["languageCode"] = "vi-VN",
@@ -2497,9 +2497,21 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                             .Take(3)
                             .ToList();
 
-                    string execAction = "SUGGEST_ITEMS";
-                    if (matchedProducts.Count == 0)
+                    if (specificQueryTerms.Count == 0)
                     {
+                        var previousSession = GetOrCreateSession(resolvedMaBan);
+                        HashSet<int> previousIds;
+                        lock (previousSession)
+                            previousIds = previousSession.LastSuggestedProductIds.ToHashSet();
+                        if (previousIds.Count > 0)
+                            matchedProducts = matchedProducts.Where(p => !previousIds.Contains(p.MaSanPham)).ToList();
+                    }
+
+                    string execAction = "SUGGEST_ITEMS";
+                    if (matchedProducts.Count == 0 && specificQueryTerms.Count == 0)
+                    {
+                        // Chỉ dùng gợi ý dự phòng khi khách chưa nêu tên món cụ thể.
+                        // Nếu khách hỏi đúng một món mà không khớp thực đơn, không thay bằng món ngẫu nhiên.
                         var exec = toolName == "goi_y_mon"
                             ? ToolGoiYMon(toolArgs, resolvedMaBan, sanPhams, suggested)
                             : await ToolTraCuuThucDon(toolArgs, resolvedMaBan, sanPhams, suggested);
@@ -2524,8 +2536,17 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                                 .Select(id => sanPhams.FirstOrDefault(sp => sp.MaSanPham == id))
                                 .Where(sp => sp != null)
                                 .Cast<SanPham>()
+                                .DistinctBy(sp => sp.MaSanPham)
                                 .ToList();
                         }
+                    }
+
+                    // Nếu khách hỏi đúng tên món nhưng quán không bán, tìm món thay thế
+                    // cùng nhóm (đồ uống/bánh) từ dữ liệu menu thật để hiển thị thẻ sản phẩm.
+                    bool requestedSpecificNotFound = specificQueryTerms.Count > 0 && matchedProducts.Count == 0;
+                    if (requestedSpecificNotFound)
+                    {
+                        matchedProducts = FindRelatedMenuAlternatives(tuKhoa, sanPhams, 3);
                     }
 
                     string finalSuggestReply;
@@ -2554,16 +2575,25 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 
                         string productSummary = string.Join(", ", matchedProducts.Select(sp =>
                             $"{sp.TenSanPham} ({sp.DonGia.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))}đ)"));
-                        finalSuggestReply = matchedProducts.Count == 1
-                            ? $"Dạ, món phù hợp là {productSummary}. Bạn muốn mình thêm món này vào đơn không ạ?"
-                            : $"Dạ, mình gợi ý bạn thử {productSummary}. Bạn muốn chọn món nào để mình thêm vào đơn ạ?";
+                        if (requestedSpecificNotFound)
+                        {
+                            finalSuggestReply = $"Dạ, quán hiện chưa có món {tuKhoa.Trim()}. Bạn có thể thử {productSummary} nhé.";
+                        }
+                        else
+                        {
+                            finalSuggestReply = matchedProducts.Count == 1
+                                ? $"Dạ, món phù hợp là {productSummary}. Bạn muốn mình thêm món này vào đơn không ạ?"
+                                : $"Dạ, mình gợi ý bạn thử {productSummary}. Bạn muốn chọn món nào để mình thêm vào đơn ạ?";
+                        }
                         execAction = "SUGGEST_ITEMS";
                     }
                     else
                     {
                         finalSuggestReply = isOrderStatusQuery && !string.IsNullOrWhiteSpace(reply)
                             ? reply
-                            : "Dạ mình chưa tìm thấy món phù hợp trong thực đơn đang bán. Bạn cho mình biết tên món, khẩu vị hoặc mức giá mong muốn nhé!";
+                            : requestedSpecificNotFound
+                                ? $"Dạ, quán hiện chưa có món {tuKhoa.Trim()} và chưa tìm được món thay thế phù hợp trong thực đơn ạ."
+                                : "Dạ mình chưa tìm thấy món phù hợp trong thực đơn đang bán. Bạn cho mình biết tên món, khẩu vị hoặc mức giá mong muốn nhé!";
                     }
 
                     AppendSessionTurn(resolvedMaBan, "assistant", finalSuggestReply);
@@ -2712,7 +2742,10 @@ Bạn có các công cụ nghiệp vụ sau để phục vụ khách từ đầu
 Quy tắc giao tiếp:
 - Tận dụng NGỮ CẢNH PHIÊN BÀN để hiểu câu nối tiếp ('lấy món thứ 2', 'thêm 1 ly nữa', 'đổi sang size L ít đá', 'kèm thêm bánh').
 - Sau khi khách thêm đồ uống vào đơn nháp, chủ động hỏi ngắn gọn khách có muốn thêm trân châu hoặc bánh ăn kèm không; nếu đơn đã có bánh thì chỉ hỏi về trân châu, nếu đồ uống đã có trân châu thì chỉ hỏi về bánh. Không hỏi lặp lại khi đơn đã có cả hai. Nếu khách nói không/không cần/thôi ngay sau câu hỏi này, hiểu là từ chối món kèm chứ không hủy đơn; giữ đơn nháp và hỏi xác nhận chốt đơn. Chỉ hủy khi khách yêu cầu hủy rõ ràng.
-- Trả lời tiếng Việt ấm áp, súc tích (1-3 câu), không dùng ký tự markdown (*, #, `).
+- Trả lời tiếng Việt tự nhiên, đi thẳng trọng tâm: mặc định 1 câu ngắn (khoảng 8-18 từ), tối đa 2 câu khi cần hỏi thêm thông tin. Không chào lại, không nhắc lại câu khách, không lặp món, không tự thêm gợi ý ngoài yêu cầu và không giải thích quy trình.
+- Khi khách hỏi tên món cụ thể, chỉ nêu món khớp với thực đơn; nếu không có kết quả khớp thì nói rõ chưa tìm thấy, không thay bằng món ngẫu nhiên. Tên món trong câu trả lời và thẻ gợi ý phải giống nhau.
+- Không nhắc lại cùng một món trong hai lượt liên tiếp, trừ khi khách hỏi lại chính món đó.
+- Không dùng ký tự markdown (*, #, `).
 
 NGỮ CẢNH PHIÊN BÀN:
 {sessionContext}
@@ -3125,6 +3158,72 @@ THỰC ĐƠN ĐANG BÁN:
                 .ToList();
         }
 
+        private static List<SanPham> FindRelatedMenuAlternatives(
+            string? requestedText,
+            List<SanPham> sanPhams,
+            int take = 3)
+        {
+            string query = NormalizeProductText(requestedText);
+            if (string.IsNullOrWhiteSpace(query) || sanPhams == null || sanPhams.Count == 0)
+                return new List<SanPham>();
+
+            bool asksFood = Regex.IsMatch(query,
+                @"\\b(banh|mousse|croissant|cheesecake|tiramisu|snack|do an|an vat)\\b");
+            bool asksDrink = Regex.IsMatch(query,
+                @"\\b(tra|ca phe|cafe|nuoc|do uong|matcha|latte|bac xiu|cacao|socola|sinh to|da xay)\\b");
+
+            // Từ khóa cùng nhóm giúp tìm món thay thế gần nghĩa khi tên món không tồn tại.
+            var groups = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["coffee"] = new[] { "ca phe", "cafe", "phin", "bac xiu", "latte", "espresso", "americano", "mocha" },
+                ["tea"] = new[] { "tra", "dao", "vai", "chanh", "olong", "hong tra", "tra sua", "matcha" },
+                ["chocolate"] = new[] { "cacao", "socola", "chocolate", "mocha" },
+                ["fruit"] = new[] { "chanh", "cam", "xoai", "vai", "dao", "dau", "viet quat", "nhiet doi" },
+                ["cake"] = new[] { "banh", "mousse", "cheesecake", "tiramisu", "croissant", "cookie", "brownie" }
+            };
+
+            var queryGroups = groups
+                .Where(g => g.Value.Any(term => query.Contains(term, StringComparison.Ordinal)))
+                .Select(g => g.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var tokens = GetSpecificMenuSearchTerms(requestedText);
+            var ranked = sanPhams
+                .Where(p => asksFood && !asksDrink ? LaMonAn(p) :
+                            asksDrink && !asksFood ? !LaMonAn(p) : true)
+                .Select(p =>
+                {
+                    string name = NormalizeProductText(p.TenSanPham);
+                    string category = NormalizeProductText(p.DanhMuc?.TenDanhMuc ?? "");
+                    string searchable = name + " " + category;
+                    int score = 0;
+
+                    foreach (var token in tokens)
+                        if (searchable.Contains(token, StringComparison.Ordinal))
+                            score += name.Contains(token, StringComparison.Ordinal) ? 5 : 2;
+
+                    foreach (var group in queryGroups)
+                    {
+                        if (groups[group].Any(term => searchable.Contains(term, StringComparison.Ordinal)))
+                            score += 4;
+                    }
+
+                    if (asksFood && LaMonAn(p)) score += 8;
+                    if (asksDrink && !LaMonAn(p)) score += 8;
+                    return new { Product = p, Score = score };
+                })
+                .Where(x => x.Score > 0)
+                .OrderByDescending(x => x.Score)
+                .ThenBy(x => x.Product.DonGia)
+                .Select(x => x.Product)
+                .DistinctBy(x => x.MaSanPham)
+                .Take(Math.Clamp(take, 1, 3))
+                .ToList();
+
+            // Không có đủ dấu hiệu tương đồng thì không bịa món thay thế.
+            return ranked;
+        }
+
         private async Task<(object Result, string Action)> ToolTraCuuThucDon(
             JsonObject args,
             int maBan,
@@ -3324,6 +3423,7 @@ THỰC ĐƠN ĐANG BÁN:
             List<SanPham> ranked;
             if (specificTerms.Count > 0)
             {
+                // Đã hỏi tên món cụ thể: chỉ trả món khớp thực đơn, không lấy món khác để lấp chỗ trống.
                 ranked = specificMatches;
             }
             else if (explicitProducts.Count > 0)
@@ -3407,6 +3507,19 @@ THỰC ĐƠN ĐANG BÁN:
                         .Take(3)
                         .ToList();
                 }
+            }
+
+            if (specificTerms.Count == 0)
+            {
+                var previousIds = new HashSet<int>();
+                var previousSession = GetOrCreateSession(maBan);
+                lock (previousSession)
+                {
+                    foreach (var id in previousSession.LastSuggestedProductIds)
+                        previousIds.Add(id);
+                }
+                if (previousIds.Count > 0)
+                    ranked = ranked.Where(p => !previousIds.Contains(p.MaSanPham)).ToList();
             }
 
             ranked = ranked

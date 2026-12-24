@@ -1230,7 +1230,7 @@
         if (!bubble) return;
 
         const messages = [
-            "Chào anh chị! Em là Bé Phin AI, chạm vào em để gọi món bằng giọng nói nha! ☕",
+            "Chào anh chị! Em là Bé Phin AI, chạm vào em để gọi món nhé! ☕",
             "Hôm nay anh chị muốn uống gì để Bé Phin AI pha nào? ✨",
             "Cần tư vấn đồ uống ngon? Chạm vào Bé Phin AI nhé! 😊"
         ];
@@ -1267,12 +1267,30 @@
         if (screenName === 'cart') renderCart();
         if (screenName === 'tracking' || screenName === 'payment') loadOrderStatus();
         if (screenName === 'robot' && !liveSessionActive && !liveConnecting) {
-            setRobotPose('idle', 'Đang chuẩn bị kết nối...');
-            preloadGeminiLiveToken().then((ready) => {
+            // Kết nối WebSocket và nạp cấu hình ngay khi mở màn hình robot.
+            // Micro chỉ bật sau thao tác chạm của khách để tương thích chính sách trình duyệt di động.
+            setRobotPose('thinking', 'Đang chuẩn bị phiên trò chuyện...');
+            startGeminiLiveSession(false).then((ready) => {
                 const robotScreen = document.getElementById('screen-robot');
-                if (!robotScreen?.classList.contains('active') || liveSessionActive || liveConnecting) return;
-                setRobotPose('idle', ready ? 'Chạm vào Bé Phin AI để nói' : 'Chạm để kết nối và nói');
-                if (!ready) {
+                if (!robotScreen?.classList.contains('active')) return;
+                if (ready) {
+                    if (liveMicStartRequested && !liveMicProcessor) {
+                        startGeminiLiveMic().then(() => {
+                            liveMicStartRequested = false;
+                            setRobotPose('listening', 'Đang nghe trực tiếp...');
+                        }).catch(err => {
+                            liveMicStartRequested = false;
+                            console.warn('[GEMINI LIVE MIC START AFTER PRECONNECT]', err);
+                            document.getElementById('robotSpeechText').textContent =
+                                'Phiên đã sẵn sàng nhưng micro chưa bật được. Bạn chạm lại để cấp quyền micro nhé!';
+                        });
+                    } else {
+                        setRobotPose('idle', 'Chạm vào Bé Phin AI để nói');
+                        document.getElementById('robotSpeechText').textContent =
+                            'Bé Phin đã kết nối sẵn. Bạn chạm vào em để bắt đầu nói chuyện nhé!';
+                    }
+                } else {
+                    setRobotPose('idle', 'Chạm để kết nối và nói');
                     document.getElementById('robotSpeechText').textContent =
                         'Bé Phin vẫn sẵn sàng nhận tin nhắn. Bạn chạm vào em để kết nối giọng nói nhé!';
                 }
@@ -1701,6 +1719,7 @@
     let liveSocket = null;
     let liveConnecting = false;
     let liveSessionActive = false;
+    let liveMicStartRequested = false;
     let liveSessionGeneration = 0;
     let liveStartAbortController = null;
     let liveLastAssistantTextChunk = '';
@@ -1795,7 +1814,9 @@
         primeiOSSpeech();
 
         if (liveConnecting) {
-            stopGeminiLiveSession(true);
+            // Không hủy phiên đang kết nối khi khách chạm lần nữa; ghi nhận ý định bật mic.
+            liveMicStartRequested = true;
+            setRobotPose('thinking', 'Đang hoàn tất kết nối, chờ một chút nhé...');
             return;
         }
         if (liveSessionActive) {
@@ -1977,9 +1998,21 @@
             } else {
                 liveMicEnabled = false;
                 liveMicMuted = true;
-                setRobotPose('idle', 'Bé Phin sẵn sàng nhận tin nhắn...');
+                setRobotPose('idle', 'Đã kết nối - chạm để nói');
                 document.getElementById('robotSpeechText').textContent =
-                    'Bé Phin AI đã sẵn sàng. Bạn nhập tin nhắn, em sẽ trả lời bằng giọng nói của mình nhé!';
+                    'Bé Phin đã kết nối sẵn. Bạn chạm vào em để bắt đầu nói chuyện nhé!';
+                if (liveMicStartRequested) {
+                    try {
+                        await startGeminiLiveMic();
+                        liveMicStartRequested = false;
+                        setRobotPose('listening', 'Đang nghe trực tiếp...');
+                        document.getElementById('robotSpeechText').textContent =
+                            'Bé Phin AI đang nghe đây ạ. Bạn cứ nói tự nhiên nhé!';
+                    } catch (micErr) {
+                        liveMicStartRequested = false;
+                        console.warn('[GEMINI LIVE MIC DEFERRED START]', micErr);
+                    }
+                }
             }
             return true;
         } catch (err) {
@@ -2413,6 +2446,10 @@
         if (!liveAudioContext || !base64Audio) return;
 
         try {
+            if (liveAudioContext.state !== 'running') {
+                liveAudioContext.resume().then(() => scheduleGeminiLivePcmQueue(true)).catch(err =>
+                    console.warn('[GEMINI LIVE PLAYBACK RESUME]', err));
+            }
             const match = String(mimeType || '').match(/rate=(\d+)/i);
             const sampleRate = match ? Number(match[1]) : 24000;
             if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 96000) {
@@ -2453,18 +2490,18 @@
 
         const now = liveAudioContext.currentTime;
         const scheduledAhead = Math.max(0, liveNextPlaybackTime - now);
-        const underrun = livePlaybackStartedForTurn && scheduledAhead <= 0.025;
+        const underrun = livePlaybackStartedForTurn && scheduledAhead <= 0.055;
         const needsStart = !livePlaybackStartedForTurn || underrun;
 
         if (needsStart) {
             // Chỉ đệm dài ở đầu lượt. Nếu luồng bị hụt giữa câu, tiếp tục với
             // khoảng chờ ngắn để tránh tạo thêm khoảng lặng dài giữa các từ.
-            const minimumBuffered = livePlaybackStartedForTurn ? 0.025 : 0.20;
+            const minimumBuffered = livePlaybackStartedForTurn ? 0.055 : 0.28;
             if (!forceFlush && livePcmQueueDuration < minimumBuffered) {
                 livePlaybackPrimed = false;
                 return;
             }
-            const leadTime = forceFlush ? 0.035 : (livePlaybackStartedForTurn ? 0.03 : 0.20);
+            const leadTime = forceFlush ? 0.06 : (livePlaybackStartedForTurn ? 0.06 : 0.28);
             liveNextPlaybackTime = now + leadTime;
             livePlaybackStartedForTurn = true;
             livePlaybackPrimed = true;
@@ -2523,7 +2560,7 @@
                 ? Math.max(0, (liveNextPlaybackTime - now) * 1000)
                 : 0;
             const hasQueuedAudio = livePcmQueue.length > 0 || livePcmQueueDuration > 0.005;
-            const hasScheduledAudio = liveAudioSources.size > 0 || remainingMs > 35;
+            const hasScheduledAudio = liveAudioSources.size > 0 || remainingMs > 80;
 
             if (hasQueuedAudio) {
                 scheduleGeminiLivePcmQueue(true);
@@ -2980,6 +3017,7 @@
         }
         liveSessionActive = false;
         liveConnecting = false;
+        liveMicStartRequested = false;
         liveMicEnabled = false;
         liveToolBusy = false;
         liveInputTurnActive = false;
