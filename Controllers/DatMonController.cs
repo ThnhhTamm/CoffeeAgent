@@ -1054,7 +1054,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     {
                         ["responseModalities"] = new JsonArray("AUDIO"),
                         ["temperature"] = 0.2,
-                        ["maxOutputTokens"] = 1024,
+                        ["maxOutputTokens"] = 512,
                         ["speechConfig"] = new JsonObject
                         {
                             ["languageCode"] = "vi-VN",
@@ -1184,6 +1184,15 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 string orderQuery = !string.IsNullOrWhiteSpace(req.UserTranscript)
                     ? req.UserTranscript.Trim()
                     : (args["tu_khoa"]?.GetValue<string>() ?? string.Empty).Trim();
+
+                // Không để Gemini rút gọn câu hỏi tên món thành một từ chung như "trà".
+                // Backend dùng nguyên câu khách nói để đối chiếu với thực đơn thật.
+                if ((requestedTool == "tra_cuu_thuc_don" || requestedTool == "goi_y_mon") &&
+                    !string.IsNullOrWhiteSpace(req.UserTranscript) && !IsOrderProgressLookup(orderQuery))
+                {
+                    args["tu_khoa"] = orderQuery;
+                }
+
                 if (requestedTool == "tra_cuu_thuc_don" && IsOrderProgressLookup(orderQuery))
                 {
                     var lookupArgs = args.DeepClone() as JsonObject ?? new JsonObject();
@@ -2425,10 +2434,12 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 if (toolName == "goi_y_mon" || toolName == "tra_cuu_thuc_don")
                 {
                     var suggested = new List<object>();
-                    string tuKhoa = ai?["tu_khoa"]?.GetValue<string>() ?? "";
+                    string tuKhoa = !string.IsNullOrWhiteSpace(transcript)
+                        ? transcript
+                        : (ai?["tu_khoa"]?.GetValue<string>() ?? "");
                     string rawTaste = ai?["khau_vi"]?.GetValue<string>() ?? "";
                     string normalizedTaste = NormalizeProductText(rawTaste);
-                    bool explicitlyWantsFood = new[] { "combo", "banh", "do an", "an vat", "snack" }
+                    bool explicitlyWantsFood = new[] { "combo", "banh", "mousse", "croissant", "cheesecake", "tiramisu", "do an", "an vat", "snack" }
                         .Any(term => normalizedTaste.Contains(term) || normalizedTranscript.Contains(term));
                     string effectiveTaste = explicitlyWantsFood && !normalizedTaste.Contains("do an")
                         ? (rawTaste + " do an").Trim()
@@ -2453,14 +2464,38 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                         ? new List<int>()
                         : ReadSuggestedProductIds(ai?["suggested_ids"], 3);
                     decimal requestedBudget = ai?["ngan_sach"]?.GetValue<decimal>() ?? 0m;
-                    var matchedProducts = aiSuggestedIds
-                        .Select(id => sanPhams.FirstOrDefault(sp => sp.MaSanPham == id))
-                        .Where(sp => sp != null)
-                        .Cast<SanPham>()
-                        .Where(sp => requestedBudget <= 0 || sp.DonGia <= requestedBudget)
-                        .Where(sp => toolName != "goi_y_mon" || explicitlyWantsFood ||
-                            (!LaMonAn(sp) && !NormalizeProductText(sp.TenSanPham).Contains("huong duong")))
-                        .ToList();
+                    var specificQueryTerms = GetSpecificMenuSearchTerms(tuKhoa);
+                    var matchedProducts = specificQueryTerms.Count > 0
+                        ? sanPhams
+                            .Where(sp => requestedBudget <= 0 || sp.DonGia <= requestedBudget)
+                            .Where(sp => toolName != "goi_y_mon" || explicitlyWantsFood ||
+                                (!LaMonAn(sp) && !NormalizeProductText(sp.TenSanPham).Contains("huong duong")))
+                            .Select(sp => new
+                            {
+                                Product = sp,
+                                MatchCount = specificQueryTerms.Count(term =>
+                                {
+                                    string searchable = NormalizeProductText(sp.TenSanPham) + " " +
+                                        NormalizeProductText(sp.DanhMuc?.TenDanhMuc ?? "");
+                                    return searchable.Contains(term, StringComparison.Ordinal);
+                                })
+                            })
+                            .Where(x => x.MatchCount >= (specificQueryTerms.Count <= 1 ? specificQueryTerms.Count : 2))
+                            .OrderByDescending(x => x.MatchCount)
+                            .ThenBy(x => x.Product.DonGia)
+                            .Select(x => x.Product)
+                            .Take(3)
+                            .ToList()
+                        : aiSuggestedIds
+                            .Select(id => sanPhams.FirstOrDefault(sp => sp.MaSanPham == id))
+                            .Where(sp => sp != null)
+                            .Cast<SanPham>()
+                            .Where(sp => requestedBudget <= 0 || sp.DonGia <= requestedBudget)
+                            .Where(sp => toolName != "goi_y_mon" || explicitlyWantsFood ||
+                                (!LaMonAn(sp) && !NormalizeProductText(sp.TenSanPham).Contains("huong duong")))
+                            .DistinctBy(sp => sp.MaSanPham)
+                            .Take(3)
+                            .ToList();
 
                     string execAction = "SUGGEST_ITEMS";
                     if (matchedProducts.Count == 0)
@@ -2761,6 +2796,12 @@ THỰC ĐƠN ĐANG BÁN:
                         }
                         else
                         {
+                            if ((fnName == "tra_cuu_thuc_don" || fnName == "goi_y_mon") &&
+                                !string.IsNullOrWhiteSpace(textInput) && !IsOrderProgressLookup(textInput))
+                            {
+                                args["tu_khoa"] = textInput;
+                            }
+
                             exec = fnName switch
                             {
                                 "tra_cuu_thuc_don" => await ToolTraCuuThucDon(args, maBan, sanPhams, suggestedItems),
@@ -3058,6 +3099,32 @@ THỰC ĐƠN ĐANG BÁN:
             }
         }
 
+        // Loại các từ giao tiếp/loại đồ uống chung, chỉ giữ từ khóa phân biệt tên món.
+        // Ví dụ: "có trà xoài không" -> ["xoai"], "mousse chanh leo" -> ["mousse", "chanh", "leo"].
+        private static List<string> GetSpecificMenuSearchTerms(string? text)
+        {
+            var genericWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "em", "anh", "chi", "minh", "toi", "ban", "cho", "mot", "ly", "coc", "tach",
+                "phan", "co", "la", "va", "cua", "theo", "phu", "hop", "muon", "thich", "nhe",
+                "voi", "giup", "goi", "y", "tu", "van", "mon", "nao", "gi", "khong", "hay",
+                "nha", "a", "dau", "rat", "ngon", "gia", "tien", "bao", "nhieu", "xem", "hoi",
+                "kiem", "tra", "cung", "them", "hoac", "can", "duoc", "sao", "phai", "nhat",
+                "tot", "ngay", "bang", "cach", "nhu", "the", "ma", "o", "trong", "dang", "hien",
+                "tai", "tra", "ca", "phe", "cafe", "nuoc", "do", "uong", "banh", "combo", "it",
+                "ngot", "duong", "da", "thanh", "mat", "ngan", "sach", "xuat", "khau", "khuyen",
+                "mai", "khach", "hang", "nhan", "vien", "phuc", "vu", "dat", "mua", "lay", "order",
+                "quan", "thuc", "don", "menu", "tim", "ben", "hom", "nay", "tai", "loai", "nhung",
+                "nghin", "dong", "vnd", "trieu", "tram", "day", "k"
+            };
+
+            return NormalizeProductText(text)
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Where(term => term.Length >= 2 && !genericWords.Contains(term) && !int.TryParse(term, out _))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
         private async Task<(object Result, string Action)> ToolTraCuuThucDon(
             JsonObject args,
             int maBan,
@@ -3112,6 +3179,8 @@ THỰC ĐƠN ĐANG BÁN:
                 .Where(t => t.Length >= 2 && !stopWords.Contains(t))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
+            var specificTerms = GetSpecificMenuSearchTerms(kw);
+            int requiredSpecificMatches = specificTerms.Count <= 1 ? specificTerms.Count : 2;
 
             var matched = sanPhams
                 .Where(s => maxPrice <= 0 || s.DonGia <= maxPrice)
@@ -3119,7 +3188,9 @@ THỰC ĐƠN ĐANG BÁN:
                 {
                     string normalizedName = NormalizeProductText(s.TenSanPham);
                     string normalizedCategory = NormalizeProductText(s.DanhMuc?.TenDanhMuc ?? "");
+                    string searchable = normalizedName + " " + normalizedCategory;
                     int score = 0;
+                    int specificMatchCount = specificTerms.Count(term => searchable.Contains(term, StringComparison.Ordinal));
 
                     if (!string.IsNullOrWhiteSpace(kw))
                     {
@@ -3143,12 +3214,15 @@ THỰC ĐƠN ĐANG BÁN:
                         if (normalizedName.Contains(phrase, StringComparison.Ordinal)) score += 5;
                     }
 
-                    return new { Product = s, Score = score };
+                    return new { Product = s, Score = score, SpecificMatchCount = specificMatchCount };
                 })
-                .Where(x => string.IsNullOrWhiteSpace(kw) || x.Score > 0)
-                .OrderByDescending(x => x.Score)
+                .Where(x => specificTerms.Count > 0
+                    ? x.SpecificMatchCount >= requiredSpecificMatches
+                    : (string.IsNullOrWhiteSpace(kw) || x.Score > 0))
+                .OrderByDescending(x => x.SpecificMatchCount)
+                .ThenByDescending(x => x.Score)
                 .ThenBy(x => x.Product.DonGia)
-                .Take(4)
+                .Take(3)
                 .Select(x => x.Product)
                 .ToList();
 
@@ -3208,19 +3282,51 @@ THỰC ĐƠN ĐANG BÁN:
             bool wantLightSweet = intentText.Contains("it ngot") || intentText.Contains("thanh mat") || intentText.Contains("thanh");
             bool wantCoffee = intentText.Contains("ca phe") || intentText.Contains("cafe") || intentText.Contains("bac xiu") || intentText.Contains("latte");
 
-            // Ưu tiên ID do Gemini chọn từ thực đơn được nhúng trong system prompt.
-            // Backend vẫn xác thực ID tồn tại, đang bán và nằm trong ngân sách.
+            // Khi khách nêu tên/cụm tên món, bỏ qua ID Gemini tự chọn và tìm trực tiếp
+            // trong thực đơn. Điều này ngăn thẻ món không liên quan xuất hiện bên dưới lời đáp.
+            var specificTerms = GetSpecificMenuSearchTerms(keyword);
+            var specificMatches = specificTerms.Count == 0
+                ? new List<SanPham>()
+                : sanPhams
+                    .Where(p => budget <= 0 || p.DonGia <= budget)
+                    .Where(p => wantCombo ||
+                        (asksFood && !asksDrink ? LaMonAn(p) :
+                         asksDrink && !asksFood ? !LaMonAn(p) : true))
+                    .Select(p => new
+                    {
+                        Product = p,
+                        MatchCount = specificTerms.Count(term =>
+                        {
+                            string searchable = NormalizeProductText(p.TenSanPham) + " " +
+                                NormalizeProductText(p.DanhMuc?.TenDanhMuc ?? "");
+                            return searchable.Contains(term, StringComparison.Ordinal);
+                        })
+                    })
+                    .Where(x => x.MatchCount >= (specificTerms.Count <= 1 ? specificTerms.Count : 2))
+                    .OrderByDescending(x => x.MatchCount)
+                    .ThenBy(x => x.Product.DonGia)
+                    .Select(x => x.Product)
+                    .Take(3)
+                    .ToList();
+
             var explicitIds = ReadSuggestedProductIds(args["ma_san_pham_goi_y"], 3);
             var explicitProducts = explicitIds
                 .Select(id => sanPhams.FirstOrDefault(p => p.MaSanPham == id))
                 .Where(p => p != null)
                 .Cast<SanPham>()
                 .Where(p => budget <= 0 || p.DonGia <= budget)
+                .Where(p => wantCombo ||
+                    (asksFood && !asksDrink ? LaMonAn(p) :
+                     asksDrink && !asksFood ? !LaMonAn(p) : true))
                 .DistinctBy(p => p.MaSanPham)
                 .ToList();
 
             List<SanPham> ranked;
-            if (explicitProducts.Count > 0)
+            if (specificTerms.Count > 0)
+            {
+                ranked = specificMatches;
+            }
+            else if (explicitProducts.Count > 0)
             {
                 ranked = explicitProducts;
             }
@@ -3302,6 +3408,12 @@ THỰC ĐƠN ĐANG BÁN:
                         .ToList();
                 }
             }
+
+            ranked = ranked
+                .Where(p => p != null)
+                .DistinctBy(p => p.MaSanPham)
+                .Take(3)
+                .ToList();
 
             if (ranked.Count == 0)
             {
