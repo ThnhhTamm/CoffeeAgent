@@ -410,6 +410,26 @@
             to { height: 18px; }
         }
 
+        .robot-pending-order-card {
+            display: flex;
+            flex-direction: column;
+            max-height: min(44vh, 360px);
+            min-height: 0;
+            overflow: hidden;
+        }
+        .robot-order-items-list {
+            min-height: 54px;
+            max-height: min(25vh, 210px);
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            -webkit-overflow-scrolling: touch;
+        }
+        .robot-order-footer {
+            flex: 0 0 auto;
+            border-top: 1px solid var(--border-soft);
+            margin-top: 4px;
+        }
+
         .robot-status-pill {
             background: rgba(255, 255, 255, 0.14);
             border: 1px solid rgba(255, 255, 255, 0.25);
@@ -1007,7 +1027,7 @@
     <div id="screen-tracking" class="screen-view">
         <div class="app-topbar">
             <button onclick="switchScreen('menu')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
-            <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Theo dõi đơn hàng</h6>
+            <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Hóa đơn & theo dõi đơn</h6>
             <button onclick="loadOrderStatus()" class="btn-back-circle"><i class="bi bi-arrow-clockwise"></i></button>
         </div>
 
@@ -1036,6 +1056,10 @@
                 </div>
             </div>
 
+            <div class="bg-white rounded-4 p-3 border mb-3 d-flex justify-content-between align-items-center" style="border-color: var(--border-soft) !important;">
+                <span class="fw-bold small" style="color:var(--espresso-dark);">Tổng hóa đơn hiện tại</span>
+                <strong id="trackingTotalAmount" class="fs-5" style="color:var(--coffee-primary);">0đ</strong>
+            </div>
             <h6 class="fw-bold small mb-2" style="color: var(--espresso-dark);">Chi tiết các món đã gọi</h6>
             <div id="trackingItemsList" class="bg-white rounded-4 p-3 border" style="border-color: var(--border-soft) !important;">
                 <div class="text-muted small fst-italic text-center py-3">Chưa có món nào được gửi xuống quầy.</div>
@@ -1800,6 +1824,25 @@
     let liveDeterministicReplyPending = '';
     let liveExpectedExactReply = '';
     let liveMenuToolCallInProgress = false;
+    // Không hiển thị câu lệnh nội bộ gửi cho Gemini để yêu cầu đọc TTS như lời khách vừa nói.
+    let liveSuppressNextInputTranscript = false;
+
+    function renderLiveTranscriptBubble(text, label = 'Bạn vừa nói:') {
+        const bubble = document.getElementById('robotSpeechText');
+        const value = String(text || '').trim();
+        if (!bubble || !value) return;
+        bubble.innerHTML = `<small class="text-muted d-block" style="font-size:0.72rem;">${escapeRobotHtml(label)}</small><span>“${escapeRobotHtml(value)}”</span>`;
+    }
+
+    function getLiveToolStatus(toolName, transcript = '') {
+        if (detectLiveOrderLookupIntent(transcript)) return 'Đang kiểm tra hóa đơn và đơn hiện tại...';
+        if (toolName === 'tra_cuu_thuc_don' || toolName === 'goi_y_mon') return 'Đang tìm món phù hợp trong thực đơn...';
+        if (toolName === 'goi_nhan_vien') return 'Đang gọi nhân viên hỗ trợ...';
+        if (toolName === 'yeu_cau_thanh_toan') return 'Đang gửi yêu cầu thanh toán...';
+        if (toolName === 'them_mon_vao_ban' || toolName === 'xac_nhan_don_hang' || toolName === 'huy_don_nhap') return 'Đang cập nhật đơn nháp...';
+        if (toolName === 'sua_mon_da_dat') return 'Đang cập nhật món đã gọi...';
+        return 'Bé Phin đang xử lý yêu cầu...';
+    }
 
     async function fetchGeminiLiveTokenData() {
         const response = await fetch('/DatMon/CapTokenLive', {
@@ -2408,7 +2451,7 @@
         const outputText = content.outputAudioTranscription?.text || content.outputTranscription?.text || '';
         const suppressModelReplyForMenu = Boolean(liveDeterministicReplyPending || liveMenuToolCallInProgress);
 
-        if (inputText) {
+        if (inputText && !liveSuppressNextInputTranscript) {
             if (!liveInputTurnActive || liveAssistantFinalized) {
                 liveInputTurnActive = true;
                 liveTurnToolHandled = false;
@@ -2422,8 +2465,7 @@
                 liveExpectedExactReply = '';
             }
             liveCurrentUserTranscript = mergeLiveUserTranscript(liveCurrentUserTranscript, inputText);
-            document.getElementById('robotSpeechText').innerHTML =
-                `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói:</small><span>“${escapeRobotHtml(liveCurrentUserTranscript.trim())}”</span>`;
+            renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Bạn vừa nói:');
         }
 
         if (outputText && !suppressModelReplyForMenu && !liveAssistantFinalized) {
@@ -2460,6 +2502,8 @@
         }
 
         if (content.turnComplete && !liveToolBusy) {
+            // Lệnh text dùng nội bộ cho TTS đã được Gemini xử lý xong; lượt kế tiếp là lời khách mới.
+            liveSuppressNextInputTranscript = false;
             liveTurnCompleteAt = Date.now();
             if (liveDeterministicReplyPending) {
                 const exactReply = liveDeterministicReplyPending;
@@ -2655,6 +2699,7 @@
             liveTurnCompleteAt = 0;
             liveInputTurnActive = false;
             liveTurnToolHandled = false;
+            liveSuppressNextInputTranscript = false;
             if (livePendingScreenAction) {
                 const nextScreen = livePendingScreenAction;
                 livePendingScreenAction = null;
@@ -2758,6 +2803,7 @@
         liveCurrentUserTranscript = '';
         liveCurrentAssistantTranscript = value;
         liveExpectedExactReply = value;
+        liveSuppressNextInputTranscript = true;
         liveLastAssistantTextChunk = value;
         liveLastUserTranscriptChunk = '';
         liveLastAssistantTranscriptAt = Date.now();
@@ -2773,6 +2819,7 @@
             liveInputTurnActive = false;
             liveTurnToolHandled = false;
             liveExpectedExactReply = '';
+            liveSuppressNextInputTranscript = false;
             liveMicMuted = !liveMicEnabled;
             liveOutputActive = false;
             setRobotPose(liveMicEnabled ? 'listening' : 'idle',
@@ -2868,7 +2915,7 @@
         liveMicMuted = true;
         clearTimeout(liveTurnPlaybackTimer);
         stopGeminiLivePlayback();
-        setRobotPose('thinking', 'Bé Phin đang gửi yêu cầu...');
+        setRobotPose('thinking', getLiveToolStatus(toolName, transcript));
 
         const args = toolName === 'goi_nhan_vien'
             ? { noi_dung: transcript || 'Khách yêu cầu nhân viên hỗ trợ tại bàn' }
@@ -2948,11 +2995,12 @@
         liveInputTurnActive = true;
         liveToolBusy = true;
         liveMicMuted = true;
+        if (liveCurrentUserTranscript) renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Bạn vừa nói:');
         // Giữ phần transcript đã hiển thị trước tool call; phản hồi sau toolResponse
         // thường là bản hoàn chỉnh của cùng lượt và cần được nối/cập nhật, không reset từ đầu.
         liveAssistantFinalized = false;
         liveTurnCompleteAt = 0;
-        setRobotPose('thinking', 'Bé Phin đang cập nhật đơn...');
+        setRobotPose('thinking', 'Bé Phin đang xử lý yêu cầu...');
         const functionResponses = [];
         const calls = toolCall.functionCalls || [];
         const explicitServiceIntent = detectLiveServiceIntent(liveCurrentUserTranscript);
@@ -2985,6 +3033,7 @@
                     : shouldForceServiceIntent && explicitServiceIntent === 'yeu_cau_thanh_toan'
                         ? { phuong_thuc: 'Tại bàn' }
                         : (call.args || {});
+            setRobotPose('thinking', getLiveToolStatus(effectiveToolName, liveCurrentUserTranscript));
             if (effectiveToolName === 'tra_cuu_thuc_don' || effectiveToolName === 'goi_y_mon') {
                 liveMenuToolCallInProgress = true;
             }
@@ -3015,14 +3064,13 @@
                 }
                 await handleRobotResponse(data, true, true);
 
-                if ((effectiveToolName === 'tra_cuu_thuc_don' || effectiveToolName === 'goi_y_mon') &&
-                    typeof data?.reply === 'string' && data.reply.trim()) {
-                    // Câu trả lời và các thẻ gợi ý đều lấy từ cùng kết quả backend.
-                    // Bỏ phần diễn giải tự do tiếp theo của Gemini để tránh nói lặp/sai món.
+                if (typeof data?.reply === 'string' && data.reply.trim()) {
+                    // Dùng đúng câu backend dựng từ dữ liệu thật cho mọi thao tác.
+                    // Gemini không tự rút gọn tên sản phẩm hoặc đọc lại một câu khác sau toolResponse.
                     liveDeterministicReplyPending = data.reply.trim();
                     liveTurnToolHandled = true;
                 }
-                if (data?.action === 'OPEN_PAYMENT') livePendingScreenAction = 'payment';
+                if (data?.action === 'OPEN_PAYMENT') livePendingScreenAction = 'tracking';
                 if (data?.action === 'ORDER_ADDED') livePendingScreenAction = 'tracking';
             } catch (err) {
                 console.error('[GEMINI LIVE TOOL ERROR]', err);
@@ -3071,8 +3119,7 @@
         liveLastAssistantTextChunk = '';
         liveLastUserTranscriptChunk = '';
         stopRobotSpeaking();
-        document.getElementById('robotSpeechText').innerHTML =
-            `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nhắn:</small><span>“${escapeRobotHtml(value)}”</span>`;
+        renderLiveTranscriptBubble(value, 'Bạn vừa nhắn:');
         setRobotPose('thinking', 'Bé Phin đang xử lý tin nhắn...');
         try {
             liveSocket.send(JSON.stringify({ realtimeInput: { text: value } }));
@@ -3102,6 +3149,7 @@
         liveToolBusy = false;
         liveInputTurnActive = false;
         liveTurnToolHandled = false;
+        liveSuppressNextInputTranscript = false;
         liveActionFallbackBusy = false;
         livePendingScreenAction = null;
         liveDeterministicReplyPending = '';
@@ -3824,6 +3872,7 @@
             return;
         }
 
+        const hasPendingOrderField = Object.prototype.hasOwnProperty.call(data, 'pendingOrder');
         if (data.pendingOrder && data.pendingOrder.token) {
             hasActivePendingOrder = true;
             activePendingToken = data.pendingOrder.token;
@@ -3848,22 +3897,23 @@
             }).join('');
 
             const total = Number(draft.tongTienDuKien || 0).toLocaleString('vi-VN');
+            const totalQuantity = Number(draft.tongSoLuong || items.reduce((sum, item) => sum + Number(item.soLuong || 1), 0));
 
             box.innerHTML = `
                 <div class="robot-pending-order-card bg-white rounded-4 border shadow-sm p-3 mb-2" style="border-color: var(--terracotta) !important;">
                     <div class="d-flex justify-content-between align-items-center mb-2">
                         <div class="d-flex align-items-center gap-2">
                             <i class="bi bi-clipboard-check fs-5" style="color:var(--coffee-primary);"></i>
-                            <div class="fw-bold small" style="color:var(--espresso-dark);">Đơn hàng chờ xác nhận (${items.length} món)</div>
+                            <div class="fw-bold small" style="color:var(--espresso-dark);">Đơn hàng chờ xác nhận (${totalQuantity} phần • ${items.length} loại)</div>
                         </div>
                         <span class="badge rounded-pill" style="background:#E8F5E4; color:#2D5A22; font-size:0.68rem;">
                             <i class="bi bi-mic-fill me-1"></i>Nói “Đúng” hoặc sửa món
                         </span>
                     </div>
-                    <div class="robot-order-items-list" style="max-height:min(30vh, 250px); overflow-y:auto; overscroll-behavior:contain; padding-right:3px; scrollbar-width:thin;">
+                    <div class="robot-order-items-list" style="padding-right:3px; scrollbar-width:thin;">
                         ${itemsHtml}
                     </div>
-                    <div class="robot-order-footer" style="position:sticky; bottom:0; z-index:3; padding-top:4px; background:#fff;">
+                    <div class="robot-order-footer" style="position:sticky; bottom:0; z-index:3; padding-top:6px; background:#fff;">
                         <div class="fw-bold py-2" style="color:var(--coffee-primary); background:#fff;">Tổng tiền dự kiến: ${total}đ</div>
                         <div class="d-flex gap-2">
                         <button type="button" class="btn btn-sm flex-fill rounded-3 text-white fw-semibold"
@@ -3878,6 +3928,9 @@
                     </div>
                 </div>`;
             box.scrollTop = 0;
+        } else if (!hasPendingOrderField && hasActivePendingOrder && activePendingToken) {
+            // Một phản hồi phụ không gửi pendingOrder không đồng nghĩa đơn nháp đã bị hủy.
+            // Giữ nguyên thẻ hiện tại cho đến khi backend xác nhận rõ pendingOrder: null.
         } else {
             hasActivePendingOrder = false;
             activePendingToken = null;
@@ -3913,8 +3966,8 @@
         }
 
         if (data.action === 'OPEN_PAYMENT') {
-            if (suppressSpeech) livePendingScreenAction = 'payment';
-            else setTimeout(() => switchScreen('payment'), 500);
+            if (suppressSpeech) livePendingScreenAction = 'tracking';
+            else setTimeout(() => switchScreen('tracking'), 500);
             return;
         }
 
@@ -4205,7 +4258,10 @@
         if (!res.ok) return;
         const data = await res.json();
 
-        document.getElementById('paymentTotalAmount').textContent = (Number(data.tongTien) || 0).toLocaleString('vi-VN') + 'đ';
+        const invoiceAmountText = (Number(data.tongTien) || 0).toLocaleString('vi-VN') + 'đ';
+        document.getElementById('paymentTotalAmount').textContent = invoiceAmountText;
+        const trackingTotal = document.getElementById('trackingTotalAmount');
+        if (trackingTotal) trackingTotal.textContent = invoiceAmountText;
 
         const step1 = document.getElementById('step1Icon');
         const step2 = document.getElementById('step2Icon');
