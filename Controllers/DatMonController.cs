@@ -730,6 +730,7 @@ namespace CoffeeAgent.Controllers
 
         private static string BuildVoiceToolReply(string action, object result, string? tenBan = null, bool includeOrderUpsell = true)
         {
+            tenBan = NormalizeTableDisplayName(tenBan);
             JsonNode? node = null;
             try { node = JsonNode.Parse(JsonSerializer.Serialize(result)); }
             catch { }
@@ -774,12 +775,26 @@ namespace CoffeeAgent.Controllers
             return NormalizeRobotAddress(reply);
         }
 
+        private static string? NormalizeTableDisplayName(string? tableName)
+        {
+            if (string.IsNullOrWhiteSpace(tableName)) return null;
+            string value = tableName.Trim();
+            value = Regex.Replace(value,
+                @"^(?:sẵn sàng|đang pha chế|đang sử dụng|đang phục vụ|trống|chờ thanh toán)\s*[-–—:]\s*",
+                "", RegexOptions.IgnoreCase);
+            value = Regex.Replace(value,
+                @"\s*[-–—:]\s*(?:sẵn sàng|đang pha chế|đang sử dụng|đang phục vụ|trống|chờ thanh toán)$",
+                "", RegexOptions.IgnoreCase).Trim();
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+
         private static string NormalizeRobotAddress(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return text;
-            // Thống nhất giọng nhân viên: em xưng em, gọi khách là anh/chị.
+            // Thống nhất giọng nhân viên: em xưng em, gọi khách là anh chị.
             string value = Regex.Replace(text, @"\b[Mm]ình\b", m => char.IsUpper(m.Value[0]) ? "Anh chị" : "anh chị");
             value = Regex.Replace(value, @"\b[Bb]ạn\b", m => char.IsUpper(m.Value[0]) ? "Anh chị" : "anh chị");
+            value = Regex.Replace(value, @"\banh/chị\b", "anh chị", RegexOptions.IgnoreCase);
             value = Regex.Replace(value, @"\s+", " ").Trim();
             return value;
         }
@@ -4298,8 +4313,19 @@ THỰC ĐƠN ĐANG BÁN:
                 .ThenInclude(c => c.SanPham)
                 .FirstOrDefaultAsync(h => h.MaBan == maBan && h.TrangThai == "DangPhucVu");
 
+            bool paymentRequested = string.Equals(
+                auth.Ban?.TrangThai, "ChoThanhToan", StringComparison.OrdinalIgnoreCase);
+            string paymentStatus = paymentRequested ? "Chờ thu ngân xác nhận thanh toán" : "";
+
             if (hoaDon == null)
-                return Ok(new { hasOrder = false, tongTien = 0, items = Array.Empty<object>() });
+                return Ok(new
+                {
+                    hasOrder = false,
+                    tongTien = 0,
+                    items = Array.Empty<object>(),
+                    paymentRequested,
+                    paymentStatus
+                });
 
             var items = (hoaDon.ChiTietHoaDons ?? new List<ChiTietHoaDon>()).Select(c => new
             {
@@ -4318,7 +4344,9 @@ THỰC ĐƠN ĐANG BÁN:
                 maHoaDon = hoaDon.MaHoaDon,
                 gioTao = hoaDon.NgayTao.ToString("HH:mm"),
                 tongTien = hoaDon.TongTien,
-                items
+                items,
+                paymentRequested,
+                paymentStatus
             });
         }
     }
