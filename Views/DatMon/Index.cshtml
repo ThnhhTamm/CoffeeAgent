@@ -946,7 +946,7 @@
             </div>
         </div>
 
-        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: min(30vh, 245px); min-height: 0; overflow-y: auto; overscroll-behavior: contain;"></div>
+        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: min(46vh, 370px); min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;"></div>
 
         <div class="px-3 mb-2">
             <div class="row g-2 text-center">
@@ -1529,13 +1529,13 @@
         const chunks = [];
         for (const sentence of sentences) {
             let remaining = sentence.trim();
-            while (remaining.length > 180) {
+            while (remaining.length > 110) {
                 let cut = Math.max(
-                    remaining.lastIndexOf(', ', 180),
-                    remaining.lastIndexOf('; ', 180),
-                    remaining.lastIndexOf(' ', 180)
+                    remaining.lastIndexOf(', ', 110),
+                    remaining.lastIndexOf('; ', 110),
+                    remaining.lastIndexOf(' ', 110)
                 );
-                if (cut < 70) cut = 180;
+                if (cut < 55) cut = 110;
                 chunks.push(remaining.slice(0, cut).trim());
                 remaining = remaining.slice(cut).trim();
             }
@@ -1567,47 +1567,87 @@
             synth.cancel();
             if (synth.paused) synth.resume();
 
-            let aborted = false;
+            let settled = false;
             let index = 0;
+            let retryCount = 0;
             let keepAliveTimer = null;
-            const finish = (completed) => {
-                if (aborted) return;
-                aborted = true;
+            let phraseTimer = null;
+            let abortHandler = null;
+
+            const cleanup = () => {
                 if (keepAliveTimer) clearInterval(keepAliveTimer);
+                if (phraseTimer) clearTimeout(phraseTimer);
+                if (abortHandler) {
+                    const at = speechAbortResolvers.indexOf(abortHandler);
+                    if (at >= 0) speechAbortResolvers.splice(at, 1);
+                }
+            };
+            const finish = (completed) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
                 resolve(Boolean(completed));
             };
-            speechAbortResolvers.push(() => finish(false));
+            abortHandler = () => finish(false);
+            speechAbortResolvers.push(abortHandler);
 
-            // Một số trình duyệt di động tự pause utterance dài; chỉ resume, không pause/resume liên tục.
+            // Một số trình duyệt di động tự pause utterance; chỉ resume khi thực sự bị pause.
             keepAliveTimer = setInterval(() => {
-                if (!aborted && synth.paused) synth.resume();
-            }, 1000);
+                if (!settled && synth.paused) synth.resume();
+            }, 900);
 
             const next = () => {
-                if (aborted) return;
+                if (settled) return;
                 if (index >= phrases.length) { finish(true); return; }
+
                 const utter = new SpeechSynthesisUtterance(phrases[index]);
                 utter.lang = 'vi-VN';
                 if (voice) utter.voice = voice;
-                utter.rate = 0.98;
+                utter.rate = 0.96;
                 utter.pitch = 1.0;
                 utter.volume = 1.0;
-                utter.onend = () => {
-                    if (aborted) return;
+
+                let utterSettled = false;
+                const completePhrase = (ok) => {
+                    if (utterSettled || settled) return;
+                    utterSettled = true;
+                    if (phraseTimer) clearTimeout(phraseTimer);
+                    phraseTimer = null;
+                    if (!ok) {
+                        console.warn('[TTS PHRASE FAILED]', index, retryCount);
+                        if (retryCount < 1) {
+                            retryCount++;
+                            // Xóa utterance lỗi còn treo trước khi thử phát lại đúng đoạn đó.
+                            try { synth.cancel(); } catch {}
+                            if (synth.paused) synth.resume();
+                            setTimeout(next, 350);
+                            return;
+                        }
+                        finish(false);
+                        return;
+                    }
                     index++;
-                    setTimeout(next, 120);
+                    retryCount = 0;
+                    setTimeout(next, 160);
                 };
+
+                utter.onend = () => completePhrase(true);
                 utter.onerror = (event) => {
-                    if (aborted) return;
-                    // Không đánh dấu hoàn tất toàn bộ khi một đoạn gặp lỗi.
+                    // Không chuyển qua câu sau khi câu hiện tại bị lỗi, tránh mất phần giữa câu.
                     console.warn('[TTS UTTERANCE ERROR]', event && event.error);
-                    index++;
-                    setTimeout(next, 180);
+                    completePhrase(false);
                 };
+
+                // Phòng trường hợp trình duyệt không phát onend/onerror trên một số thiết bị.
+                const estimatedMs = Math.max(5000, Math.min(30000, phrases[index].length * 180 + 4500));
+                phraseTimer = setTimeout(() => completePhrase(false), estimatedMs);
                 try { synth.speak(utter); }
-                catch (err) { console.warn('[TTS SPEAK ERROR]', err); finish(false); }
+                catch (err) {
+                    console.warn('[TTS SPEAK ERROR]', err);
+                    completePhrase(false);
+                }
             };
-            setTimeout(next, 100);
+            setTimeout(next, 120);
         });
     }
 
@@ -1618,17 +1658,21 @@
         stopRobotSpeaking();
         isRobotSpeaking = true;
         let interruptedByUser = false;
-        speechAbortResolvers.push(() => { interruptedByUser = true; });
+        const markInterrupted = () => { interruptedByUser = true; };
+        speechAbortResolvers.push(markInterrupted);
         setRobotPose('speaking', 'Đang nói... (Chạm để ngắt lời)');
 
         try {
             let completed = false;
             if (preloadedAudioBase64) {
-                // Không dùng timeout cố định: audio dài phải được phát hết mới chuyển trạng thái.
+                // Chỉ chuyển sang Web Speech khi tệp audio không phát được.
                 completed = await playWavBase64Async(preloadedAudioBase64);
             }
             if (!completed && !interruptedByUser) {
                 completed = await speakWithWebSpeechAsync(phrases, getBestVietnameseVoice());
+            }
+            if (!completed && !interruptedByUser) {
+                console.warn('[TTS] Một hoặc nhiều đoạn chưa phát hoàn tất.');
             }
         } catch (err) {
             console.warn('[TTS PLAYBACK ERROR]', err);
@@ -1638,7 +1682,9 @@
         }
 
         isRobotSpeaking = false;
-        if (!interruptedByUser) setRobotPose('idle');
+        const interruptedAtEnd = interruptedByUser;
+        speechAbortResolvers = speechAbortResolvers.filter(fn => fn !== markInterrupted);
+        if (!interruptedAtEnd) setRobotPose('idle');
         return interruptedByUser;
     }
 
@@ -1752,6 +1798,7 @@
     let liveTokenCache = null;
     let liveTokenFetchPromise = null;
     let liveDeterministicReplyPending = '';
+    let liveExpectedExactReply = '';
     let liveMenuToolCallInProgress = false;
 
     async function fetchGeminiLiveTokenData() {
@@ -1906,6 +1953,7 @@
                 encodeURIComponent(tokenData.token);
             const ws = new WebSocket(wsUrl);
             liveSocket = ws;
+            let liveMessageQueue = Promise.resolve();
 
             await new Promise((resolve, reject) => {
                 let settled = false;
@@ -1932,36 +1980,38 @@
                     }
                 };
 
-                ws.onmessage = async (event) => {
-                    if (!isCurrentStart() || liveSocket !== ws) return;
-                    let message;
-                    try {
-                        message = JSON.parse(typeof event.data === 'string' ? event.data : await event.data.text());
-                    } catch (err) {
-                        console.warn('[GEMINI LIVE MESSAGE PARSE]', err);
-                        return;
-                    }
-                    if (!isCurrentStart() || liveSocket !== ws) return;
+                ws.onmessage = (event) => {
+                    liveMessageQueue = liveMessageQueue.then(async () => {
+                        if (!isCurrentStart() || liveSocket !== ws) return;
+                        let message;
+                        try {
+                            message = JSON.parse(typeof event.data === 'string' ? event.data : await event.data.text());
+                        } catch (err) {
+                            console.warn('[GEMINI LIVE MESSAGE PARSE]', err);
+                            return;
+                        }
+                        if (!isCurrentStart() || liveSocket !== ws) return;
 
-                    if (message.error && !settled) {
-                        console.error('[GEMINI LIVE SETUP ERROR]', message.error);
-                        settled = true;
-                        clearTimeout(setupTimer);
-                        reject(new Error(message.error.message || 'Gemini Live từ chối cấu hình phiên.'));
-                        return;
-                    }
-
-                    if (message.setupComplete) {
-                        if (!settled) {
+                        if (message.error && !settled) {
+                            console.error('[GEMINI LIVE SETUP ERROR]', message.error);
                             settled = true;
                             clearTimeout(setupTimer);
-                            liveConnecting = false;
-                            liveSessionActive = true;
-                            resolve();
+                            reject(new Error(message.error.message || 'Gemini Live từ chối cấu hình phiên.'));
+                            return;
                         }
-                        return;
-                    }
-                    await handleGeminiLiveMessage(message);
+
+                        if (message.setupComplete) {
+                            if (!settled) {
+                                settled = true;
+                                clearTimeout(setupTimer);
+                                liveConnecting = false;
+                                liveSessionActive = true;
+                                resolve();
+                            }
+                            return;
+                        }
+                        await handleGeminiLiveMessage(message);
+                    }).catch(err => console.error('[GEMINI LIVE MESSAGE HANDLER]', err));
                 };
 
                 ws.onerror = () => {
@@ -2369,6 +2419,7 @@
                 liveCurrentAssistantTranscript = '';
                 liveLastAssistantTextChunk = '';
                 liveLastUserTranscriptChunk = '';
+                liveExpectedExactReply = '';
             }
             liveCurrentUserTranscript = mergeLiveUserTranscript(liveCurrentUserTranscript, inputText);
             document.getElementById('robotSpeechText').innerHTML =
@@ -2378,8 +2429,10 @@
         if (outputText && !suppressModelReplyForMenu && !liveAssistantFinalized) {
             liveMicMuted = true;
             liveLastAssistantTranscriptAt = Date.now();
-            liveCurrentAssistantTranscript = mergeLiveAssistantTranscript(liveCurrentAssistantTranscript, outputText);
-            document.getElementById('robotSpeechText').textContent = liveCurrentAssistantTranscript.trim();
+            if (!liveExpectedExactReply) {
+                liveCurrentAssistantTranscript = mergeLiveAssistantTranscript(liveCurrentAssistantTranscript, outputText);
+                document.getElementById('robotSpeechText').textContent = liveCurrentAssistantTranscript.trim();
+            }
             setRobotPose('speaking', 'Bé Phin AI đang trả lời...');
         }
 
@@ -2414,8 +2467,8 @@
                 liveMenuToolCallInProgress = false;
                 liveTurnToolHandled = true;
                 stopGeminiLivePlayback();
-                document.getElementById('robotSpeechText').textContent = exactReply;
                 if (!requestLiveAssistantSpeech(exactReply)) {
+                    document.getElementById('robotSpeechText').textContent = exactReply;
                     setRobotPose('idle', 'Đã hiển thị kết quả thực đơn');
                 }
                 return;
@@ -2505,18 +2558,18 @@
 
         const now = liveAudioContext.currentTime;
         const scheduledAhead = Math.max(0, liveNextPlaybackTime - now);
-        const underrun = livePlaybackStartedForTurn && scheduledAhead <= 0.055;
+        const underrun = livePlaybackStartedForTurn && scheduledAhead <= 0.12;
         const needsStart = !livePlaybackStartedForTurn || underrun;
 
         if (needsStart) {
             // Chỉ đệm dài ở đầu lượt. Nếu luồng bị hụt giữa câu, tiếp tục với
             // khoảng chờ ngắn để tránh tạo thêm khoảng lặng dài giữa các từ.
-            const minimumBuffered = livePlaybackStartedForTurn ? 0.055 : 0.28;
+            const minimumBuffered = livePlaybackStartedForTurn ? 0.12 : 0.38;
             if (!forceFlush && livePcmQueueDuration < minimumBuffered) {
                 livePlaybackPrimed = false;
                 return;
             }
-            const leadTime = forceFlush ? 0.06 : (livePlaybackStartedForTurn ? 0.06 : 0.28);
+            const leadTime = forceFlush ? 0.08 : (livePlaybackStartedForTurn ? 0.12 : 0.38);
             liveNextPlaybackTime = now + leadTime;
             livePlaybackStartedForTurn = true;
             livePlaybackPrimed = true;
@@ -2595,6 +2648,7 @@
             livePlaybackStartedForTurn = false;
             liveCurrentUserTranscript = '';
             liveCurrentAssistantTranscript = '';
+            liveExpectedExactReply = '';
             liveLastAssistantTextChunk = '';
             liveLastUserTranscriptChunk = '';
             liveLastAssistantTranscriptAt = 0;
@@ -2702,9 +2756,12 @@
         livePcmQueueDuration = 0;
         liveNextPlaybackTime = liveAudioContext ? liveAudioContext.currentTime : 0;
         liveCurrentUserTranscript = '';
-        liveCurrentAssistantTranscript = '';
-        liveLastAssistantTextChunk = '';
+        liveCurrentAssistantTranscript = value;
+        liveExpectedExactReply = value;
+        liveLastAssistantTextChunk = value;
         liveLastUserTranscriptChunk = '';
+        liveLastAssistantTranscriptAt = Date.now();
+        document.getElementById('robotSpeechText').textContent = value;
         setRobotPose('thinking', 'Bé Phin đang phản hồi...');
 
         const instruction = `Hãy trả lời khách bằng chính giọng nói hiện tại của phiên Gemini Live. Đọc nguyên văn nội dung sau đúng một lần, không lặp lại và không thêm lời dẫn: ${value}`;
@@ -2715,6 +2772,7 @@
             console.error('[LIVE ACTION SPEECH ERROR]', err);
             liveInputTurnActive = false;
             liveTurnToolHandled = false;
+            liveExpectedExactReply = '';
             liveMicMuted = !liveMicEnabled;
             liveOutputActive = false;
             setRobotPose(liveMicEnabled ? 'listening' : 'idle',
@@ -2752,7 +2810,7 @@
             }
 
             // Cập nhật trạng thái/thẻ đơn, không phát audioBase64 TTS của server.
-            await handleRobotResponse(data, true);
+            await handleRobotResponse(data, true, true);
             liveToolBusy = false;
             const reply = data.reply || (intent === 'confirm'
                 ? 'Dạ, đơn hàng đã được xác nhận.'
@@ -2841,7 +2899,7 @@
                 document.getElementById('robotSpeechText').textContent = data.reply || 'Dạ, em đang kiểm tra đơn của mình ạ.';
             } else {
                 // Cập nhật thẻ/đơn/trạng thái giao diện nhưng không phát TTS lần thứ hai.
-                await handleRobotResponse(data, true);
+                await handleRobotResponse(data, true, true);
             }
             const reply = data.reply || (data.success
                 ? 'Dạ, yêu cầu của mình đã được gửi đến nhân viên.'
@@ -2890,12 +2948,11 @@
         liveInputTurnActive = true;
         liveToolBusy = true;
         liveMicMuted = true;
-        // Bỏ transcript tạm trước tool call; câu trả lời sau khi nhận toolResponse là một đoạn mới.
-        liveCurrentAssistantTranscript = '';
-        liveLastAssistantTextChunk = '';
+        // Giữ phần transcript đã hiển thị trước tool call; phản hồi sau toolResponse
+        // thường là bản hoàn chỉnh của cùng lượt và cần được nối/cập nhật, không reset từ đầu.
         liveAssistantFinalized = false;
-        liveLastAssistantTranscriptAt = 0;
         liveTurnCompleteAt = 0;
+        setRobotPose('thinking', 'Bé Phin đang cập nhật đơn...');
         const functionResponses = [];
         const calls = toolCall.functionCalls || [];
         const explicitServiceIntent = detectLiveServiceIntent(liveCurrentUserTranscript);
@@ -2956,11 +3013,7 @@
                         toolResult: { success: false, message: data.message || 'Lỗi máy chủ.' }
                     };
                 }
-                if (effectiveToolName === 'tra_cuu_thuc_don' && detectLiveOrderLookupIntent(liveCurrentUserTranscript)) {
-                    document.getElementById('robotSpeechText').textContent = data?.reply || 'Dạ, em đang kiểm tra đơn của mình ạ.';
-                } else {
-                    await handleRobotResponse(data, true);
-                }
+                await handleRobotResponse(data, true, true);
 
                 if ((effectiveToolName === 'tra_cuu_thuc_don' || effectiveToolName === 'goi_y_mon') &&
                     typeof data?.reply === 'string' && data.reply.trim()) {
@@ -3014,6 +3067,7 @@
         liveTurnToolHandled = false;
         liveCurrentUserTranscript = value;
         liveCurrentAssistantTranscript = '';
+        liveExpectedExactReply = '';
         liveLastAssistantTextChunk = '';
         liveLastUserTranscriptChunk = '';
         stopRobotSpeaking();
@@ -3051,6 +3105,7 @@
         liveActionFallbackBusy = false;
         livePendingScreenAction = null;
         liveDeterministicReplyPending = '';
+        liveExpectedExactReply = '';
         liveMenuToolCallInProgress = false;
         liveTokenCache = null;
         liveLastAssistantTextChunk = '';
@@ -3655,7 +3710,7 @@
     }
 
     async function handlePendingActionResponse(data) {
-        await handleRobotResponse(data, true);
+        await handleRobotResponse(data, true, true);
         const reply = data?.reply || data?.message || 'Dạ, thao tác đã được xử lý.';
         const liveReady = await ensureGeminiLiveForText();
         if (liveReady && requestLiveAssistantSpeech(reply)) return;
@@ -3749,12 +3804,14 @@
         }
     }
 
-    async function handleRobotResponse(data, suppressSpeech = false) {
-        if (data.transcript) {
-            document.getElementById('robotSpeechText').innerHTML =
-                `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(data.transcript)}"</small><span>${escapeRobotHtml(data.reply)}</span>`;
-        } else {
-            document.getElementById('robotSpeechText').textContent = data.reply;
+    async function handleRobotResponse(data, suppressSpeech = false, suppressTranscript = false) {
+        if (!suppressTranscript) {
+            if (data.transcript) {
+                document.getElementById('robotSpeechText').innerHTML =
+                    `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(data.transcript)}"</small><span>${escapeRobotHtml(data.reply)}</span>`;
+            } else {
+                document.getElementById('robotSpeechText').textContent = data.reply;
+            }
         }
 
         const box = document.getElementById('robotSuggestedBox');
@@ -3793,7 +3850,7 @@
             const total = Number(draft.tongTienDuKien || 0).toLocaleString('vi-VN');
 
             box.innerHTML = `
-                <div class="bg-white rounded-4 border shadow-sm p-3 mb-2" style="border-color: var(--terracotta) !important;">
+                <div class="robot-pending-order-card bg-white rounded-4 border shadow-sm p-3 mb-2" style="border-color: var(--terracotta) !important;">
                     <div class="d-flex justify-content-between align-items-center mb-2">
                         <div class="d-flex align-items-center gap-2">
                             <i class="bi bi-clipboard-check fs-5" style="color:var(--coffee-primary);"></i>
@@ -3803,11 +3860,12 @@
                             <i class="bi bi-mic-fill me-1"></i>Nói “Đúng” hoặc sửa món
                         </span>
                     </div>
-                    <div class="robot-order-items-list" style="max-height:86px; overflow-y:auto; overscroll-behavior:contain; padding-right:3px;">
+                    <div class="robot-order-items-list" style="max-height:min(30vh, 250px); overflow-y:auto; overscroll-behavior:contain; padding-right:3px; scrollbar-width:thin;">
                         ${itemsHtml}
                     </div>
-                    <div class="fw-bold mt-2 py-1" style="color:var(--coffee-primary); position:sticky; bottom:0; background:#fff;">Tổng tiền dự kiến: ${total}đ</div>
-                    <div class="d-flex gap-2 mt-3">
+                    <div class="robot-order-footer" style="position:sticky; bottom:0; z-index:3; padding-top:4px; background:#fff;">
+                        <div class="fw-bold py-2" style="color:var(--coffee-primary); background:#fff;">Tổng tiền dự kiến: ${total}đ</div>
+                        <div class="d-flex gap-2">
                         <button type="button" class="btn btn-sm flex-fill rounded-3 text-white fw-semibold"
                                 style="background:var(--espresso-dark);" onclick="confirmRobotOrder('${escapeRobotHtml(draft.token)}')">
                             <i class="bi bi-check-lg me-1"></i>Xác nhận đơn
@@ -3816,8 +3874,10 @@
                                 style="border-color:var(--border-soft);" onclick="cancelRobotOrder('${escapeRobotHtml(draft.token)}')">
                             Hủy đơn nháp
                         </button>
+                        </div>
                     </div>
                 </div>`;
+            box.scrollTop = 0;
         } else {
             hasActivePendingOrder = false;
             activePendingToken = null;

@@ -646,7 +646,7 @@ namespace CoffeeAgent.Controllers
             return File(wavBytes, mime);
         }
 
-        private static string BuildVoiceToolReply(string action, object result, string? tenBan = null)
+        private static string BuildVoiceToolReply(string action, object result, string? tenBan = null, bool includeOrderUpsell = true)
         {
             JsonNode? node = null;
             try
@@ -699,7 +699,7 @@ namespace CoffeeAgent.Controllers
             {
                 "ORDER_ADDED" => BuildOrderAddedReply(node, tenBan),
                 "ORDER_UPDATED" => BuildOrderUpdatedReply(node),
-                "ORDER_CONFIRMATION_REQUIRED" => BuildOrderConfirmationReply(node, tenBan),
+                "ORDER_CONFIRMATION_REQUIRED" => BuildOrderConfirmationReply(node, tenBan, includeOrderUpsell),
                 "STAFF_CALLED" => $"Dạ vâng, mình đã báo nhân viên phục vụ đến {tenBan ?? "bàn của bạn"} ngay rồi ạ!",
                 "OPEN_PAYMENT" => "Dạ vâng, mình đã gửi yêu cầu thanh toán tới thu ngân rồi ạ. Bạn đợi nhân viên hỗ trợ trong giây lát nhé!",
                 "SUGGEST_ITEMS" => "Dạ, quán mình có mấy món này rất hợp với nhu cầu của bạn. Bạn xem gợi ý bên dưới hoặc nói tên món để mình lên đơn nhé!",
@@ -727,7 +727,7 @@ var viCulture = CultureInfo.GetCultureInfo("vi-VN");
             return $"Dạ em đã cập nhật {name}{sizeText} và báo lại quầy pha chế rồi ạ{totalText}. Anh chị cần em hỗ trợ thêm gì nữa không?";
         }
 
-        private static string BuildOrderConfirmationReply(JsonNode? node, string? tenBan = null)
+        private static string BuildOrderConfirmationReply(JsonNode? node, string? tenBan = null, bool includeUpsell = true)
         {
             var itemsArray = node?["items"]?.AsArray();
             decimal total = node?["tongTienDuKien"]?.GetValue<decimal>() ?? 0m;
@@ -756,7 +756,7 @@ var viCulture = CultureInfo.GetCultureInfo("vi-VN");
                         customNote = string.IsNullOrWhiteSpace(customNote) ? "trân châu" : customNote + ", trân châu";
                     string noteTxt = string.IsNullOrWhiteSpace(customNote) ? "" : $" ({customNote})";
                     return $"{qty} {itemName}{szTxt}{noteTxt}";
-                });
+                }).ToList();
 
                 // Món đồ uống có size; món bánh/đồ ăn không có size trong dữ liệu đơn nháp.
                 var drinkItems = itemsArray
@@ -766,6 +766,15 @@ var viCulture = CultureInfo.GetCultureInfo("vi-VN");
                 bool hasDrink = drinkItems.Count > 0;
                 bool hasDrinkWithoutPearl = drinkItems.Any(it => !(it?["coTranChau"]?.GetValue<bool>() ?? false));
 
+                if (!includeUpsell)
+                {
+                    // Chỉ đọc lại tối đa hai món vừa được đưa lên đầu danh sách, tránh đọc dài cả đơn.
+                    var changedSummary = summaryParts.Take(2).ToList();
+                    if (summaryParts.Count > changedSummary.Count)
+                        changedSummary.Add("và các món khác");
+                    return $"Dạ em đã ghi nhận {string.Join(", ", changedSummary)}{totalText}. Anh chị kiểm tra đơn giúp em nhé?";
+                }
+
                 string followUp;
                 if (hasDrink && hasDrinkWithoutPearl && !hasFood)
                     followUp = "Mình có muốn thêm trân châu hoặc gọi kèm bánh không ạ?";
@@ -774,9 +783,12 @@ var viCulture = CultureInfo.GetCultureInfo("vi-VN");
                 else if (hasDrink && !hasFood)
                     followUp = "Mình có muốn gọi thêm bánh ăn kèm không ạ?";
                 else
-                    followUp = "Anh chị chốt đơn này để em gửi xuống quầy pha chế nhé?";
+                    followUp = "Anh chị kiểm tra đơn nháp và xác nhận giúp em nhé?";
 
-                return $"Dạ em lên giúp anh chị {string.Join(", ", summaryParts)}{totalText}. {followUp}";
+                var initialSummary = summaryParts.Take(3).ToList();
+                if (summaryParts.Count > initialSummary.Count)
+                    initialSummary.Add("và các món khác");
+                return $"Dạ em lên giúp anh chị {string.Join(", ", initialSummary)}{totalText}. {followUp}";
             }
 
             string name = node?["tenSanPham"]?.GetValue<string>() ?? "món bạn chọn";
@@ -1031,13 +1043,13 @@ THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPha
 Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn M cho đồ uống; món ăn/bánh không có size.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
 Khi khách thêm món vào đơn nháp, dùng che_do=append. Khi gọi món lần đầu, dùng replace. Khi sửa đơn nháp, dùng update hoặc remove phù hợp.
-Sau khi công cụ tạo đơn nháp thành công, đọc lại món và tổng tiền. Nếu đơn có đồ uống chưa thêm trân châu và chưa có bánh, hỏi đúng một câu: “Mình có muốn thêm trân châu hoặc gọi kèm bánh không ạ?”. Nếu đơn đã có bánh nhưng đồ uống chưa có trân châu, chỉ hỏi có muốn thêm trân châu; nếu đồ uống đã có trân châu nhưng chưa có bánh, chỉ hỏi có muốn gọi kèm bánh. Nếu khách nói “không”, “không cần”, “thôi” ngay sau câu hỏi món kèm, hiểu là từ chối món thêm chứ KHÔNG phải hủy đơn; giữ nguyên đơn nháp và hỏi khách xác nhận chốt đơn. Chỉ hủy đơn khi khách nói rõ “hủy đơn”, “bỏ toàn bộ đơn” hoặc “không đặt nữa”. Nếu khách đồng ý thêm nhưng chưa nói rõ món nào, hỏi lại; không tự ý thêm món. Chỉ chốt đơn khi khách đồng ý rõ ràng.
+Chỉ sau lần đầu tạo đơn nháp mới (che_do=replace), nếu đơn có đồ uống phù hợp thì được hỏi một câu gợi ý món kèm. Không lặp câu hỏi upsell sau thao tác append thêm bánh, update size/số lượng/tùy chọn hoặc xóa món. Khi đó chỉ báo thay đổi và mời khách kiểm tra/xác nhận đơn. Nếu khách nói “không”, “không cần”, “thôi” ngay sau câu hỏi món kèm, hiểu là từ chối món thêm chứ KHÔNG phải hủy đơn; giữ nguyên đơn nháp và hỏi khách xác nhận chốt đơn. Chỉ hủy đơn khi khách nói rõ “hủy đơn”, “bỏ toàn bộ đơn” hoặc “không đặt nữa”. Nếu khách đồng ý thêm nhưng chưa nói rõ món nào, hỏi lại; không tự ý thêm món. Chỉ chốt đơn khi khách đồng ý rõ ràng.
 Chỉ gọi xac_nhan_don_hang khi khách nói rõ đồng ý/chốt/gửi đơn/đúng. Chỉ gọi huy_don_nhap khi khách yêu cầu hủy rõ ràng.
 KHI KHÁCH GỌI NHÂN VIÊN: Nếu khách nói gọi nhân viên, nhờ nhân viên, cần phục vụ, xin nước lọc/khăn giấy/ống hút/thìa/đũa hoặc cần hỗ trợ tại bàn, BẮT BUỘC gọi công cụ goi_nhan_vien. Điền noi_dung bằng đúng lý do khách vừa nói. Không chỉ trả lời bằng lời nói và không tự nhận đã gọi nếu chưa gọi công cụ.
 KHI KHÁCH YÊU CẦU THANH TOÁN: Nếu khách nói tính tiền, thanh toán, thanh toán giúp, lấy hóa đơn hoặc ra bill, BẮT BUỘC gọi công cụ yeu_cau_thanh_toan. Đây chỉ là gửi yêu cầu tới thu ngân, KHÔNG tự đánh dấu hóa đơn đã thanh toán. Không chỉ trả lời bằng lời nói.
 Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Không bịa dữ liệu.
 KHI GỢI Ý MÓN: Với goi_y_mon, phải chọn 1-3 MaSanPham có thật trong THỰC ĐƠN và truyền vào ma_san_pham_goi_y. Nếu khách nêu tên món/cụm từ cụ thể, điền tu_khoa đúng nội dung đó. Với tra_cuu_thuc_don, nếu khách hỏi tên món cụ thể thì giữ đầy đủ tên/cụm tên món trong tu_khoa, không rút còn một từ chung như “trà”. Nếu khách nêu tên một món cụ thể mà thực đơn không có kết quả khớp, phải nói rõ chưa tìm thấy; tuyệt đối không thay bằng món ngẫu nhiên. Chỉ được nhắc tên những món mà công cụ trả về; danh sách thẻ món phải trùng với các món được nói.
-Sau khi nhận kết quả công cụ, nếu kết quả có reply_to_customer thì đọc đúng một lần. Nếu câu đó dài, rút gọn còn một câu ngắn nhưng phải giữ đúng trạng thái và thông tin quan trọng; không được lặp lại nội dung hoặc tự thêm lời gợi ý. Nếu success=false, nói ngắn gọn rằng thao tác chưa thực hiện được.
+Sau khi nhận kết quả công cụ, nếu kết quả có reply_to_customer thì phải đọc đầy đủ, nguyên văn đúng một lần; không rút gọn, không bỏ từ, không ngắt câu và không tự thêm lời dẫn. Nếu success=false, nói ngắn gọn rằng thao tác chưa thực hiện được.
 Chỉ nói rằng thao tác đã thành công sau khi nhận kết quả công cụ thành công.
 
 NGỮ CẢNH BÀN:
@@ -1054,7 +1066,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     {
                         ["responseModalities"] = new JsonArray("AUDIO"),
                         ["temperature"] = 0.2,
-                        ["maxOutputTokens"] = 256,
+                        ["maxOutputTokens"] = 512,
                         ["speechConfig"] = new JsonObject
                         {
                             ["languageCode"] = "vi-VN",
@@ -1217,6 +1229,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 object result;
                 string action;
                 string reply;
+                bool includeOrderUpsellForReply = true;
                 JsonNode? pendingOrder = null;
 
                 switch (req.ToolName.Trim())
@@ -1270,6 +1283,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                         {
                             var items = ParseAiOrderItems(args["danh_sach_mon"] as JsonArray, products);
                             var existing = await GetActivePendingOrderForTableAsync(req.MaBan);
+                            includeOrderUpsellForReply = ShouldIncludeOrderUpsell(mode, existing, items);
                             var exec = await CapNhatDonNhapTheoCheDoAsync(req.MaBan, items, mode, existing);
                             result = exec.Result;
                             action = exec.Action;
@@ -1356,7 +1370,8 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     AppendSessionTurn(req.MaBan, "user", req.UserTranscript.Trim());
                 reply = action == "SUGGEST_ITEMS"
                     ? BuildLiveSuggestedItemsReply(suggestedItems)
-                    : BuildVoiceToolReply(action, result, auth.Ban.TenBan);
+                    : BuildVoiceToolReply(action, result, auth.Ban.TenBan,
+                        includeOrderUpsell: requestedTool != "them_mon_vao_ban" || includeOrderUpsellForReply);
                 AppendSessionTurn(req.MaBan, "assistant", reply);
 
                 return Ok(new
@@ -2207,7 +2222,8 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     string deterministicMode = existingDraft == null ? "replace" : "append";
                     var deterministicExec = await CapNhatDonNhapTheoCheDoAsync(
                         resolvedMaBan, deterministicOrderItems, deterministicMode, existingDraft);
-                    string deterministicReply = BuildVoiceToolReply(deterministicExec.Action, deterministicExec.Result, tenBan);
+                    string deterministicReply = BuildVoiceToolReply(deterministicExec.Action, deterministicExec.Result, tenBan,
+                        includeOrderUpsell: ShouldIncludeOrderUpsell(deterministicMode, existingDraft, deterministicOrderItems));
                     AppendSessionTurn(resolvedMaBan, "assistant", deterministicReply);
                     JsonNode? deterministicPending = deterministicExec.Action == "ORDER_CONFIRMATION_REQUIRED"
                         ? JsonNode.Parse(JsonSerializer.Serialize(deterministicExec.Result))
@@ -2382,7 +2398,8 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     if (parsedItems.Count > 0 || (draftMode == "remove" && existingDraft != null))
                     {
                         var draftExec = await CapNhatDonNhapTheoCheDoAsync(resolvedMaBan, parsedItems, draftMode, existingDraft);
-                        string draftReply = BuildVoiceToolReply(draftExec.Action, draftExec.Result, tenBan);
+                        string draftReply = BuildVoiceToolReply(draftExec.Action, draftExec.Result, tenBan,
+                            includeOrderUpsell: ShouldIncludeOrderUpsell(draftMode, existingDraft, parsedItems));
                         AppendSessionTurn(resolvedMaBan, "assistant", draftReply);
 
                         JsonNode? pendingNode = draftExec.Action == "ORDER_CONFIRMATION_REQUIRED"
@@ -2724,10 +2741,11 @@ Bạn có các công cụ nghiệp vụ sau để phục vụ khách từ đầu
 
 Quy tắc giao tiếp:
 - Tận dụng NGỮ CẢNH PHIÊN BÀN để hiểu câu nối tiếp ('lấy món thứ 2', 'thêm 1 ly nữa', 'đổi sang size L ít đá', 'kèm thêm bánh').
-- Sau khi khách thêm đồ uống vào đơn nháp, chủ động hỏi ngắn gọn khách có muốn thêm trân châu hoặc bánh ăn kèm không; nếu đơn đã có bánh thì chỉ hỏi về trân châu, nếu đồ uống đã có trân châu thì chỉ hỏi về bánh. Không hỏi lặp lại khi đơn đã có cả hai. Nếu khách nói không/không cần/thôi ngay sau câu hỏi này, hiểu là từ chối món kèm chứ không hủy đơn; giữ đơn nháp và hỏi xác nhận chốt đơn. Chỉ hủy khi khách yêu cầu hủy rõ ràng.
+- Chỉ hỏi gợi ý topping/bánh một lần sau lần đầu tạo đơn nháp có đồ uống. Không hỏi upsell sau khi thêm bánh hoặc đổi size/số lượng/tùy chọn. Sau các thao tác đó chỉ xác nhận đúng thay đổi và mời khách kiểm tra đơn. Nếu khách từ chối món kèm, giữ đơn nháp; chỉ hủy khi khách yêu cầu hủy rõ ràng.
 - Trả lời tiếng Việt tự nhiên, đi thẳng trọng tâm: mặc định 1 câu ngắn (khoảng 8-18 từ), tối đa 2 câu khi cần hỏi thêm thông tin. Không chào lại, không nhắc lại câu khách, không lặp món, không tự thêm gợi ý ngoài yêu cầu và không giải thích quy trình.
 - Khi khách hỏi tên món cụ thể, chỉ nêu món khớp với thực đơn; nếu không có kết quả khớp thì nói rõ chưa tìm thấy, không thay bằng món ngẫu nhiên. Tên món trong câu trả lời và thẻ gợi ý phải giống nhau.
 - Không nhắc lại cùng một món trong hai lượt liên tiếp, trừ khi khách hỏi lại chính món đó.
+- Khi kết quả công cụ có trường reply_to_customer, phải dùng nguyên văn trường đó đúng một lần; không tự viết lại, không thêm câu upsell và không nhắc lại câu trả lời trước đó.
 - Không dùng ký tự markdown (*, #, `).
 
 NGỮ CẢNH PHIÊN BÀN:
@@ -2752,6 +2770,7 @@ THỰC ĐƠN ĐANG BÁN:
 
                 string finalReply = "";
                 JsonNode? pendingOrder = null;
+                bool includeOrderUpsellForPendingReply = true;
 
                 for (int turn = 0; turn < 3; turn++)
                 {
@@ -2804,7 +2823,9 @@ THỰC ĐƠN ĐANG BÁN:
                         {
                             string mode = (args["che_do"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
                             var listItems = ParseAiOrderItems(args["danh_sach_mon"]?.AsArray(), sanPhams);
-                            exec = await CapNhatDonNhapTheoCheDoAsync(maBan, listItems, mode, await GetActivePendingOrderForTableAsync(maBan));
+                            var currentDraftForTool = await GetActivePendingOrderForTableAsync(maBan);
+                            includeOrderUpsellForPendingReply = ShouldIncludeOrderUpsell(mode, currentDraftForTool, listItems);
+                            exec = await CapNhatDonNhapTheoCheDoAsync(maBan, listItems, mode, currentDraftForTool);
                             if (exec.Action == "ORDER_CONFIRMATION_REQUIRED")
                             {
                                 pendingOrder = JsonNode.Parse(JsonSerializer.Serialize(exec.Result));
@@ -2834,10 +2855,19 @@ THỰC ĐƠN ĐANG BÁN:
                             clientAction = exec.Action;
                         }
 
+                        JsonNode functionResultNode = JsonSerializer.SerializeToNode(exec.Result) ?? new JsonObject();
+                        if (fnName == "them_mon_vao_ban" && exec.Action == "ORDER_CONFIRMATION_REQUIRED")
+                        {
+                            string exactDraftReply = BuildVoiceToolReply(exec.Action, exec.Result, tenBan,
+                                includeOrderUpsell: includeOrderUpsellForPendingReply);
+                            if (functionResultNode is JsonObject functionResultObject)
+                                functionResultObject["reply_to_customer"] = exactDraftReply;
+                        }
+
                         var functionResponse = new JsonObject
                         {
                             ["name"] = fnName,
-                            ["response"] = JsonNode.Parse(JsonSerializer.Serialize(exec.Result))
+                            ["response"] = functionResultNode
                         };
 
                         string? functionCallId = fc["id"]?.GetValue<string>();
@@ -2862,7 +2892,8 @@ THỰC ĐƠN ĐANG BÁN:
                 if (string.IsNullOrWhiteSpace(finalReply))
                 {
                     finalReply = pendingOrder != null
-                        ? BuildVoiceToolReply("ORDER_CONFIRMATION_REQUIRED", JsonSerializer.Deserialize<object>(pendingOrder.ToJsonString())!, tenBan)
+                        ? BuildVoiceToolReply("ORDER_CONFIRMATION_REQUIRED", JsonSerializer.Deserialize<object>(pendingOrder.ToJsonString())!, tenBan,
+                            includeOrderUpsell: includeOrderUpsellForPendingReply)
                         : "Dạ mình đã tiếp nhận yêu cầu cho bạn rồi ạ! Bạn cần mình hỗ trợ thêm món gì nữa không?";
                 }
 
@@ -2939,6 +2970,22 @@ THỰC ĐƠN ĐANG BÁN:
             return result;
         }
 
+        private static bool ShouldIncludeOrderUpsell(
+            string mode,
+            PendingRobotOrder? existingDraft,
+            List<PendingOrderItem> incomingItems)
+        {
+            mode = (mode ?? "replace").Trim().ToLowerInvariant();
+            if (mode == "replace") return true;
+            if (mode != "append") return false;
+
+            bool existingHasDrink = existingDraft?.Items.Any(item => !string.IsNullOrWhiteSpace(item.Size)) == true;
+            bool incomingHasDrink = incomingItems?.Any(item => !string.IsNullOrWhiteSpace(item.Size)) == true;
+            // Chỉ hỏi khi đơn trước chưa có đồ uống và lượt append này bổ sung đồ uống đầu tiên.
+            // Thêm bánh hoặc thêm một đồ uống nữa không lặp lại câu hỏi topping/bánh.
+            return incomingHasDrink && !existingHasDrink;
+        }
+
         private async Task<(object Result, string Action)> CapNhatDonNhapTheoCheDoAsync(
             int maBan,
             List<PendingOrderItem> incomingItems,
@@ -2992,6 +3039,7 @@ THỰC ĐƠN ĐANG BÁN:
                 if (incomingItems.Count == 0)
                     return (new { success = false, message = "Mình chưa xác định được món cần sửa trong đơn nháp." }, "NONE");
 
+                var recentlyUpdatedItems = new List<PendingOrderItem>();
                 foreach (var update in incomingItems)
                 {
                     var target = workingItems.FirstOrDefault(x => x.MaSanPham == update.MaSanPham);
@@ -3010,12 +3058,22 @@ THỰC ĐƠN ĐANG BÁN:
                         target.DonGia = target.DonGiaCoBan + (target.Size == "L" ? 10000m : 0m) + (target.CoTranChau ? 10000m : 0m);
                     if (!string.IsNullOrWhiteSpace(update.GhiChu))
                         target.GhiChu = update.GhiChu;
+                    if (!recentlyUpdatedItems.Contains(target))
+                        recentlyUpdatedItems.Add(target);
+                }
+
+                // Đưa món vừa sửa lên đầu danh sách để khách thấy ngay size/ghi chú mới.
+                foreach (var updatedItem in recentlyUpdatedItems.AsEnumerable().Reverse())
+                {
+                    workingItems.Remove(updatedItem);
+                    workingItems.Insert(0, updatedItem);
                 }
                 return await TaoDonChoXacNhanNhieuMonAsync(workingItems, maBan);
             }
 
             if (mode == "append" && workingItems.Count > 0)
             {
+                var recentlyAddedItems = new List<PendingOrderItem>();
                 foreach (var add in incomingItems)
                 {
                     var same = workingItems.FirstOrDefault(x =>
@@ -3023,7 +3081,19 @@ THỰC ĐƠN ĐANG BÁN:
                         x.CoTranChau == add.CoTranChau &&
                         string.Equals(x.GhiChu, add.GhiChu, StringComparison.OrdinalIgnoreCase));
                     if (same != null) same.SoLuong += add.SoLuong;
-                    else workingItems.Add(add);
+                    else
+                    {
+                        same = add;
+                        workingItems.Add(add);
+                    }
+                    if (!recentlyAddedItems.Contains(same))
+                        recentlyAddedItems.Add(same);
+                }
+
+                foreach (var addedItem in recentlyAddedItems.AsEnumerable().Reverse())
+                {
+                    workingItems.Remove(addedItem);
+                    workingItems.Insert(0, addedItem);
                 }
                 return await TaoDonChoXacNhanNhieuMonAsync(workingItems, maBan);
             }
