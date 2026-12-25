@@ -413,17 +413,26 @@
         .robot-pending-order-card {
             display: flex;
             flex-direction: column;
-            max-height: min(44vh, 360px);
+            max-height: min(54vh, 430px);
             min-height: 0;
             overflow: hidden;
         }
+        .robot-order-header { flex: 0 0 auto; min-width: 0; }
+        .robot-order-title {
+            white-space: nowrap;
+            font-size: clamp(0.62rem, 2.4vw, 0.76rem);
+            line-height: 1.2;
+        }
         .robot-order-items-list {
-            min-height: 54px;
-            max-height: min(25vh, 210px);
+            flex: 1 1 auto;
+            min-height: 42px;
+            max-height: none;
             overflow-y: auto;
             overscroll-behavior: contain;
             -webkit-overflow-scrolling: touch;
         }
+        .robot-status-pill { white-space: normal; max-width: 94%; justify-content: center; text-align: center; line-height: 1.25; }
+        .robot-status-pill span { min-width: 0; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
         .robot-order-footer {
             flex: 0 0 auto;
             border-top: 1px solid var(--border-soft);
@@ -966,7 +975,7 @@
             </div>
         </div>
 
-        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: min(46vh, 370px); min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;"></div>
+        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: min(56vh, 460px); min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;"></div>
 
         <div class="px-3 mb-2">
             <div class="row g-2 text-center">
@@ -1826,10 +1835,24 @@
     let liveMenuToolCallInProgress = false;
     // Không hiển thị câu lệnh nội bộ gửi cho Gemini để yêu cầu đọc TTS như lời khách vừa nói.
     let liveSuppressNextInputTranscript = false;
+    let liveDeferredMicFrames = [];
+    let liveDeferredPreRoll = [];
+    let liveDeferredSpeechStarted = false;
+    let liveDeferredLastVoiceAt = 0;
+    let liveDeferredReadyToSend = false;
+    let liveDeferredCaptureStartedAt = 0;
+
+    function formatTranscriptForDisplay(text) {
+        let value = String(text || '').replace(/\s+/g, ' ').trim();
+        if (!value) return '';
+        value = value.charAt(0).toLocaleUpperCase('vi-VN') + value.slice(1);
+        if (!/[.!?…]$/.test(value)) value += '.';
+        return value;
+    }
 
     function renderLiveTranscriptBubble(text, label = 'Bạn vừa nói:') {
         const bubble = document.getElementById('robotSpeechText');
-        const value = String(text || '').trim();
+        const value = formatTranscriptForDisplay(text);
         if (!bubble || !value) return;
         bubble.innerHTML = `<small class="text-muted d-block" style="font-size:0.72rem;">${escapeRobotHtml(label)}</small><span>“${escapeRobotHtml(value)}”</span>`;
     }
@@ -2234,10 +2257,87 @@
         });
     }
 
+    function captureDeferredFollowup(samples) {
+        if (!samples || !samples.length || liveOutputActive) return;
+        const now = Date.now();
+        let sum = 0;
+        for (let i = 0; i < samples.length; i += 4) sum += samples[i] * samples[i];
+        const rms = Math.sqrt(sum / Math.max(1, Math.ceil(samples.length / 4)));
+        const frame = new Float32Array(samples);
+
+        if (!liveDeferredSpeechStarted) {
+            liveDeferredPreRoll.push(frame);
+            if (liveDeferredPreRoll.length > 8) liveDeferredPreRoll.shift();
+            if (rms >= 0.007) {
+                liveDeferredSpeechStarted = true;
+                liveDeferredCaptureStartedAt = now;
+                liveDeferredLastVoiceAt = now;
+                liveDeferredMicFrames = liveDeferredPreRoll.slice();
+                liveDeferredPreRoll = [];
+            }
+            return;
+        }
+
+        if (liveDeferredMicFrames.length < 190) liveDeferredMicFrames.push(frame); // tối đa khoảng 8 giây
+        if (rms >= 0.007) liveDeferredLastVoiceAt = now;
+        if (now - liveDeferredLastVoiceAt >= 700 || now - liveDeferredCaptureStartedAt >= 8000) {
+            liveDeferredReadyToSend = true;
+        }
+    }
+
+    function clearDeferredFollowup() {
+        liveDeferredMicFrames = [];
+        liveDeferredPreRoll = [];
+        liveDeferredSpeechStarted = false;
+        liveDeferredLastVoiceAt = 0;
+        liveDeferredReadyToSend = false;
+        liveDeferredCaptureStartedAt = 0;
+    }
+
+    function flushDeferredFollowupIfReady() {
+        if (!liveDeferredSpeechStarted || !liveSessionActive || !liveSocket || liveSocket.readyState !== WebSocket.OPEN) return false;
+        if (!liveDeferredReadyToSend && Date.now() - liveDeferredLastVoiceAt < 700) return false;
+        const frames = liveDeferredMicFrames.slice();
+        clearDeferredFollowup();
+        if (!frames.length) return false;
+
+        liveCurrentUserTranscript = '';
+        liveCurrentAssistantTranscript = '';
+        liveLastUserTranscriptChunk = '';
+        liveLastAssistantTextChunk = '';
+        liveExpectedExactReply = '';
+        liveTurnToolHandled = false;
+        liveAssistantFinalized = false;
+        liveInputTurnActive = true;
+        liveMicMuted = true;
+        setRobotPose('thinking', 'Đang gửi câu nói tiếp theo...');
+
+        try {
+            for (const frame of frames) {
+                const chunk = encodeLivePcm16kBase64(frame, liveAudioContext?.sampleRate);
+                if (chunk) sendLiveAudioChunk(chunk);
+            }
+            // Đóng đoạn âm thanh đã đệm; Gemini tiếp tục nhận VAD ở lượt kế tiếp.
+            liveSocket.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+            liveMicMuted = !liveMicEnabled;
+            return true;
+        } catch (err) {
+            console.warn('[GEMINI LIVE DEFERRED MIC FLUSH]', err);
+            liveMicMuted = !liveMicEnabled;
+            liveInputTurnActive = false;
+            return false;
+        }
+    }
+
     function handleLiveMicSamples(samples) {
-        // Chỉ tạm ngắt micro khi Bé Phin đang phát giọng nói để tránh thu lại loa.
-        // Không tự lọc theo RMS/peak tại thiết bị: Gemini Live đã bật VAD phía máy chủ.
-        if (!liveSessionActive || liveMicMuted || liveOutputActive || !liveSocket || liveSocket.readyState !== WebSocket.OPEN) return;
+        if (!liveSessionActive || !liveMicEnabled || !liveSocket || liveSocket.readyState !== WebSocket.OPEN) return;
+        // Không bỏ mất câu nói tiếp theo khi máy chủ đang chạy tool hoặc Bé Phin chưa
+        // bắt đầu phát câu trả lời. Lưu tạm tối đa một câu rồi gửi sau khi lượt hiện tại xong.
+        if (!liveOutputActive && (liveToolBusy || liveMicMuted || liveInputTurnActive)) {
+            captureDeferredFollowup(samples);
+            return;
+        }
+        if (liveMicMuted || liveOutputActive) return;
         const chunk = encodeLivePcm16kBase64(samples, liveAudioContext?.sampleRate);
         if (chunk) sendLiveAudioChunk(chunk);
     }
@@ -2602,18 +2702,18 @@
 
         const now = liveAudioContext.currentTime;
         const scheduledAhead = Math.max(0, liveNextPlaybackTime - now);
-        const underrun = livePlaybackStartedForTurn && scheduledAhead <= 0.12;
+        const underrun = livePlaybackStartedForTurn && scheduledAhead <= 0.18;
         const needsStart = !livePlaybackStartedForTurn || underrun;
 
         if (needsStart) {
             // Chỉ đệm dài ở đầu lượt. Nếu luồng bị hụt giữa câu, tiếp tục với
             // khoảng chờ ngắn để tránh tạo thêm khoảng lặng dài giữa các từ.
-            const minimumBuffered = livePlaybackStartedForTurn ? 0.12 : 0.38;
+            const minimumBuffered = livePlaybackStartedForTurn ? 0.18 : 0.38;
             if (!forceFlush && livePcmQueueDuration < minimumBuffered) {
                 livePlaybackPrimed = false;
                 return;
             }
-            const leadTime = forceFlush ? 0.08 : (livePlaybackStartedForTurn ? 0.12 : 0.38);
+            const leadTime = forceFlush ? 0.08 : (livePlaybackStartedForTurn ? 0.18 : 0.38);
             liveNextPlaybackTime = now + leadTime;
             livePlaybackStartedForTurn = true;
             livePlaybackPrimed = true;
@@ -2706,9 +2806,24 @@
                 switchScreen(nextScreen);
             }
             liveMicMuted = !liveMicEnabled;
-            setRobotPose(liveMicEnabled ? 'listening' : 'idle',
-                liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
             liveTurnPlaybackTimer = null;
+            if (liveMicEnabled && liveDeferredSpeechStarted) {
+                liveMicMuted = true;
+                // Nếu khách vẫn đang nói, chờ khoảng lặng trước khi gửi gọn một lượt âm thanh.
+                setRobotPose('thinking', 'Đang nhận câu nói tiếp theo...');
+                const retryDeferred = () => {
+                    if (!liveSessionActive || !liveDeferredSpeechStarted) return;
+                    if (Date.now() - liveDeferredLastVoiceAt >= 700) {
+                        flushDeferredFollowupIfReady();
+                    } else {
+                        setTimeout(retryDeferred, 160);
+                    }
+                };
+                setTimeout(retryDeferred, 160);
+            } else {
+                setRobotPose(liveMicEnabled ? 'listening' : 'idle',
+                    liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
+            }
         };
 
         const now = liveAudioContext ? liveAudioContext.currentTime : 0;
@@ -3150,6 +3265,7 @@
         liveInputTurnActive = false;
         liveTurnToolHandled = false;
         liveSuppressNextInputTranscript = false;
+        clearDeferredFollowup();
         liveActionFallbackBusy = false;
         livePendingScreenAction = null;
         liveDeterministicReplyPending = '';
@@ -3852,11 +3968,32 @@
         }
     }
 
+    function buildSuggestedProductCardsHtml(items) {
+        if (!Array.isArray(items) || items.length === 0) return '';
+        return items.map((item, idx) => {
+            const isFood = isFoodName(item.tenSanPham);
+            const displaySize = (!isFood && item.size) ? ` (${item.size})` : '';
+            const displayNote = isFood ? 'Phục vụ ngay' : (item.ghiChu || 'Đường thường, Đá thường');
+            const price = Number(item.giaBan || item.gia || 0).toLocaleString('vi-VN');
+            return `
+                <div class="bg-white rounded-4 p-2 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
+                    <div class="d-flex align-items-center gap-2">
+                        <img src="${escapeRobotHtml(safeRobotImageUrl(item.hinhAnh))}" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="rounded-3" style="width:46px;height:46px;object-fit:cover;" />
+                        <div>
+                            <div class="fw-bold small" style="color:var(--espresso-dark);">${idx + 1}. ${escapeRobotHtml(item.tenSanPham)}${escapeRobotHtml(displaySize)}</div>
+                            <small class="text-muted">${price}đ • ${escapeRobotHtml(displayNote)}</small>
+                        </div>
+                    </div>
+                    <button type="button" data-product-name="${escapeRobotHtml(item.tenSanPham)}" data-product-size="${escapeRobotHtml(isFood ? '' : (item.size || 'M'))}" onclick="sendSuggestedProduct(this)" class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background:var(--espresso-dark);font-size:0.75rem;">Chọn món</button>
+                </div>`;
+        }).join('');
+    }
+
     async function handleRobotResponse(data, suppressSpeech = false, suppressTranscript = false) {
         if (!suppressTranscript) {
             if (data.transcript) {
                 document.getElementById('robotSpeechText').innerHTML =
-                    `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói: "${escapeRobotHtml(data.transcript)}"</small><span>${escapeRobotHtml(data.reply)}</span>`;
+                    `<small class="text-muted d-block" style="font-size:0.72rem;">Bạn vừa nói:</small><span>“${escapeRobotHtml(formatTranscriptForDisplay(data.transcript))}”</span><span class="d-block mt-1">${escapeRobotHtml(data.reply)}</span>`;
             } else {
                 document.getElementById('robotSpeechText').textContent = data.reply;
             }
@@ -3900,11 +4037,11 @@
             const totalQuantity = Number(draft.tongSoLuong || items.reduce((sum, item) => sum + Number(item.soLuong || 1), 0));
 
             box.innerHTML = `
-                <div class="robot-pending-order-card bg-white rounded-4 border shadow-sm p-3 mb-2" style="border-color: var(--terracotta) !important;">
-                    <div class="d-flex justify-content-between align-items-center mb-2">
-                        <div class="d-flex align-items-center gap-2">
+                <div class="robot-pending-order-card bg-white rounded-4 border shadow-sm p-3 mb-2" style="border-color: var(--terracotta) !important; max-height:min(54vh,430px);">
+                    <div class="robot-order-header d-flex justify-content-between align-items-center gap-2 mb-2">
+                        <div class="d-flex align-items-center gap-2 flex-shrink-0">
                             <i class="bi bi-clipboard-check fs-5" style="color:var(--coffee-primary);"></i>
-                            <div class="fw-bold small" style="color:var(--espresso-dark);">Đơn hàng chờ xác nhận (${totalQuantity} phần • ${items.length} loại)</div>
+                            <div class="robot-order-title fw-bold" style="color:var(--espresso-dark);">Đơn chờ xác nhận (${totalQuantity} phần • ${items.length} loại)</div>
                         </div>
                         <span class="badge rounded-pill" style="background:#E8F5E4; color:#2D5A22; font-size:0.68rem;">
                             <i class="bi bi-mic-fill me-1"></i>Nói “Đúng” hoặc sửa món
@@ -3927,6 +4064,9 @@
                         </div>
                     </div>
                 </div>`;
+            if (data.suggestedItems && data.suggestedItems.length > 0) {
+                box.insertAdjacentHTML('beforeend', buildSuggestedProductCardsHtml(data.suggestedItems));
+            }
             box.scrollTop = 0;
         } else if (!hasPendingOrderField && hasActivePendingOrder && activePendingToken) {
             // Một phản hồi phụ không gửi pendingOrder không đồng nghĩa đơn nháp đã bị hủy.
@@ -3935,26 +4075,7 @@
             hasActivePendingOrder = false;
             activePendingToken = null;
             if (data.suggestedItems && data.suggestedItems.length > 0) {
-                box.innerHTML = data.suggestedItems.map((item, idx) => {
-                    const isFood = isFoodName(item.tenSanPham);
-                    const displaySize = (!isFood && item.size) ? ` (${item.size})` : '';
-                    const displayNote = isFood ? 'Phục vụ ngay' : (item.ghiChu || 'Đường thường, Đá thường');
-
-                    return `
-                    <div class="bg-white rounded-4 p-2 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
-                        <div class="d-flex align-items-center gap-2">
-                            <img src="${escapeRobotHtml(safeRobotImageUrl(item.hinhAnh))}" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="rounded-3" style="width: 46px; height: 46px; object-fit: cover;" />
-                            <div>
-                                <div class="fw-bold small" style="color: var(--espresso-dark);">${idx + 1}. ${escapeRobotHtml(item.tenSanPham)}${escapeRobotHtml(displaySize)}</div>
-                                <small class="text-muted">${(item.giaBan || 0).toLocaleString('vi-VN')}đ • ${escapeRobotHtml(displayNote)}</small>
-                            </div>
-                        </div>
-                        <button type="button" data-product-name="${escapeRobotHtml(item.tenSanPham)}" data-product-size="${escapeRobotHtml(isFood ? '' : (item.size || 'M'))}" onclick="sendSuggestedProduct(this)"
-                                class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background: var(--espresso-dark); font-size: 0.75rem;">
-                            Chọn món
-                        </button>
-                    </div>
-                `}).join('');
+                box.innerHTML = buildSuggestedProductCardsHtml(data.suggestedItems);
             } else {
                 box.innerHTML = '';
             }
