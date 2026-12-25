@@ -1054,7 +1054,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     {
                         ["responseModalities"] = new JsonArray("AUDIO"),
                         ["temperature"] = 0.2,
-                        ["maxOutputTokens"] = 192,
+                        ["maxOutputTokens"] = 256,
                         ["speechConfig"] = new JsonObject
                         {
                             ["languageCode"] = "vi-VN",
