@@ -1511,14 +1511,19 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 if (!response.IsSuccessStatusCode)
                 {
                     string safeBody = body.Length > 1800 ? body[..1800] : body;
-                    _logger.LogError("Gemini Live token creation failed. HTTP={Status}; Model={Model}; Body={Body}",
-                        (int)response.StatusCode, model, safeBody);
-                    return StatusCode(StatusCodes.Status502BadGateway, new
+                    string upstreamMessage = ReadGeminiErrorMessage(body);
+                    bool quotaExceeded = (int)response.StatusCode == 429 ||
+                        Regex.IsMatch(upstreamMessage, @"quota|resource[_ -]?exhausted|rate[_ -]?limit|billing|exceeded your current", RegexOptions.IgnoreCase);
+                    _logger.LogError("Gemini Live token creation failed. HTTP={Status}; Model={Model}; QuotaExceeded={QuotaExceeded}; Body={Body}",
+                        (int)response.StatusCode, model, quotaExceeded, safeBody);
+                    return StatusCode(quotaExceeded ? StatusCodes.Status429TooManyRequests : StatusCodes.Status502BadGateway, new
                     {
                         success = false,
-                        errorCode = "LIVE_TOKEN_CREATION_FAILED",
+                        errorCode = quotaExceeded ? "GEMINI_LIVE_QUOTA_EXCEEDED" : "LIVE_TOKEN_CREATION_FAILED",
                         upstreamStatus = (int)response.StatusCode,
-                        message = "Chưa tạo được phiên giọng nói trực tiếp. Bạn có thể nhập tin nhắn hoặc thử lại."
+                        message = quotaExceeded
+                            ? "Gemini Live đang hết hạn mức API. Bạn kiểm tra Usage, Rate limits và Billing trong Google AI Studio; tạm thời có thể dùng micro dự phòng hoặc nhập tin nhắn."
+                            : "Chưa tạo được phiên giọng nói trực tiếp. Bạn có thể nhập tin nhắn hoặc thử lại."
                     });
                 }
 
