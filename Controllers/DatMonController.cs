@@ -1025,31 +1025,6 @@ namespace CoffeeAgent.Controllers
         {
             JsonNode? node = null;
             try { node = JsonSerializer.SerializeToNode(result); } catch { }
-
-            var combos = node?["comboOptions"] as JsonArray;
-            if (combos != null && combos.Count > 0)
-            {
-                var comboLines = combos.Take(3).Select((combo, index) =>
-                {
-                    int people = combo?["soNguoi"]?.GetValue<int>() ?? 2;
-                    var comboItems = combo?["items"] as JsonArray;
-                    string parts = comboItems == null ? "" : string.Join(" + ", comboItems.Select(item =>
-                    {
-                        string name = item?["tenSanPham"]?.GetValue<string>() ?? "món";
-                        int qty = item?["soLuong"]?.GetValue<int>() ?? 1;
-                        decimal unitPrice = item?["donGia"]?.GetValue<decimal>() ?? 0m;
-                        string priceText = unitPrice > 0m
-                            ? $" ({unitPrice.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))} đồng/món)"
-                            : "";
-                        return $"{qty} {name}{priceText}";
-                    }));
-                    decimal total = combo?["tongTien"]?.GetValue<decimal>() ?? 0m;
-                    return $"Phương án {index + 1} cho {people} người: {parts} ({total.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))} đồng)";
-                }).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
-                if (comboLines.Count > 0)
-                    return "Dạ, em gợi ý: " + string.Join("; ", comboLines) + ". Anh chị thích phương án nào ạ?";
-            }
-
             var items = node?["items"] as JsonArray;
             var values = items?.Select(item =>
             {
@@ -1065,7 +1040,16 @@ namespace CoffeeAgent.Controllers
 
             if (values.Count == 0)
                 return "Dạ, em chưa tìm thấy món phù hợp trong thực đơn đang bán ạ.";
-            return $"Dạ, em gợi ý: {string.Join("; ", values)}. Anh chị muốn chọn món nào ạ?";
+
+            bool hasDrink = items?.Any(item => string.Equals(item?["loai"]?.GetValue<string>(), "Đồ uống", StringComparison.OrdinalIgnoreCase)) == true;
+            bool hasFood = items?.Any(item => (item?["loai"]?.GetValue<string>() ?? "").Contains("Bánh", StringComparison.OrdinalIgnoreCase)) == true;
+            decimal comboTotal = hasDrink && hasFood
+                ? items!.Sum(item => item?["gia"]?.GetValue<decimal>() ?? 0m)
+                : 0m;
+            string comboText = comboTotal > 0m
+                ? $" Tổng combo {comboTotal.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))} đồng."
+                : "";
+            return $"Dạ, em gợi ý: {string.Join("; ", values)}.{comboText} Anh chị muốn chọn món nào ạ?";
         }
 
         private static string BuildOrderUpdatedReply(JsonNode? node)
@@ -1146,16 +1130,12 @@ namespace CoffeeAgent.Controllers
                 {
                     string productName = change["oldProductName"]?.GetValue<string>() ?? "món đã gọi";
                     int originalQuantity = change["removedQuantity"]?.GetValue<int>() ?? 0;
-                    var sizeLines = changedItems?
-                        .GroupBy(item => item?["size"]?.GetValue<string>() ?? "")
-                        .Select(group => $"{group.Sum(item => item?["soLuong"]?.GetValue<int>() ?? 1)} size {group.Key}")
-                        .Where(x => !string.IsNullOrWhiteSpace(x))
-                        .ToList() ?? new List<string>();
-                    if (sizeLines.Count == 1)
+                    var sizeLines = changedItems?.Select(item =>
                     {
-                        string newSize = sizeLines[0].Split(' ').LastOrDefault() ?? "";
-                        return $"Dạ, em đã đổi {productName} sang size {newSize} rồi ạ.{totalText}";
-                    }
+                        int qty = item?["soLuong"]?.GetValue<int>() ?? 1;
+                        string size = item?["size"]?.GetValue<string>() ?? "";
+                        return $"{qty} size {size}";
+                    }).Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? new List<string>();
                     string newDistribution = sizeLines.Count > 0 ? string.Join(" và ", sizeLines) : "các size mới";
                     string oldQuantityText = originalQuantity > 0 ? originalQuantity.ToString(CultureInfo.InvariantCulture) : "các phần";
                     return $"Dạ, em đã chia {oldQuantityText} {productName} thành {newDistribution} rồi ạ.{totalText}";
@@ -1511,19 +1491,14 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 if (!response.IsSuccessStatusCode)
                 {
                     string safeBody = body.Length > 1800 ? body[..1800] : body;
-                    string upstreamMessage = ReadGeminiErrorMessage(body);
-                    bool quotaExceeded = (int)response.StatusCode == 429 ||
-                        Regex.IsMatch(upstreamMessage, @"quota|resource[_ -]?exhausted|rate[_ -]?limit|billing|exceeded your current", RegexOptions.IgnoreCase);
-                    _logger.LogError("Gemini Live token creation failed. HTTP={Status}; Model={Model}; QuotaExceeded={QuotaExceeded}; Body={Body}",
-                        (int)response.StatusCode, model, quotaExceeded, safeBody);
-                    return StatusCode(quotaExceeded ? StatusCodes.Status429TooManyRequests : StatusCodes.Status502BadGateway, new
+                    _logger.LogError("Gemini Live token creation failed. HTTP={Status}; Model={Model}; Body={Body}",
+                        (int)response.StatusCode, model, safeBody);
+                    return StatusCode(StatusCodes.Status502BadGateway, new
                     {
                         success = false,
-                        errorCode = quotaExceeded ? "GEMINI_LIVE_QUOTA_EXCEEDED" : "LIVE_TOKEN_CREATION_FAILED",
+                        errorCode = "LIVE_TOKEN_CREATION_FAILED",
                         upstreamStatus = (int)response.StatusCode,
-                        message = quotaExceeded
-                            ? "Gemini Live đang hết hạn mức API. Bạn kiểm tra Usage, Rate limits và Billing trong Google AI Studio; tạm thời có thể dùng micro dự phòng hoặc nhập tin nhắn."
-                            : "Chưa tạo được phiên giọng nói trực tiếp. Bạn có thể nhập tin nhắn hoặc thử lại."
+                        message = "Chưa tạo được phiên giọng nói trực tiếp. Bạn có thể nhập tin nhắn hoặc thử lại."
                     });
                 }
 
@@ -1643,45 +1618,6 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                         ["danh_sach_mon"] = sizeItemsArray
                     };
                 }
-                else if (LooksLikeSingleSizeChange(orderQuery))
-                {
-                    // Đổi một size là cập nhật dòng món trong đơn nháp, không phải đổi tên sản phẩm.
-                    var draftForSizeChange = await GetActivePendingOrderForTableAsync(req.MaBan);
-                    if (!TryBuildSingleSizeUpdate(orderQuery, draftForSizeChange, out var singleSizeUpdates, out var singleSizeError))
-                    {
-                        string sizeErrorReply = "Dạ, " + singleSizeError;
-                        AppendSessionTurn(req.MaBan, "user", orderQuery);
-                        AppendSessionTurn(req.MaBan, "assistant", sizeErrorReply);
-                        return Ok(new
-                        {
-                            success = false,
-                            action = "NONE",
-                            reply = sizeErrorReply,
-                            toolResult = new { success = false, message = singleSizeError },
-                            pendingOrder = BuildPendingOrderPayload(draftForSizeChange),
-                            suggestedItems
-                        });
-                    }
-
-                    var sizeItemsArray = new JsonArray();
-                    foreach (var sizeItem in singleSizeUpdates)
-                    {
-                        sizeItemsArray.Add(new JsonObject
-                        {
-                            ["ma_san_pham"] = sizeItem.MaSanPham,
-                            ["so_luong"] = sizeItem.SoLuong,
-                            ["size"] = sizeItem.Size,
-                            ["co_tran_chau"] = sizeItem.CoTranChau,
-                            ["ghi_chu"] = sizeItem.GhiChu
-                        });
-                    }
-                    requestedTool = "them_mon_vao_ban";
-                    args = new JsonObject
-                    {
-                        ["che_do"] = "split_size",
-                        ["danh_sach_mon"] = sizeItemsArray
-                    };
-                }
                 else if (TryParseMenuReplacement(orderQuery, out var sourceMenuName, out var targetMenuName))
                 {
                     requestedTool = "sua_mon_da_dat";
@@ -1741,7 +1677,6 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     @"\b(gia|bao nhieu|co khong|co ban|con khong|la gi)\b");
                 if (transcriptOrderItems.Count > 0 && (quantityLedOrder || explicitOrderCommand) &&
                     !isProductInformationQuestion && !IsPaymentRequest(orderQuery) && !IsOrderProgressLookup(orderQuery) &&
-                    !LooksLikeSizeDistributionChange(orderQuery) && !LooksLikeSingleSizeChange(orderQuery) &&
                     requestedTool is not ("xac_nhan_don_hang" or "huy_don_nhap" or "sua_mon_da_dat"))
                 {
                     var currentDraftForAppend = await GetActivePendingOrderForTableAsync(req.MaBan);
@@ -1949,7 +1884,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 if (string.IsNullOrWhiteSpace(req.UserTranscript) == false)
                     AppendSessionTurn(req.MaBan, "user", req.UserTranscript.Trim());
                 reply = action == "SUGGEST_ITEMS"
-                    ? BuildLiveSuggestedItemsReplyFromResult(result)
+                    ? BuildLiveSuggestedItemsReply(suggestedItems)
                     : BuildVoiceToolReply(action, result, auth.Ban.TenBan,
                         includeOrderUpsell: requestedTool != "them_mon_vao_ban" || includeOrderUpsellForReply);
                 AppendSessionTurn(req.MaBan, "assistant", reply);
@@ -2231,7 +2166,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     ["ngan_sach"] = budget
                 };
                 var suggestionResult = ToolGoiYMon(suggestionArgs, maBan, sanPhams, suggestionItems);
-                string suggestionReply = BuildLiveSuggestedItemsReplyFromResult(suggestionResult.Result);
+                string suggestionReply = BuildLiveSuggestedItemsReply(suggestionItems);
                 AppendSessionTurn(maBan, "user", msg);
                 AppendSessionTurn(maBan, "assistant", suggestionReply);
                 return Ok(new
@@ -3123,7 +3058,7 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                         ["ngan_sach"] = extractedBudget
                     };
                     var suggestionExec = ToolGoiYMon(suggestionArgs, resolvedMaBan, sanPhams, suggestionCards);
-                    string suggestionReply = BuildLiveSuggestedItemsReplyFromResult(suggestionExec.Result);
+                    string suggestionReply = BuildLiveSuggestedItemsReply(suggestionCards);
                     var currentDraftForSuggestions = await GetActivePendingOrderForTableAsync(resolvedMaBan);
                     AppendSessionTurn(resolvedMaBan, "assistant", suggestionReply);
                     return Ok(new
@@ -3800,7 +3735,7 @@ THỰC ĐƠN ĐANG BÁN:
 
                     // Khi khách chia cùng một món thành nhiều size, thay các dòng cũ của
                     // sản phẩm bằng các dòng size mới; tổng số phần phải được giữ nguyên.
-                    if (mode == "split_size")
+                    if (mode == "split_size" && updatesForProduct.Count > 1)
                     {
                         int oldQuantity = currentRows.Sum(x => x.SoLuong);
                         int requestedQuantity = updatesForProduct.Sum(x => x.SoLuong);
@@ -4116,109 +4051,9 @@ THỰC ĐƠN ĐANG BÁN:
 
             string targetPart = normalized[(changeMatch.Index + changeMatch.Length)..].Trim();
             var sizeOptions = Regex.Matches(targetPart,
-                @"(?:(?<qty>\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s*)?(?:ly\s*)?(?:size|co)\s*(?<size>[sml])\b",
+                @"(?<qty>\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s*(?:ly\s*)?(?:size|co)\s*(?<size>[sml])\b",
                 RegexOptions.IgnoreCase);
             return sizeOptions.Count >= 2;
-        }
-
-        private static bool LooksLikeSingleSizeChange(string? text)
-        {
-            string normalized = NormalizeProductText(text);
-            if (string.IsNullOrWhiteSpace(normalized) || LooksLikeSizeDistributionChange(normalized)) return false;
-            return Regex.IsMatch(normalized, @"\bdoi\b") &&
-                   Regex.IsMatch(normalized, @"\b(?:size|co)\s*[sml]\b");
-        }
-
-        private static bool TryBuildSingleSizeUpdate(
-            string? text,
-            PendingRobotOrder? draft,
-            out List<PendingOrderItem> updates,
-            out string error)
-        {
-            updates = new List<PendingOrderItem>();
-            error = "em chưa tìm thấy đơn nháp để đổi size. Anh chị kiểm tra lại đơn giúp em nhé!";
-
-            string normalized = NormalizeProductText(text);
-            if (string.IsNullOrWhiteSpace(normalized) || draft?.Items == null || draft.Items.Count == 0)
-                return false;
-
-            string sourcePart = string.Empty;
-            string size = string.Empty;
-            var patterns = new[]
-            {
-                @"^\s*(?:(?:em|hay|giup em|cho em)\s+)*doi\s+(?:mon\s+)?(?<source>.+?)\s+(?:sang|thanh|ra|len|qua)\s+(?:size|co)\s*(?<size>[sml])\b",
-                @"^\s*(?<source>.+?)\s+doi\s+(?:sang|thanh|ra|len|qua)\s+(?:size|co)\s*(?<size>[sml])\b",
-                @"^\s*(?:(?:em|hay|giup em)\s+)*doi\s+(?:sang\s+)?(?:size|co)\s*(?<size>[sml])\s+(?:cho\s+)?(?<source>.+)$"
-            };
-            foreach (string pattern in patterns)
-            {
-                var match = Regex.Match(normalized, pattern, RegexOptions.IgnoreCase);
-                if (!match.Success) continue;
-                sourcePart = match.Groups["source"].Value.Trim();
-                size = match.Groups["size"].Value.ToUpperInvariant();
-                break;
-            }
-
-            if (string.IsNullOrWhiteSpace(sourcePart) || string.IsNullOrWhiteSpace(size))
-            {
-                error = "em chưa xác định được tên món và size mới. Anh chị nói lại tên món kèm size giúp em nhé!";
-                return false;
-            }
-
-            var matchingDraftItems = draft.Items
-                .Where(item => !string.IsNullOrWhiteSpace(item.Size) &&
-                    (sourcePart.Contains(NormalizeProductText(item.TenSanPham), StringComparison.Ordinal) ||
-                     NormalizeProductText(item.TenSanPham).Contains(sourcePart, StringComparison.Ordinal)))
-                .OrderByDescending(item => NormalizeProductText(item.TenSanPham).Length)
-                .ToList();
-            var sourceItem = matchingDraftItems.FirstOrDefault();
-            if (sourceItem == null)
-            {
-                error = "em chưa xác định được món cần đổi size trong đơn nháp. Anh chị nói rõ tên món giúp em nhé!";
-                return false;
-            }
-
-            var currentRows = draft.Items.Where(item => item.MaSanPham == sourceItem.MaSanPham).ToList();
-            if (currentRows.Count == 0)
-            {
-                error = "món này không còn trong đơn nháp để đổi size ạ.";
-                return false;
-            }
-
-            // Gộp các dòng của cùng món về size khách yêu cầu, nhưng vẫn giữ riêng ghi chú/topping khác nhau.
-            var groupedRows = currentRows.GroupBy(item =>
-            {
-                string note = Regex.Replace(item.GhiChu ?? "", @"(^|,\s*)Size\s*[SML]\s*(,\s*)?", "", RegexOptions.IgnoreCase).Trim(' ', ',');
-                return $"{item.CoTranChau}|{NormalizeProductText(note)}";
-            });
-
-            foreach (var group in groupedRows)
-            {
-                var first = group.First();
-                int quantity = group.Sum(item => item.SoLuong);
-                string note = Regex.Replace(first.GhiChu ?? "", @"(^|,\s*)Size\s*[SML]\s*(,\s*)?", "", RegexOptions.IgnoreCase).Trim(' ', ',');
-                if (string.IsNullOrWhiteSpace(note)) note = "Đường thường, Đá thường";
-                decimal basePrice = first.DonGiaCoBan > 0m
-                    ? first.DonGiaCoBan
-                    : Math.Max(0m, first.DonGia - (first.Size == "L" ? 10000m : 0m) - (first.CoTranChau ? 10000m : 0m));
-
-                updates.Add(new PendingOrderItem
-                {
-                    MaSanPham = sourceItem.MaSanPham,
-                    TenSanPham = sourceItem.TenSanPham,
-                    Size = size,
-                    HasExplicitSize = true,
-                    SoLuong = quantity,
-                    DonGiaCoBan = basePrice,
-                    DonGia = basePrice + (size == "L" ? 10000m : 0m) + (first.CoTranChau ? 10000m : 0m),
-                    CoTranChau = first.CoTranChau,
-                    HasExplicitTopping = false,
-                    GhiChu = $"Size {size}, {note}"
-                });
-            }
-
-            error = string.Empty;
-            return updates.Count > 0;
         }
 
         private static bool TryBuildSizeDistributionUpdates(
@@ -4240,7 +4075,7 @@ THỰC ĐƠN ĐANG BÁN:
             string sourcePart = normalized[..changeMatch.Index].Trim();
             string targetPart = normalized[(changeMatch.Index + changeMatch.Length)..].Trim();
             var sizeOptions = Regex.Matches(targetPart,
-                @"(?:(?<qty>\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s*)?(?:ly\s*)?(?:size|co)\s*(?<size>[sml])\b",
+                @"(?<qty>\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s*(?:ly\s*)?(?:size|co)\s*(?<size>[sml])\b",
                 RegexOptions.IgnoreCase);
             if (sizeOptions.Count < 2)
             {
@@ -4266,9 +4101,7 @@ THỰC ĐƠN ĐANG BÁN:
             var parsedOptions = new List<(int Quantity, string Size)>();
             foreach (Match option in sizeOptions)
             {
-                int quantity = option.Groups["qty"].Success
-                    ? Math.Clamp(ParseVietnameseQuantity(option.Groups["qty"].Value), 1, 20)
-                    : 1;
+                int quantity = Math.Clamp(ParseVietnameseQuantity(option.Groups["qty"].Value), 1, 20);
                 string size = option.Groups["size"].Value.ToUpperInvariant();
                 requestedQuantity += quantity;
                 parsedOptions.Add((quantity, size));
@@ -4344,44 +4177,26 @@ THỰC ĐƠN ĐANG BÁN:
         private static decimal ExtractBudgetFromText(string? text)
         {
             if (string.IsNullOrWhiteSpace(text)) return 0m;
-
-            string normalized = NormalizeProductText(text);
-            // Cách nói giá phổ biến: "5 chục" = 50.000 đồng.
-            var tensMatch = Regex.Match(normalized,
-                @"\b(?<amount>\d+|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s*chuc(?:\s*(?:nghin|ngan|dong))?\b");
-            if (tensMatch.Success)
-            {
-                int tens = ParseVietnameseQuantity(tensMatch.Groups["amount"].Value);
-                if (tens > 0) return tens * 10000m;
-            }
-
-            var matches = Regex.Matches(text,
+            var match = Regex.Match(text,
                 @"(?<!\d)(?<amount>\d{1,3}(?:[.,]\d{3})+|\d+)\s*(?<unit>k|nghìn|nghin|ngàn|ngan|đồng|dong|đ|d)?\b",
                 RegexOptions.IgnoreCase);
-            if (matches.Count == 0) return 0m;
+            if (!match.Success) return 0m;
 
-            // Ưu tiên số có đơn vị tiền (50k, 50.000đ), tránh nhầm "2 người"
-            // hoặc "4 món" thành ngân sách.
-            Match? selected = matches.Cast<Match>().FirstOrDefault(m =>
-                !string.IsNullOrWhiteSpace(m.Groups["unit"].Value));
-
-            bool hasBudgetCue = Regex.IsMatch(normalized,
-                @"\b(duoi|toi da|tam|tam gia|ngan sach|khoang|muc gia|gia)\b");
-            if (selected == null && hasBudgetCue)
-                selected = matches.Cast<Match>().LastOrDefault();
-            if (selected == null) return 0m;
-
-            string digits = Regex.Replace(selected.Groups["amount"].Value, @"[^0-9]", "");
+            string digits = Regex.Replace(match.Groups["amount"].Value, @"[^0-9]", "");
             if (!decimal.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out decimal amount) || amount <= 0m)
                 return 0m;
 
-            string unit = NormalizeProductText(selected.Groups["unit"].Value);
+            string unit = NormalizeProductText(match.Groups["unit"].Value);
             bool thousandUnit = unit == "k" || unit == "nghin" || unit == "ngan";
-            if (thousandUnit && amount < 100000m)
-                amount *= 1000m;
+            if (thousandUnit && amount < 100000m) amount *= 1000m;
             else if (string.IsNullOrWhiteSpace(unit) && amount < 1000m)
-                amount *= 1000m;
-
+            {
+                string normalized = NormalizeProductText(text);
+                bool likelyBudget = normalized.Contains("uong gi") || normalized.Contains("uong duoc gi") ||
+                                    normalized.Contains("ngan sach") || normalized.Contains("tam") ||
+                                    normalized.Contains("khoang") || normalized.Contains("toi da");
+                if (likelyBudget) amount *= 1000m;
+            }
             return amount;
         }
 
@@ -4393,17 +4208,15 @@ THỰC ĐƠN ĐANG BÁN:
                             normalized.Contains("giam ngot") || normalized.Contains("khong qua ngot") ||
                             normalized.Contains("thanh mat") || normalized.Contains("dam ca phe");
             bool asksDrink = Regex.IsMatch(normalized, @"\b(uong|do uong|nuoc|tra|ca phe|cafe|bac xiu|latte)\b");
-            bool asksFood = Regex.IsMatch(normalized, @"\b(banh|mousse|croissant|cheesecake|tiramisu|snack|do an|an vat)\b");
             bool asksRecommend = normalized.Contains("goi y") || normalized.Contains("tu van") ||
                                  normalized.Contains("uong gi") || normalized.Contains("hop voi") ||
                                  normalized.Contains("co gi") || normalized.Contains("co mon gi") ||
                                  normalized.Contains("hom nay co mon") || normalized.Contains("mon nao ngon") ||
                                  normalized.Contains("thuc don co gi");
             bool asksComboOrGroup = normalized.Contains("combo") || normalized.Contains("hai nguoi") ||
-                                    Regex.IsMatch(normalized, @"\b[2-9]\s*nguoi\b") ||
-                                    Regex.IsMatch(normalized, @"\b(hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s*nguoi\b");
+                                    Regex.IsMatch(normalized, @"\b[234]\s*nguoi\b");
             return (hasTaste && (asksDrink || asksRecommend)) ||
-                   ((asksDrink || asksFood) && (asksRecommend || ExtractBudgetFromText(text) > 0m)) ||
+                   (asksDrink && (asksRecommend || ExtractBudgetFromText(text) > 0m)) ||
                    asksComboOrGroup ||
                    (asksRecommend && (normalized.Contains("mon") || normalized.Contains("thuc don")));
         }
@@ -4594,49 +4407,18 @@ THỰC ĐƠN ĐANG BÁN:
             string rawTaste = args["khau_vi"]?.GetValue<string>() ?? "";
             string intentText = NormalizeProductText($"{keyword} {rawTaste}");
             decimal budget = args["ngan_sach"]?.GetValue<decimal>() ?? 0m;
-            string budgetSourceText = $"{keyword} {rawTaste}";
-            decimal budgetFromTranscript = ExtractBudgetFromText(budgetSourceText);
-            bool hasBudgetCue = Regex.IsMatch(intentText, @"\b(duoi|toi da|tam|tam gia|ngan sach|khoang|muc gia|gia)\b") ||
-                                Regex.IsMatch(budgetSourceText, @"\d\s*(?:k|nghin|ngan|dong|d|₫)\b", RegexOptions.IgnoreCase) ||
-                                Regex.IsMatch(intentText, @"\b\d+\s*chuc\b");
-            // Nếu khách đã nói rõ mức giá thì lấy con số từ transcript làm chuẩn,
-            // không dùng ngân sách Gemini có thể nhận nhầm là số người/số món.
-            if (budgetFromTranscript > 0m)
-                budget = budgetFromTranscript;
-            else if (!hasBudgetCue)
-                budget = 0m;
+            if (budget <= 0m) budget = ExtractBudgetFromText(keyword);
 
             bool asksFood = Regex.IsMatch(intentText, @"\b(banh|mousse|croissant|cheesecake|tiramisu|snack|do an|an vat)\b");
-            bool asksDrink = Regex.IsMatch(intentText, @"\b(uong|do uong|nuoc|tra|ca phe|cafe|bac xiu|latte)\b");
-            bool asksGroup = intentText.Contains("hai nguoi") ||
-                             Regex.IsMatch(intentText, @"\b[2-9]\s*nguoi\b") ||
-                             Regex.IsMatch(intentText, @"\b(hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s*nguoi\b");
-            bool wantCombo = intentText.Contains("combo") || intentText.Contains("an kem") ||
-                             (asksFood && asksDrink) || asksGroup;
-            bool hasTotalComboBudget = budget > 0m &&
-                (intentText.Contains("tong combo") || intentText.Contains("tong tien") ||
-                 intentText.Contains("toan bo combo") || intentText.Contains("ca combo"));
+            bool asksDrink = Regex.IsMatch(intentText, @"\b(uong|do uong|nuoc|tra|ca phe|cafe|chanh leo|dao|vai|matcha|bac xiu|latte)\b");
+            bool wantCombo = intentText.Contains("combo") || intentText.Contains("an kem") || (asksFood && asksDrink);
             bool wantLightSweet = intentText.Contains("it ngot") || intentText.Contains("it duong") || intentText.Contains("thanh mat");
             bool wantCoffee = intentText.Contains("ca phe") || intentText.Contains("cafe") || intentText.Contains("bac xiu") || intentText.Contains("latte");
 
-            int peopleCount = 2;
-            var peopleMatch = Regex.Match(intentText,
-                @"\b(?<n>\d+|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s*nguoi\b");
-            if (peopleMatch.Success)
-                peopleCount = Math.Clamp(ParseVietnameseQuantity(peopleMatch.Groups["n"].Value), 1, 8);
-
-            int requestedItemCount = 0;
-            var itemCountMatch = Regex.Match(intentText,
-                @"\b(?<n>\d+|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s*mon\b");
-            if (itemCountMatch.Success)
-                requestedItemCount = Math.Clamp(ParseVietnameseQuantity(itemCountMatch.Groups["n"].Value), 1, 8);
-
-            // Bỏ ngân sách và từ mô tả quan hệ/nhóm để không coi "dưới" hoặc "hai người"
-            // là một phần tên sản phẩm cần tìm chính xác.
+            // Bỏ cụm ngân sách khỏi từ khóa sản phẩm để "50k" hoặc "50.000đ"
+            // không bị hiểu nhầm là tên món cụ thể.
             string keywordForProducts = Regex.Replace(NormalizeProductText(keyword),
                 @"\b\d+(?:\s+\d{3})*(?:\s*(?:k|nghin|ngan|dong|d))?\b", " ");
-            keywordForProducts = Regex.Replace(keywordForProducts,
-                @"\b(do|uong|duoi|duoi muc|combo|nguoi|hai|ba|bon|nam|sau|bay|tam|chin|muoi|mon|gia|toi da|tam gia|ngan sach|khoang|muc|cho|kem)\b", " ");
             var specificTerms = GetSpecificMenuSearchTerms(keywordForProducts);
 
             bool TypeMatches(SanPham p)
@@ -4653,110 +4435,8 @@ THỰC ĐƠN ĐANG BÁN:
                 .Where(TypeMatches)
                 .ToList();
 
-            var ranked = new List<SanPham>();
-            var comboOptions = new List<object>();
-            var firstComboQuantityByProductId = new Dictionary<int, int>();
-            if (wantCombo)
-            {
-                var drinks = withinBudget.Where(p => !LaMonAn(p)).OrderBy(p => p.DonGia).ToList();
-                var foods = withinBudget.Where(LaMonAn).OrderBy(p => p.DonGia).ToList();
-
-                int totalParts = requestedItemCount > 0
-                    ? requestedItemCount
-                    : (asksDrink ^ asksFood ? peopleCount : peopleCount * 2);
-                int drinkCount;
-                int foodCount;
-                if (asksDrink && !asksFood)
-                {
-                    drinkCount = totalParts;
-                    foodCount = 0;
-                }
-                else if (asksFood && !asksDrink)
-                {
-                    drinkCount = 0;
-                    foodCount = totalParts;
-                }
-                else
-                {
-                    drinkCount = Math.Min(peopleCount, totalParts);
-                    foodCount = Math.Max(0, totalParts - drinkCount);
-                }
-
-                // Nếu chỉ có một nhóm hàng trong menu đang bán, ghép đủ số phần từ nhóm đó.
-                if (drinkCount > 0 && drinks.Count == 0 && foods.Count > 0)
-                {
-                    foodCount += drinkCount;
-                    drinkCount = 0;
-                }
-                if (foodCount > 0 && foods.Count == 0 && drinks.Count > 0)
-                {
-                    drinkCount += foodCount;
-                    foodCount = 0;
-                }
-
-                int maxOptions = 3;
-                var seenComboKeys = new HashSet<string>(StringComparer.Ordinal);
-                for (int optionIndex = 0; optionIndex < maxOptions; optionIndex++)
-                {
-                    var parts = new List<(SanPham Product, int Quantity)>();
-                    void AddDistributedParts(List<SanPham> source, int quantity)
-                    {
-                        if (quantity <= 0 || source.Count == 0) return;
-                        for (int partIndex = 0; partIndex < quantity; partIndex++)
-                        {
-                            var product = source[(optionIndex + partIndex) % source.Count];
-                            int existingIndex = parts.FindIndex(x => x.Product.MaSanPham == product.MaSanPham);
-                            if (existingIndex >= 0)
-                                parts[existingIndex] = (product, parts[existingIndex].Quantity + 1);
-                            else
-                                parts.Add((product, 1));
-                        }
-                    }
-                    AddDistributedParts(drinks, drinkCount);
-                    AddDistributedParts(foods, foodCount);
-                    if (parts.Count == 0) continue;
-                    string comboKey = string.Join("|", parts.OrderBy(x => x.Product.MaSanPham)
-                        .Select(x => $"{x.Product.MaSanPham}:{x.Quantity}"));
-                    if (!seenComboKeys.Add(comboKey)) continue;
-
-                    decimal total = parts.Sum(x => x.Product.DonGia * x.Quantity);
-                    if (hasTotalComboBudget && total > budget) continue;
-                    comboOptions.Add(new
-                    {
-                        soNguoi = peopleCount,
-                        items = parts.Select(x => new
-                        {
-                            maSanPham = x.Product.MaSanPham,
-                            tenSanPham = x.Product.TenSanPham,
-                            soLuong = x.Quantity,
-                            donGia = x.Product.DonGia,
-                            thanhTien = x.Product.DonGia * x.Quantity,
-                            loai = LaMonAn(x.Product) ? "Bánh / Đồ ăn kèm" : "Đồ uống"
-                        }).ToList(),
-                        tongTien = total
-                    });
-                }
-
-                if (comboOptions.Count > 0)
-                {
-                    // Thẻ chọn món lấy từ phương án đầu; lời thoại hiển thị đủ số phần và tổng combo.
-                    var firstCombo = JsonSerializer.SerializeToNode(comboOptions[0]);
-                    var firstItems = firstCombo?["items"] as JsonArray;
-                    if (firstItems != null)
-                    {
-                        foreach (var firstItem in firstItems)
-                        {
-                            int id = firstItem?["maSanPham"]?.GetValue<int>() ?? 0;
-                            int quantity = firstItem?["soLuong"]?.GetValue<int>() ?? 1;
-                            if (id > 0) firstComboQuantityByProductId[id] = quantity;
-                            var product = sanPhams.FirstOrDefault(p => p.MaSanPham == id);
-                            if (product != null && ranked.All(p => p.MaSanPham != product.MaSanPham))
-                                ranked.Add(product);
-                        }
-                    }
-                }
-            }
-            else if (specificTerms.Count > 0)
+            List<SanPham> ranked;
+            if (specificTerms.Count > 0)
             {
                 ranked = withinBudget
                     .Select(p => new
@@ -4782,9 +4462,9 @@ THỰC ĐƠN ĐANG BÁN:
                 {
                     "em", "anh", "chi", "minh", "toi", "ban", "cho", "mot", "mon", "nao", "gi",
                     "co", "la", "va", "cua", "theo", "phu", "hop", "muon", "thich", "nhe", "voi",
-                    "giup", "goi", "y", "it", "nhieu", "ngon", "ngan", "sach", "gia", "tien",
-                    "uong", "do", "duoi", "duoc", "khong", "hay", "hoac", "kieu", "ngot", "duong",
-                    "tam", "khoang", "toi", "da", "nghin", "ngan", "dong", "vnd", "thi", "nguoi", "combo"
+                    "giup", "goi", "y", "mon", "it", "nhieu", "ngon", "ngan", "sach", "gia", "tien",
+                    "uong", "duoc", "khong", "hay", "hoac", "kieu", "ngot", "duong", "tam", "khoang",
+                    "toi", "da", "nghin", "ngan", "dong", "vnd", "thi"
                 };
                 var tokens = Regex.Split(intentText, @"\s+")
                     .Where(t => t.Length >= 3 && !stopWords.Contains(t) && !Regex.IsMatch(t, @"^\d+(?:k|d)?$"))
@@ -4801,50 +4481,82 @@ THỰC ĐƠN ĐANG BÁN:
                         if (name.Contains(token, StringComparison.Ordinal)) score += token.Length >= 5 ? 5 : 2;
                         else if (category.Contains(token, StringComparison.Ordinal)) score += 1;
                     }
+                    var rawWords = Regex.Split(keywordForProducts, @"\s+").Where(x => x.Length >= 2).ToArray();
+                    for (int i = 0; i + 1 < rawWords.Length; i++)
+                    {
+                        string phrase = rawWords[i] + " " + rawWords[i + 1];
+                        if (name.Contains(phrase, StringComparison.Ordinal)) score += 4;
+                    }
+                    // Đường có thể điều chỉnh khi pha chế; khi khách yêu cầu ít ngọt,
+                    // mọi đồ uống đều là ứng viên, ưu tiên trà/trái cây.
                     if (wantLightSweet && !LaMonAn(p))
                     {
                         score += 3;
                         if (name.Contains("tra") || name.Contains("chanh") || name.Contains("vai") || name.Contains("dao")) score += 2;
                     }
                     if (wantCoffee && !LaMonAn(p) && (name.Contains("ca phe") || name.Contains("bac xiu") || name.Contains("latte") || name.Contains("phin"))) score += 3;
+                    if (wantCombo) score += LaMonAn(p) ? 3 : 3;
                     return new { Product = p, Score = score };
                 })
                 .Where(x => x.Score > 0)
                 .OrderByDescending(x => x.Score)
                 .ThenBy(x => x.Product.DonGia)
                 .ToList();
-                ranked = candidates.Select(x => x.Product).DistinctBy(p => p.MaSanPham).Take(3).ToList();
+
+                ranked = new List<SanPham>();
+                if (wantCombo)
+                {
+                    var bestDrink = candidates.FirstOrDefault(x => !LaMonAn(x.Product));
+                    var bestFood = candidates.FirstOrDefault(x => LaMonAn(x.Product));
+                    if (bestDrink != null) ranked.Add(bestDrink.Product);
+                    if (bestFood != null && ranked.All(p => p.MaSanPham != bestFood.Product.MaSanPham)) ranked.Add(bestFood.Product);
+                }
+                foreach (var candidate in candidates)
+                {
+                    if (ranked.Count >= 3) break;
+                    if (ranked.All(p => p.MaSanPham != candidate.Product.MaSanPham)) ranked.Add(candidate.Product);
+                }
+
+                // Trường hợp chỉ nêu mức tiền hoặc "uống ít ngọt" mà không nêu tên món:
+                // lấy các đồ uống hợp lệ rẻ nhất thay vì trả rỗng hoặc gợi ý bánh.
+                if (ranked.Count == 0 && (budget > 0m || wantLightSweet) && asksDrink)
+                {
+                    ranked = withinBudget.Where(p => !LaMonAn(p))
+                        .OrderBy(p => p.DonGia)
+                        .Take(3)
+                        .ToList();
+                }
+                else if (ranked.Count == 0 &&
+                         (budget > 0m || wantCombo || Regex.IsMatch(intentText, @"\b(co mon gi|hom nay co mon|thuc don co gi|goi y mon|mon nao ngon)\b")))
+                {
+                    ranked = withinBudget.OrderBy(p => p.DonGia).Take(3).ToList();
+                }
             }
 
-            // Với câu hỏi thuần ngân sách/loại món như "đồ uống dưới 50.000",
-            // đừng yêu cầu tên sản phẩm phải chứa chữ "dưới"; lấy các món rẻ nhất đúng loại.
-            if (!wantCombo && ranked.Count == 0 && budget > 0m)
+            if (wantCombo && budget > 0m)
             {
-                IEnumerable<SanPham> fallback = withinBudget;
-                if (asksDrink && !asksFood) fallback = fallback.Where(p => !LaMonAn(p));
-                else if (asksFood && !asksDrink) fallback = fallback.Where(LaMonAn);
-                ranked = fallback.OrderBy(p => p.DonGia).Take(3).ToList();
-            }
-            if (!wantCombo && ranked.Count == 0 && wantLightSweet)
-            {
-                ranked = withinBudget.Where(p => !LaMonAn(p))
-                    .OrderBy(p => p.DonGia).Take(3).ToList();
+                var drinks = withinBudget.Where(p => !LaMonAn(p)).OrderBy(p => p.DonGia).ToList();
+                var foods = withinBudget.Where(LaMonAn).OrderBy(p => p.DonGia).ToList();
+                var feasiblePair = (from drink in drinks
+                                    from food in foods
+                                    let total = drink.DonGia + food.DonGia
+                                    where total <= budget
+                                    orderby Math.Abs(budget - total), total
+                                    select new { Drink = drink, Food = food }).FirstOrDefault();
+                if (feasiblePair != null)
+                    ranked = new List<SanPham> { feasiblePair.Drink, feasiblePair.Food };
+                else if (drinks.Count >= 2 && drinks[0].DonGia + drinks[1].DonGia <= budget)
+                    ranked = new List<SanPham> { drinks[0], drinks[1] };
+                else
+                    ranked = withinBudget.OrderBy(p => p.DonGia).Take(3).ToList();
             }
 
-            ranked = ranked.DistinctBy(p => p.MaSanPham).Take(wantCombo ? 8 : 3).ToList();
+            ranked = ranked.DistinctBy(p => p.MaSanPham).Take(3).ToList();
             if (ranked.Count == 0)
             {
                 var emptySession = GetOrCreateSession(maBan);
                 lock (emptySession) emptySession.LastSuggestedProductIds.Clear();
-                return (new
-                {
-                    success = true,
-                    found = 0,
-                    budgetApplied = budget,
-                    comboOptions,
-                    items = Array.Empty<object>(),
-                    message = "Em chưa tìm thấy món phù hợp trong mức giá hoặc khẩu vị này."
-                }, "SUGGEST_ITEMS");
+                return (new { success = true, found = 0, budgetApplied = budget, items = Array.Empty<object>(), message = "Em chưa tìm thấy món phù hợp trong mức giá hoặc khẩu vị này." }, "SUGGEST_ITEMS");
             }
 
             var session = GetOrCreateSession(maBan);
@@ -4857,7 +4569,6 @@ THỰC ĐƠN ĐANG BÁN:
                 {
                     maSanPham = sp.MaSanPham,
                     tenSanPham = sp.TenSanPham,
-                    soLuong = firstComboQuantityByProductId.TryGetValue(sp.MaSanPham, out int comboQuantity) ? comboQuantity : 1,
                     giaBan = sp.DonGia,
                     hinhAnh = ResolveApiImage(sp.HinhAnh),
                     size = isFood ? "" : "M",
@@ -4870,7 +4581,6 @@ THỰC ĐƠN ĐANG BÁN:
                 success = true,
                 found = ranked.Count,
                 budgetApplied = budget,
-                comboOptions,
                 items = ranked.Select(p => new
                 {
                     maSanPham = p.MaSanPham,
