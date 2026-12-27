@@ -3616,20 +3616,25 @@
         const text = normalizeLiveIntentText(transcript);
         if (!text) return false;
         if (/\b(hoa don|bill|don hang|don hien tai)\b/.test(text)) return false;
-        const hasBudgetOrPeople = /\b(\d+\s*(?:k|nghin|ngan|dong|d)|\d+\s*nguoi|hai nguoi|ba nguoi|bon nguoi|2 nguoi|3 nguoi|4 nguoi)\b/.test(text);
+        const hasBudgetOrPeople = /\b(\d+\s*(?:k|nghin|ngan|dong|d)|\d{1,3}(?:[.,]\d{3})+|\d+\s*nguoi|hai nguoi|ba nguoi|bon nguoi|2 nguoi|3 nguoi|4 nguoi|(?:mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s*chuc)\b/.test(text);
+        const hasBudgetPhrase = /\b(duoi|toi da|tam gia|ngan sach)\b/.test(text) && /\b\d/.test(text);
         const generalMenu = /\b(hom nay co mon gi|quan co mon gi|co mon gi|goi y mon|tu van mon|mon nao ngon|thuc don co gi|co gi ngon)\b/.test(text);
         const lightDrink = /\b(it ngot|it duong|giam ngot|khong qua ngot|thanh mat)\b/.test(text);
         const combo = /\b(combo|cho hai nguoi|cho 2 nguoi|hai nguoi|2 nguoi)\b/.test(text);
-        return hasBudgetOrPeople || generalMenu || lightDrink || combo;
+        return hasBudgetOrPeople || hasBudgetPhrase || generalMenu || lightDrink || combo;
     }
 
     function parseLiveReplacementIntent(transcript) {
         const text = normalizeLiveIntentText(transcript);
         if (!text) return null;
+        // Đổi size là sửa tùy chọn của cùng sản phẩm; không chuyển sang tool đổi tên món.
+        const isSizeChange = /\bdoi\b.*\b(?:size|co)\s*[sml]\b/.test(text) ||
+            /\bdoi\s+(?:size|co)\s*[sml]\s+(?:cho\s+)?/.test(text);
+        if (isSizeChange) return null;
         const changeAt = text.search(/\bdoi\s+(?:thanh|sang|ra)\b/);
         if (changeAt >= 0) {
             const targetPart = text.slice(changeAt).replace(/^\bdoi\s+(?:thanh|sang|ra)\b/, '').trim();
-            const sizeOptions = targetPart.match(/\b(?:\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s*(?:ly\s*)?(?:size|co)\s*[sml]\b/g) || [];
+            const sizeOptions = targetPart.match(/\b(?:(?:\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s*)?(?:ly\s*)?(?:size|co)\s*[sml]\b/g) || [];
             // "Hai món đổi thành một size M và một size L" là chia size, không phải đổi sản phẩm.
             if (sizeOptions.length >= 2) return null;
         }
@@ -4635,8 +4640,10 @@
     function sendSuggestedProduct(button) {
         const name = button?.dataset?.productName || '';
         const size = button?.dataset?.productSize || '';
+        const quantity = Math.max(1, Math.min(20, Number.parseInt(button?.dataset?.productQuantity || '1', 10) || 1));
         if (!name) return;
-        sendToRobot(`Cho mình một ${name}${size ? ` size ${size}` : ''}`);
+        const quantityText = quantity === 1 ? 'một' : String(quantity);
+        sendToRobot(`Cho mình ${quantityText} ${name}${size ? ` size ${size}` : ''}`);
     }
 
     async function handlePendingActionResponse(data) {
@@ -4740,17 +4747,19 @@
             const isFood = isFoodName(item.tenSanPham);
             const displaySize = (!isFood && item.size) ? ` (${item.size})` : '';
             const displayNote = isFood ? 'Phục vụ ngay' : (item.ghiChu || 'Đường thường, Đá thường');
+            const quantity = Math.max(1, Number.parseInt(item.soLuong || '1', 10) || 1);
+            const quantityPrefix = quantity > 1 ? `${quantity} x ` : '';
             const price = Number(item.giaBan || item.gia || 0).toLocaleString('vi-VN');
             return `
                 <div class="bg-white rounded-4 p-2 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
                     <div class="d-flex align-items-center gap-2">
                         <img src="${escapeRobotHtml(safeRobotImageUrl(item.hinhAnh))}" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="rounded-3" style="width:46px;height:46px;object-fit:cover;" />
                         <div>
-                            <div class="fw-bold small" style="color:var(--espresso-dark);">${idx + 1}. ${escapeRobotHtml(item.tenSanPham)}${escapeRobotHtml(displaySize)}</div>
+                            <div class="fw-bold small" style="color:var(--espresso-dark);">${idx + 1}. ${escapeRobotHtml(quantityPrefix)}${escapeRobotHtml(item.tenSanPham)}${escapeRobotHtml(displaySize)}</div>
                             <small class="text-muted">${price}đ • ${escapeRobotHtml(displayNote)}</small>
                         </div>
                     </div>
-                    <button type="button" data-product-name="${escapeRobotHtml(item.tenSanPham)}" data-product-size="${escapeRobotHtml(isFood ? '' : (item.size || 'M'))}" onclick="sendSuggestedProduct(this)" class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background:var(--espresso-dark);font-size:0.75rem;">Chọn món</button>
+                    <button type="button" data-product-name="${escapeRobotHtml(item.tenSanPham)}" data-product-size="${escapeRobotHtml(isFood ? '' : (item.size || 'M'))}" data-product-quantity="${quantity}" onclick="sendSuggestedProduct(this)" class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background:var(--espresso-dark);font-size:0.75rem;">Chọn món</button>
                 </div>`;
         }).join('');
     }
