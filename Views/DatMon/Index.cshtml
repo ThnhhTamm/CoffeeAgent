@@ -1665,6 +1665,9 @@
 
     function speakWithWebSpeechAsync(phrases, voice) {
         return new Promise((resolve) => {
+            // Gemini Live là nguồn giọng duy nhất khi phiên Live đang hoạt động.
+            // Không phát SpeechSynthesis song song hoặc chen vào audio của Live.
+            if (liveSessionActive || liveConnecting) { resolve(false); return; }
             if (!('speechSynthesis' in window)) { resolve(false); return; }
             const synth = window.speechSynthesis;
             synth.cancel();

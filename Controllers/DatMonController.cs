@@ -3477,6 +3477,18 @@ THỰC ĐƠN ĐANG BÁN:
                 });
             }
 
+            // Gộp các dòng trùng sản phẩm/size/topping/ghi chú để tránh cùng một món
+            // bị nhân thành nhiều dòng khi Gemini trả về các item trùng nhau.
+            result = result
+                .GroupBy(x => new { x.MaSanPham, x.Size, x.CoTranChau, x.GhiChu })
+                .Select(g =>
+                {
+                    var first = g.First();
+                    first.SoLuong = Math.Clamp(g.Sum(x => x.SoLuong), 1, 20);
+                    return first;
+                })
+                .ToList();
+
             return result;
         }
 
@@ -3527,8 +3539,23 @@ THỰC ĐƠN ĐANG BÁN:
                 if (incomingItems.Count == 0)
                     return (new { success = false, message = "Mình chưa rõ bạn muốn bỏ món nào. Bạn nói tên món giúp mình nhé!" }, "NONE");
 
-                var removeIds = incomingItems.Select(x => x.MaSanPham).ToHashSet();
-                int removed = workingItems.RemoveAll(x => removeIds.Contains(x.MaSanPham));
+                // Trừ đúng số lượng khách yêu cầu; không xóa toàn bộ dòng món khi khách nói
+                // "bớt một ..." nếu trong đơn đang có nhiều phần.
+                int removed = 0;
+                foreach (var remove in incomingItems)
+                {
+                    int remaining = Math.Max(1, remove.SoLuong);
+                    for (int i = workingItems.Count - 1; i >= 0 && remaining > 0; i--)
+                    {
+                        var current = workingItems[i];
+                        if (current.MaSanPham != remove.MaSanPham) continue;
+                        int take = Math.Min(current.SoLuong, remaining);
+                        current.SoLuong -= take;
+                        remaining -= take;
+                        removed += take;
+                        if (current.SoLuong <= 0) workingItems.RemoveAt(i);
+                    }
+                }
                 if (removed == 0)
                     return (new { success = false, message = "Món bạn muốn bỏ không có trong đơn nháp hiện tại." }, "NONE");
 
