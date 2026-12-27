@@ -1934,7 +1934,10 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     }
 
                     hoaDon.TongTien += tongCongThem;
-                    if (ban.TrangThai == "Trong") ban.TrangThai = "DangSuDung";
+                    // Nếu khách gọi thêm món sau khi đã yêu cầu thanh toán, hóa đơn đã thay đổi.
+                    // Bỏ trạng thái chờ thanh toán cũ; thu ngân cần nhận yêu cầu mới cho tổng tiền mới.
+                    if (ban.TrangThai == "Trong" || ban.TrangThai == "ChoThanhToan")
+                        ban.TrangThai = "DangSuDung";
                     await _context.SaveChangesAsync();
                     await transaction.CommitAsync();
 
@@ -4238,21 +4241,40 @@ THỰC ĐƠN ĐANG BÁN:
             return (new { success = true, ban = ban.TenBan, noiDung }, "STAFF_CALLED");
         }
 
+        private async Task<HoaDon?> GetLatestPayableInvoiceAsync(int maBan)
+        {
+            return await _context.HoaDons
+                .AsNoTracking()
+                .Include(h => h.ChiTietHoaDons!)
+                .ThenInclude(c => c.SanPham)
+                .Where(h => h.MaBan == maBan &&
+                            h.TrangThai == "DangPhucVu" &&
+                            h.TongTien > 0m &&
+                            h.ChiTietHoaDons!.Any(c => c.SoLuong > 0 && c.DonGiaLucDat > 0m))
+                .OrderByDescending(h => h.NgayTao)
+                .FirstOrDefaultAsync();
+        }
+
         private async Task<(object Result, string Action)> ToolYeuCauThanhToan(JsonObject args, int maBan)
         {
             string phuongThuc = args["phuong_thuc"]?.GetValue<string>() ?? "Tại bàn";
             var ban = await _context.Bans.FindAsync(maBan);
             if (ban == null) return (new { success = false, message = "Không tìm thấy bàn cần thanh toán." }, "NONE");
 
-            var hoaDon = await _context.HoaDons
-                .Where(h => h.MaBan == maBan && h.TrangThai == "DangPhucVu")
-                .OrderByDescending(h => h.NgayTao)
-                .FirstOrDefaultAsync();
+            var hoaDon = await GetLatestPayableInvoiceAsync(maBan);
             var pendingDraft = await GetActivePendingOrderForTableAsync(maBan);
-            bool hasPayableInvoice = hoaDon != null && hoaDon.TongTien > 0m;
+            bool hasPayableInvoice = hoaDon != null;
 
             if (!hasPayableInvoice)
             {
+                // Dọn trạng thái thanh toán cũ nếu bàn hiện không còn hóa đơn có món.
+                if (string.Equals(ban.TrangThai, "ChoThanhToan", StringComparison.OrdinalIgnoreCase))
+                {
+                    ban.TrangThai = "DangSuDung";
+                    await _context.SaveChangesAsync();
+                    await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
+                }
+
                 if (pendingDraft != null && pendingDraft.TongTienDuKien > 0m)
                 {
                     return (new
@@ -4470,24 +4492,53 @@ THỰC ĐƠN ĐANG BÁN:
             if (!auth.IsValid || auth.Ban == null)
                 return Unauthorized(new { success = false, message = auth.ErrorMessage });
             var ban = auth.Ban;
+            var isPaymentRequest = string.Equals(req.LoaiYeuCau, "ThanhToan", StringComparison.OrdinalIgnoreCase);
+            HoaDon? payableInvoice = null;
+
+            if (isPaymentRequest)
+            {
+                payableInvoice = await GetLatestPayableInvoiceAsync(ban.MaBan);
+                if (payableInvoice == null)
+                {
+                    // Không để banner hoặc trạng thái bàn cũ khiến khách tưởng đã gửi thanh toán.
+                    if (string.Equals(ban.TrangThai, "ChoThanhToan", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ban.TrangThai = "DangSuDung";
+                        await _context.SaveChangesAsync();
+                        await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
+                    }
+
+                    var pendingDraft = await GetActivePendingOrderForTableAsync(ban.MaBan);
+                    var message = pendingDraft != null && pendingDraft.TongTienDuKien > 0m
+                        ? "Bàn chưa có hóa đơn được gửi xuống quầy. Đơn nháp vẫn cần được xác nhận trước khi yêu cầu thanh toán."
+                        : "Bàn hiện chưa có hóa đơn có món để thanh toán. Vui lòng đặt và xác nhận đơn trước nhé!";
+                    return Conflict(new { success = false, message });
+                }
+            }
+
+            var noiDungYeuCau = (req.NoiDung ?? string.Empty).Trim();
+            if (isPaymentRequest)
+            {
+                if (string.IsNullOrWhiteSpace(noiDungYeuCau))
+                    noiDungYeuCau = "Yêu cầu thanh toán hóa đơn";
+                noiDungYeuCau += $" - Tổng hóa đơn hiện tại: {payableInvoice!.TongTien:N0}đ";
+            }
 
             _context.YeuCauHoTros.Add(new YeuCauHoTro
             {
                 MaBan = ban.MaBan,
                 LoaiYeuCau = req.LoaiYeuCau,
-                NoiDung = req.NoiDung,
+                NoiDung = noiDungYeuCau,
                 ThoiGianTao = DateTime.UtcNow,
                 TrangThai = "ChoXuLy"
             });
 
-            if (req.LoaiYeuCau == "ThanhToan")
-            {
+            if (isPaymentRequest)
                 ban.TrangThai = "ChoThanhToan";
-            }
 
             await _context.SaveChangesAsync();
 
-            await _hubContext.Clients.All.SendAsync("NhanYeuCauHoTro", ban.TenBan, req.LoaiYeuCau, req.NoiDung);
+            await _hubContext.Clients.All.SendAsync("NhanYeuCauHoTro", ban.TenBan, req.LoaiYeuCau, noiDungYeuCau);
             await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
 
             return Ok(new { success = true });
@@ -4501,12 +4552,18 @@ THỰC ĐƠN ĐANG BÁN:
             if (!auth.IsValid)
                 return Unauthorized(new { success = false, message = auth.ErrorMessage });
 
-            var hoaDon = await _context.HoaDons
-                .Include(h => h.ChiTietHoaDons!)
-                .ThenInclude(c => c.SanPham)
-                .FirstOrDefaultAsync(h => h.MaBan == maBan && h.TrangThai == "DangPhucVu");
+            var hoaDon = await GetLatestPayableInvoiceAsync(maBan);
 
-            bool paymentRequested = string.Equals(
+            // Tự sửa trạng thái cũ nếu không còn hóa đơn có món thực tế.
+            if (hoaDon == null && auth.Ban != null &&
+                string.Equals(auth.Ban.TrangThai, "ChoThanhToan", StringComparison.OrdinalIgnoreCase))
+            {
+                auth.Ban.TrangThai = "DangSuDung";
+                await _context.SaveChangesAsync();
+                await _hubContext.Clients.All.SendAsync("CapNhatTrangThaiBan");
+            }
+
+            bool paymentRequested = hoaDon != null && string.Equals(
                 auth.Ban?.TrangThai, "ChoThanhToan", StringComparison.OrdinalIgnoreCase);
             string paymentStatus = paymentRequested ? "Chờ thu ngân xác nhận thanh toán" : "";
 

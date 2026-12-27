@@ -1663,11 +1663,11 @@
         isRobotSpeaking = false;
     }
 
-    function speakWithWebSpeechAsync(phrases, voice) {
+    function speakWithWebSpeechAsync(phrases, voice, allowDuringLive = false) {
         return new Promise((resolve) => {
-            // Gemini Live là nguồn giọng duy nhất khi phiên Live đang hoạt động.
-            // Không phát SpeechSynthesis song song hoặc chen vào audio của Live.
-            if (liveSessionActive || liveConnecting) { resolve(false); return; }
+            // Chỉ cho phép Web Speech trong phiên Live ở những lượt phản hồi công cụ
+            // đã chủ động tắt audio Gemini để tránh hai nguồn giọng phát đồng thời.
+            if ((liveSessionActive || liveConnecting) && !allowDuringLive) { resolve(false); return; }
             if (!('speechSynthesis' in window)) { resolve(false); return; }
             const synth = window.speechSynthesis;
             synth.cancel();
@@ -1757,7 +1757,7 @@
         });
     }
 
-    async function speakRobotWarmly(rawText, preloadedAudioBase64 = null) {
+    async function speakRobotWarmly(rawText, preloadedAudioBase64 = null, allowDuringLive = false) {
         const phrases = splitNaturalPhrases(rawText);
         if (phrases.length === 0) return false;
 
@@ -1775,7 +1775,7 @@
                 completed = await playWavBase64Async(preloadedAudioBase64);
             }
             if (!completed && !interruptedByUser) {
-                completed = await speakWithWebSpeechAsync(phrases, getBestVietnameseVoice());
+                completed = await speakWithWebSpeechAsync(phrases, getBestVietnameseVoice(), allowDuringLive);
             }
             if (!completed && !interruptedByUser) {
                 console.warn('[TTS] Một hoặc nhiều đoạn chưa phát hoàn tất.');
@@ -1783,7 +1783,7 @@
         } catch (err) {
             console.warn('[TTS PLAYBACK ERROR]', err);
             if (!interruptedByUser) {
-                try { await speakWithWebSpeechAsync(phrases, getBestVietnameseVoice()); } catch {}
+                try { await speakWithWebSpeechAsync(phrases, getBestVietnameseVoice(), allowDuringLive); } catch {}
             }
         }
 
@@ -2094,7 +2094,7 @@
                 bubble.textContent = reply;
                 bubble.scrollTop = 0;
             }
-            speakRobotWarmly(reply).finally(() => {
+            speakRobotWarmly(reply, null, true).finally(() => {
                 liveOutputActive = false;
                 liveInputTurnActive = false;
                 liveTurnToolHandled = false;
@@ -2495,7 +2495,7 @@
                         if (bubble) bubble.textContent = exactReply;
                         // Socket mất giữa lúc trả lời: dùng TTS dự phòng của trình duyệt,
                         // không gửi thêm một lượt text vào phiên vừa reconnect.
-                        speakRobotWarmly(exactReply).finally(() => {
+                        speakRobotWarmly(exactReply, null, true).finally(() => {
                             liveOutputActive = false;
                             liveInputTurnActive = false;
                             liveTurnToolHandled = false;
@@ -3149,7 +3149,7 @@
                     }
                     liveMicMuted = true;
                     liveOutputActive = true;
-                    speakRobotWarmly(exactReply).finally(() => {
+                    speakRobotWarmly(exactReply, null, true).finally(() => {
                         liveOutputActive = false;
                         liveLastAssistantTranscriptAt = Date.now() - 1500;
                         liveTurnCompleteAt = Date.now() - 1500;
@@ -3824,7 +3824,7 @@
                     liveImmediateToolTtsStarted = true;
                     const ttsGeneration = ++liveImmediateToolTtsGeneration;
                     setRobotPose('speaking', 'Bé Phin AI đang trả lời...');
-                    liveImmediateToolTtsPromise = speakRobotWarmly(finalToolReply).catch(err => {
+                    liveImmediateToolTtsPromise = speakRobotWarmly(finalToolReply, null, true).catch(err => {
                         console.warn('[GEMINI LIVE TOOL TTS]', err);
                         return false;
                     }).then(result => {
@@ -5105,16 +5105,28 @@
         if (!res.ok) return;
         const data = await res.json();
 
+        // Không hiển thị trạng thái thanh toán nếu hóa đơn hiện tại không có món
+        // hoặc tổng tiền bằng 0, kể cả khi bàn còn sót trạng thái thanh toán cũ.
+        const hasOrder = Boolean(
+            data.hasOrder &&
+            Array.isArray(data.items) &&
+            data.items.length > 0 &&
+            Number(data.tongTien) > 0
+        );
+        const paymentRequested = hasOrder && Boolean(data.paymentRequested);
+
         const paymentBanner = document.getElementById('trackingPaymentStatusBanner');
         const paymentBannerText = document.getElementById('trackingPaymentStatusText');
         if (paymentBanner) {
-            paymentBanner.style.display = data.paymentRequested ? 'flex' : 'none';
+            paymentBanner.style.display = paymentRequested ? 'flex' : 'none';
             if (paymentBannerText) {
-                paymentBannerText.textContent = data.paymentStatus || 'Đã gửi yêu cầu thanh toán • Chờ thu ngân';
+                paymentBannerText.textContent = paymentRequested
+                    ? (data.paymentStatus || 'Đã gửi yêu cầu thanh toán • Chờ thu ngân')
+                    : '';
             }
         }
 
-        const invoiceAmountText = (Number(data.tongTien) || 0).toLocaleString('vi-VN') + 'đ';
+        const invoiceAmountText = (hasOrder ? Number(data.tongTien) : 0).toLocaleString('vi-VN') + 'đ';
         document.getElementById('paymentTotalAmount').textContent = invoiceAmountText;
         const trackingTotal = document.getElementById('trackingTotalAmount');
         if (trackingTotal) trackingTotal.textContent = invoiceAmountText;
@@ -5134,7 +5146,7 @@
             el.style.background = color;
         };
 
-        if (!data.hasOrder || !data.items || !data.items.length) {
+        if (!hasOrder) {
             setInactive(step1);
             setInactive(step2);
             setInactive(step3);
