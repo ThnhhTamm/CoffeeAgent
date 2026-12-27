@@ -1734,7 +1734,7 @@
                 const utter = new SpeechSynthesisUtterance(phrases[index]);
                 utter.lang = 'vi-VN';
                 if (voice) utter.voice = voice;
-                utter.rate = 0.96;
+                utter.rate = 1.10;
                 utter.pitch = 1.0;
                 utter.volume = 1.0;
 
@@ -1752,7 +1752,7 @@
                             suppressExpectedSpeechInterruptUntil = Date.now() + 1200;
                             try { synth.cancel(); } catch {}
                             if (synth.paused) synth.resume();
-                            setTimeout(next, 350);
+                            setTimeout(next, 180);
                             return;
                         }
                         finish(false);
@@ -1760,7 +1760,7 @@
                     }
                     index++;
                     retryCount = 0;
-                    setTimeout(next, 160);
+                    setTimeout(next, 45);
                 };
 
                 utter.onend = () => completePhrase(true);
@@ -1786,7 +1786,7 @@
                     completePhrase(false);
                 }
             };
-            setTimeout(next, 120);
+            setTimeout(next, 30);
         });
     }
 
@@ -1823,7 +1823,13 @@
         isRobotSpeaking = false;
         const interruptedAtEnd = interruptedByUser;
         speechAbortResolvers = speechAbortResolvers.filter(fn => fn !== markInterrupted);
-        if (!interruptedAtEnd) setRobotPose('idle');
+        if (!interruptedAtEnd) {
+            if (allowDuringLive && liveSessionActive && liveInputTurnActive) {
+                setRobotPose('thinking', 'Đang hoàn tất phản hồi...');
+            } else {
+                setRobotPose('idle');
+            }
+        }
         return interruptedByUser;
     }
 
@@ -1924,8 +1930,8 @@
     let liveAudioSources = new Set();
     let livePcmQueue = [];
     let livePcmQueueDuration = 0;
-    // Đệm audio Live đến khi biết lượt này có gọi tool hay không.
-    // Nếu có tool, bỏ phần mở đầu suy đoán để tránh giọng Live chồng với TTS dự phòng.
+    // Bộ đệm dự phòng để dọn các chunk chưa flush ở những nhánh cũ/reconnect.
+    // Luồng phát bình thường dùng livePcmQueue và không chờ hết modelTurn.
     let livePendingPcmQueue = [];
     let livePendingPcmQueueDuration = 0;
     let livePlaybackPrimed = false;
@@ -3284,10 +3290,11 @@
             }
 
             liveAudioChunkReceivedForTurn = true;
-            // Không phát ngay từng chunk: model có thể còn phát câu dẫn rồi mới gọi tool.
-            // Chỉ phát khi server báo turnComplete; nếu có toolCall, hàng đệm này bị loại bỏ.
-            livePendingPcmQueue.push(buffer);
-            livePendingPcmQueueDuration += buffer.duration;
+            // Phát theo luồng với bộ đệm khởi động ngắn. Nếu Gemini gọi tool,
+            // handleGeminiLiveToolCall sẽ dừng và loại audio suy đoán trước khi đọc kết quả.
+            livePcmQueue.push(buffer);
+            livePcmQueueDuration += buffer.duration;
+            scheduleGeminiLivePcmQueue(false);
         } catch (err) {
             console.error('[GEMINI LIVE AUDIO PLAYBACK ERROR]', err);
         }
@@ -3321,12 +3328,12 @@
         if (needsStart) {
             // Chỉ đệm dài ở đầu lượt. Nếu luồng bị hụt giữa câu, tiếp tục với
             // khoảng chờ ngắn để tránh tạo thêm khoảng lặng dài giữa các từ.
-            const minimumBuffered = livePlaybackStartedForTurn ? 0.18 : 0.38;
+            const minimumBuffered = livePlaybackStartedForTurn ? 0.12 : 0.24;
             if (!forceFlush && livePcmQueueDuration < minimumBuffered) {
                 livePlaybackPrimed = false;
                 return;
             }
-            const leadTime = forceFlush ? 0.08 : (livePlaybackStartedForTurn ? 0.18 : 0.38);
+            const leadTime = forceFlush ? 0.02 : (livePlaybackStartedForTurn ? 0.02 : 0.04);
             liveNextPlaybackTime = now + leadTime;
             livePlaybackStartedForTurn = true;
             livePlaybackPrimed = true;
@@ -3905,6 +3912,34 @@
             });
         }
 
+        // Đọc ngay câu trả lời chính xác từ backend, không đợi Gemini sinh xong
+        // một lượt audio thứ hai sau toolResponse. Trong lượt này chỉ Web Speech phát tiếng;
+        // audio do Gemini trả về sẽ bị chặn để tránh hai giọng chồng nhau.
+        if (functionResponses.length && finalToolReply) {
+            const exactReply = finalToolReply.trim();
+            liveExpectedExactReply = exactReply;
+            liveCurrentAssistantTranscript = exactReply;
+            liveLastAssistantTranscriptAt = Date.now();
+            const replyBubble = document.getElementById('robotSpeechText');
+            if (replyBubble) {
+                renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Bạn vừa nói:', exactReply);
+            }
+
+            if ('speechSynthesis' in window) {
+                liveDeterministicReplyPending = exactReply;
+                liveImmediateToolTtsStarted = true;
+                liveMicMuted = true;
+                liveOutputActive = true;
+                liveImmediateToolTtsPromise = speakRobotWarmly(exactReply, null, true);
+            } else {
+                // Thiết bị không có Web Speech: để Gemini Live đọc câu reply_to_customer.
+                liveDeterministicReplyPending = '';
+                liveImmediateToolTtsStarted = false;
+                liveImmediateToolTtsPromise = null;
+                liveSuppressModelAudioForToolResult = false;
+            }
+        }
+
         try {
             if (liveSocket && liveSocket.readyState === WebSocket.OPEN && functionResponses.length) {
                 // Câu trả lời đã được backend xác định và hiển thị. Phát TTS ngay bằng
@@ -3912,15 +3947,19 @@
                 // Audio/transcript do Gemini trả sau toolResponse được bỏ qua để tránh đọc hai lần.
                 liveMenuToolCallInProgress = false;
                 liveDeferredCaptureEnabled = false;
-                liveImmediateToolTtsStarted = false;
-                liveImmediateToolTtsPromise = null;
-                // Dùng giọng Gemini Live cho kết quả tool. PCM trước toolCall đã bị loại bỏ,
-                // do đó không còn câu mở đầu giọng nữ đè lên TTS khác.
-                liveSuppressModelAudioForToolResult = false;
-                liveDeterministicReplyPending = finalToolReply || '';
-                liveMicMuted = true;
-                liveOutputActive = false;
-                setRobotPose('thinking', 'Đang hoàn tất phản hồi...');
+                // Chặn audio/transcript Gemini tự sinh sau toolResponse để tránh đọc lặp.
+                // Nếu Web Speech đã bắt đầu, giữ trạng thái nói; nếu không, dùng Gemini làm dự phòng.
+                if (liveImmediateToolTtsStarted) {
+                    liveSuppressModelAudioForToolResult = true;
+                    liveDeterministicReplyPending = finalToolReply || '';
+                    liveMicMuted = true;
+                    liveOutputActive = true;
+                    setRobotPose('speaking', 'Bé Phin AI đang trả lời...');
+                } else {
+                    liveDeterministicReplyPending = '';
+                    liveOutputActive = false;
+                    setRobotPose('thinking', 'Đang hoàn tất phản hồi...');
+                }
                 liveSocket.send(JSON.stringify({ toolResponse: { functionResponses } }));
                 // Watchdog ngắn chỉ để khôi phục nếu Live không kết thúc modelTurn.
                 armLiveFollowupWatchdog(9000);
@@ -3934,6 +3973,7 @@
             liveImmediateToolTtsGeneration++;
             liveImmediateToolTtsPromise = null;
             liveImmediateToolTtsStarted = false;
+            stopRobotSpeaking();
             liveOutputActive = false;
             liveInputTurnActive = false;
             liveTurnToolHandled = false;
