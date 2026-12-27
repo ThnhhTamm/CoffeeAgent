@@ -295,6 +295,15 @@ namespace CoffeeAgent.Controllers
             var candidates = candidatePool.Where(MatchesName).ToList();
             if (candidates.Count != 1 && lastSuggestedIds.Count > 0)
                 candidates = products.Where(MatchesName).ToList();
+            if (candidates.Count > 1 && spokenName.Contains("ca phe den", StringComparison.Ordinal))
+            {
+                if (spokenName.Contains("nong", StringComparison.Ordinal))
+                    candidates = candidates.Where(p => NormalizeProductText(p.TenSanPham).Contains("nong", StringComparison.Ordinal)).ToList();
+                else if (spokenName.Contains("da", StringComparison.Ordinal))
+                    candidates = candidates.Where(p => NormalizeProductText(p.TenSanPham).Contains("da", StringComparison.Ordinal)).ToList();
+                else
+                    candidates = candidates.Where(p => NormalizeProductText(p.TenSanPham).Contains("da", StringComparison.Ordinal)).ToList();
+            }
             if (candidates.Count != 1) return false;
 
             int quantity = ParseVietnameseQuantity(match.Groups["quantity"].Value);
@@ -463,7 +472,7 @@ namespace CoffeeAgent.Controllers
             if (string.IsNullOrWhiteSpace(prefix)) return 1;
             prefix = prefix.ToLowerInvariant().Trim();
 
-            var numMatch = Regex.Match(prefix, @"(\d+)\s*(?:ly|cốc|tách|phần|suất|cái|chiếc)?\s*$");
+            var numMatch = Regex.Match(prefix, @"(\d+)\s*(?:ly|coc|cốc|tach|tách|phan|phần|suat|suất|cai|cái|chiec|chiếc|goi|gói|hop|hộp|chai|lon|bich|bịch)?\s*$");
             if (numMatch.Success && int.TryParse(numMatch.Groups[1].Value, out int n) && n > 0 && n <= 20)
                 return n;
 
@@ -483,7 +492,7 @@ namespace CoffeeAgent.Controllers
 
             var wordMatch = Regex.Match(
                 prefix,
-                @"\b(một|mot|hai|ba|bốn|bon|tư|năm|nam|lăm|sáu|sau|bảy|bay|tám|tam|chín|chin|mười|muoi)\s*(?:ly|cốc|tách|phần|suất|cái|chiếc)?\s*$",
+                @"\b(một|mot|hai|ba|bốn|bon|tư|năm|nam|lăm|sáu|sau|bảy|bay|tám|tam|chín|chin|mười|muoi)\s*(?:ly|coc|cốc|tach|tách|phan|phần|suat|suất|cai|cái|chiec|chiếc|goi|gói|hop|hộp|chai|lon|bich|bịch)?\s*$",
                 RegexOptions.IgnoreCase);
 
             if (wordMatch.Success && wordMap.TryGetValue(wordMatch.Groups[1].Value.ToLowerInvariant(), out int wQty))
@@ -497,8 +506,11 @@ namespace CoffeeAgent.Controllers
             if (string.IsNullOrWhiteSpace(normalizedText)) return false;
             // Chỉ coi là gọi món khi có động từ/yêu cầu đặt món rõ ràng; tránh biến câu hỏi
             // tư vấn/tra cứu như "có bạc xỉu không" thành đơn hàng.
-            return Regex.IsMatch(normalizedText,
+            bool hasOrderVerb = Regex.IsMatch(normalizedText,
                 @"\b(dat|lay|cho minh|cho toi|minh muon|toi muon|goi (?!y)|them|mua|order)\b");
+            bool startsWithQuantity = Regex.IsMatch(normalizedText,
+                @"^(?:(?:cho toi|cho minh|minh muon|toi muon|lay|them|goi)\s+)*(?:\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s+(?:(?:ly|goi|hop|chai|lon|bich|phan|suat|coc|tach)\s+)?\S+");
+            return hasOrderVerb || startsWithQuantity;
         }
 
         private static List<PendingOrderItem> ExtractOrderedItems(string userText, List<SanPham> allProducts)
@@ -578,6 +590,125 @@ namespace CoffeeAgent.Controllers
             }
 
             return results;
+        }
+
+        private static List<PendingOrderItem> ExtractOrderedItemsWithAliases(string userText, List<SanPham> allProducts)
+        {
+            var exactItems = ExtractOrderedItems(userText, allProducts);
+            if (string.IsNullOrWhiteSpace(userText) || allProducts == null || allProducts.Count == 0)
+                return exactItems;
+
+            string normalized = NormalizeProductText(userText);
+            var combined = new List<(int Start, PendingOrderItem Item)>();
+            var exactSearchOffsets = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var item in exactItems)
+            {
+                string fullName = NormalizeProductText(item.TenSanPham);
+                int searchFrom = exactSearchOffsets.TryGetValue(fullName, out int previousEnd) ? previousEnd : 0;
+                int pos = normalized.IndexOf(fullName, searchFrom, StringComparison.Ordinal);
+                if (pos < 0) pos = normalized.IndexOf(fullName, StringComparison.Ordinal);
+                if (pos >= 0) exactSearchOffsets[fullName] = pos + fullName.Length;
+                combined.Add((pos < 0 ? int.MaxValue : pos, item));
+            }
+
+            // Các cách gọi tắt phổ biến mà ASR thường nhận được nhưng không trùng hoàn toàn tên menu.
+            string[] aliases = { "ca phe den", "ca phe sua", "bac xiu", "tra vai", "tra dao" };
+            foreach (string alias in aliases)
+            {
+                int searchAt = 0;
+                while (searchAt < normalized.Length)
+                {
+                    int index = normalized.IndexOf(alias, searchAt, StringComparison.Ordinal);
+                    if (index < 0) break;
+                    searchAt = index + alias.Length;
+
+                    // Bỏ qua đúng vị trí đã được parser tên đầy đủ nhận diện; vẫn cho phép
+                    // cùng một món xuất hiện lần nữa dưới dạng gọi tắt ở phần sau câu nói.
+                    bool overlapsExactProduct = combined.Any(existing =>
+                    {
+                        string existingName = NormalizeProductText(existing.Item.TenSanPham);
+                        return existing.Start >= 0 && index >= existing.Start &&
+                               index < existing.Start + existingName.Length;
+                    });
+                    if (overlapsExactProduct) continue;
+
+                    var candidates = allProducts
+                        .Where(p => !string.IsNullOrWhiteSpace(p.TenSanPham) &&
+                                    NormalizeProductText(p.TenSanPham).Contains(alias, StringComparison.Ordinal))
+                        .ToList();
+                    if (candidates.Count == 0) continue;
+
+                    int segmentEnd = normalized.Length;
+                    foreach (string separator in new[] { ",", ";", " va ", " roi ", " sau do " })
+                    {
+                        int next = normalized.IndexOf(separator, index + alias.Length, StringComparison.Ordinal);
+                        if (next >= 0 && next < segmentEnd) segmentEnd = next;
+                    }
+                    foreach (string possibleAlias in aliases)
+                    {
+                        int nextAlias = normalized.IndexOf(possibleAlias, index + alias.Length, StringComparison.Ordinal);
+                        if (nextAlias >= 0 && nextAlias < segmentEnd) segmentEnd = nextAlias;
+                    }
+                    foreach (var menuProduct in allProducts)
+                    {
+                        string nextProductName = NormalizeProductText(menuProduct.TenSanPham);
+                        if (nextProductName.Length < 3) continue;
+                        int nextProduct = normalized.IndexOf(nextProductName, index + alias.Length, StringComparison.Ordinal);
+                        if (nextProduct >= 0 && nextProduct < segmentEnd) segmentEnd = nextProduct;
+                    }
+                    string segment = normalized.Substring(index, Math.Max(0, segmentEnd - index));
+
+                    SanPham? chosen = null;
+                    if (candidates.Count == 1)
+                    {
+                        chosen = candidates[0];
+                    }
+                    else if (alias == "ca phe den")
+                    {
+                        if (Regex.IsMatch(segment, @"\bnong\b"))
+                            chosen = candidates.FirstOrDefault(p => NormalizeProductText(p.TenSanPham).Contains("nong", StringComparison.Ordinal));
+                        else if (Regex.IsMatch(segment, @"\bda\b"))
+                            chosen = candidates.FirstOrDefault(p => NormalizeProductText(p.TenSanPham).Contains("da", StringComparison.Ordinal));
+                        else
+                            chosen = candidates.FirstOrDefault(p => NormalizeProductText(p.TenSanPham).Contains("da", StringComparison.Ordinal));
+                    }
+                    if (chosen == null) continue;
+
+                    string prefix = normalized.Substring(Math.Max(0, index - 28), index - Math.Max(0, index - 28));
+                    int quantity = Math.Clamp(ParseVietnameseQuantity(prefix), 1, 20);
+                    bool isFood = LaMonAn(chosen);
+                    bool hasExplicitSize = Regex.IsMatch(segment, @"\b(size\s*[sml]|co\s*(?:lon|nho|vua)|ly\s*(?:lon|nho|vua))\b");
+                    string size = Regex.IsMatch(segment, @"\b(size\s*l|co\s*lon|ly\s*lon)\b") ? "L"
+                                : Regex.IsMatch(segment, @"\b(size\s*s|co\s*nho|ly\s*nho)\b") ? "S" : "M";
+                    bool hasPearl = !isFood && segment.Contains("tran chau", StringComparison.Ordinal);
+                    string sugar = segment.Contains("it duong", StringComparison.Ordinal) ? "Ít đường"
+                                 : segment.Contains("khong duong", StringComparison.Ordinal) ? "Không đường"
+                                 : "Đường thường";
+                    string ice = segment.Contains("it da", StringComparison.Ordinal) ? "Ít đá"
+                               : segment.Contains("khong da", StringComparison.Ordinal) ? "Không đá"
+                               : "Đá thường";
+
+                    decimal basePrice = chosen.DonGia;
+                    combined.Add((index, new PendingOrderItem
+                    {
+                        MaSanPham = chosen.MaSanPham,
+                        TenSanPham = chosen.TenSanPham,
+                        Size = isFood ? "" : size,
+                        HasExplicitSize = !isFood && hasExplicitSize,
+                        SoLuong = quantity,
+                        DonGiaCoBan = basePrice,
+                        DonGia = basePrice + (!isFood && size == "L" ? 10000m : 0m) + (!isFood && hasPearl ? 10000m : 0m),
+                        CoTranChau = hasPearl,
+                        HasExplicitTopping = !isFood && hasPearl,
+                        GhiChu = isFood ? "Phục vụ ngay" : $"{sugar}, {ice}"
+                    }));
+                }
+            }
+
+            return combined
+                .OrderBy(x => x.Start)
+                .Select(x => x.Item)
+                .ToList();
         }
 
         private static bool TryGetExplicitSizeFromTranscript(string normalizedTranscript, out string size)
@@ -1223,7 +1354,7 @@ KHI KHÁCH XEM HÓA ĐƠN/ĐƠN HIỆN TẠI: Các câu như “xem lại hóa �
 Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Không bịa dữ liệu.
 KHI GỢI Ý MÓN: Với goi_y_mon, phải chọn 1-3 MaSanPham có thật trong THỰC ĐƠN và truyền vào ma_san_pham_goi_y. Nếu khách nêu tên món/cụm từ cụ thể, điền tu_khoa đúng nội dung đó. Với tra_cuu_thuc_don, nếu khách hỏi tên món cụ thể thì giữ đầy đủ tên/cụm tên món trong tu_khoa, không rút còn một từ chung như “trà”. Nếu khách nêu tên một món cụ thể mà thực đơn không có kết quả khớp, phải nói rõ chưa tìm thấy; tuyệt đối không thay bằng món ngẫu nhiên. Chỉ được nhắc tên những món mà công cụ trả về; danh sách thẻ món phải trùng với các món được nói.
 Nếu khách vừa được gợi ý một món và trả lời số lượng kèm tên rút gọn nhưng chỉ khớp duy nhất một món đã gợi ý (ví dụ “một trà vải”), hiểu đó là chọn món và gọi them_mon_vao_ban bằng đúng MaSanPham, tên đầy đủ lấy từ thực đơn; không bắt khách lặp lại tên dài.
-Sau khi nhận kết quả công cụ, nếu kết quả có reply_to_customer thì phải đọc đầy đủ, nguyên văn đúng một lần; giữ nguyên tên sản phẩm đầy đủ đúng như thực đơn, không bỏ từ. Không tự thêm lời dẫn hoặc câu giải thích khác. Nếu success=false, nói ngắn gọn rằng thao tác chưa thực hiện được.
+Sau khi nhận toolResponse, nếu kết quả có reply_to_customer thì dùng chính nội dung đó để trả lời bằng giọng nói ngay trong cùng modelTurn sau toolResponse; đọc đầy đủ, nguyên văn đúng một lần và giữ nguyên tên sản phẩm đầy đủ như thực đơn. Không chờ turnComplete rồi tạo thêm lượt realtimeInput text chỉ để đọc lại. Không tự thêm lời dẫn hoặc câu giải thích khác. Nếu success=false, nói ngắn gọn rằng thao tác chưa thực hiện được.
 Gọi nhân viên hoặc thanh toán KHÔNG được xóa, hủy hoặc ẩn đơn nháp đang chờ xác nhận. Đơn nháp chỉ được xóa khi khách yêu cầu hủy rõ ràng hoặc được gửi xuống quầy sau khi khách xác nhận.
 Chỉ nói rằng thao tác đã thành công sau khi nhận kết quả công cụ thành công.
 
@@ -1414,6 +1545,41 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 }
 
                 var products = await GetCachedMenuAsync();
+
+                // Ưu tiên transcript thực tế khi khách đọc số lượng + tên món, kể cả cách gọi rút gọn.
+                // Nhờ vậy một món nhận diện được không bị mất chỉ vì món thứ hai dùng tên rút gọn.
+                var transcriptOrderItems = ExtractOrderedItemsWithAliases(orderQuery, products);
+                string normalizedOrderQuery = NormalizeProductText(orderQuery);
+                bool quantityLedOrder = Regex.IsMatch(normalizedOrderQuery,
+                    @"^(?:(?:cho toi|cho minh|minh muon|toi muon|lay|them|goi)\s+)*(?:\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s+(?:(?:ly|goi|hop|chai|lon|bich|phan|suat|coc|tach)\s+)?\S+");
+                bool explicitOrderCommand = Regex.IsMatch(normalizedOrderQuery,
+                    @"^(?:dat|cho toi|cho minh|minh muon|toi muon|lay|them|mua|goi(?! y))\b");
+                bool isProductInformationQuestion = Regex.IsMatch(normalizedOrderQuery,
+                    @"\b(gia|bao nhieu|co khong|co ban|con khong|la gi)\b");
+                if (transcriptOrderItems.Count > 0 && (quantityLedOrder || explicitOrderCommand) &&
+                    !isProductInformationQuestion && !IsPaymentRequest(orderQuery) && !IsOrderProgressLookup(orderQuery) &&
+                    requestedTool is not ("xac_nhan_don_hang" or "huy_don_nhap" or "sua_mon_da_dat"))
+                {
+                    var currentDraftForAppend = await GetActivePendingOrderForTableAsync(req.MaBan);
+                    var deterministicArray = new JsonArray();
+                    foreach (var item in transcriptOrderItems)
+                    {
+                        deterministicArray.Add(new JsonObject
+                        {
+                            ["ma_san_pham"] = item.MaSanPham,
+                            ["so_luong"] = item.SoLuong,
+                            ["size"] = string.IsNullOrWhiteSpace(item.Size) ? null : JsonValue.Create(item.Size),
+                            ["co_tran_chau"] = item.CoTranChau,
+                            ["ghi_chu"] = item.GhiChu
+                        });
+                    }
+                    requestedTool = "them_mon_vao_ban";
+                    args = new JsonObject
+                    {
+                        ["che_do"] = currentDraftForAppend == null ? "replace" : "append",
+                        ["danh_sach_mon"] = deterministicArray
+                    };
+                }
 
                 // Nếu khách chọn bằng cách nói ngắn tên món vừa được gợi ý (ví dụ "một trà vải"),
                 // tự thêm khi chỉ có đúng một sản phẩm trong menu khớp; không bắt khách đọc lại tên đầy đủ.

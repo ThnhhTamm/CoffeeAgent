@@ -410,11 +410,17 @@
             to { height: 18px; }
         }
 
+        #robotSuggestedBox.has-pending-order {
+            max-height: min(46vh, 360px) !important;
+            overflow-y: auto !important;
+            overscroll-behavior: contain;
+        }
         .robot-pending-order-card {
             display: flex;
             flex-direction: column;
-            max-height: min(50vh, 390px);
-            min-height: 170px;
+            height: min(44vh, 340px);
+            max-height: min(44vh, 340px);
+            min-height: 190px;
             overflow: hidden;
         }
         .robot-order-header { flex: 0 0 auto; min-width: 0; }
@@ -432,25 +438,26 @@
             -webkit-overflow-scrolling: touch;
         }
         .robot-status-pill {
-            white-space: normal;
+            white-space: nowrap;
             max-width: calc(100% - 8px);
             min-width: 0;
             justify-content: center;
             text-align: center;
-            line-height: 1.25;
-            overflow: visible;
-            flex-wrap: wrap;
-            padding-inline: 10px;
+            line-height: 1.2;
+            overflow: hidden;
+            flex-wrap: nowrap;
+            padding: 5px 9px;
+            font-size: clamp(0.62rem, 2.2vw, 0.72rem);
         }
         .robot-status-pill span {
             display: inline-block;
             min-width: 0;
             max-width: 100%;
-            white-space: normal;
-            overflow: visible;
-            text-overflow: clip;
-            overflow-wrap: break-word;
-            word-break: normal;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            overflow-wrap: normal;
+            word-break: keep-all;
             text-align: center;
         }
         .robot-order-header {
@@ -459,9 +466,11 @@
         }
         .robot-order-title {
             min-width: 0;
-            white-space: normal;
-            overflow-wrap: anywhere;
-            line-height: 1.25;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            overflow-wrap: normal;
+            line-height: 1.2;
         }
         .robot-order-header .badge {
             max-width: 100%;
@@ -476,8 +485,9 @@
             padding-bottom: max(4px, env(safe-area-inset-bottom));
         }
         @@media (max-height: 700px) {
-            .robot-pending-order-card { max-height: min(46vh, 320px); min-height: 160px; }
-            #robotSuggestedBox { max-height: min(38vh, 270px) !important; }
+            #robotSuggestedBox.has-pending-order { max-height: min(42vh, 285px) !important; }
+            .robot-pending-order-card { height: min(40vh, 270px); max-height: min(40vh, 270px); min-height: 175px; }
+            #robotSuggestedBox:not(.has-pending-order) { max-height: min(38vh, 270px) !important; }
         }
 
         .robot-status-pill {
@@ -711,11 +721,11 @@
     
         /* Không cắt cụt trạng thái và giữ nội dung nguyên từ ở nút micro. */
         #voiceStatusLabel, .robot-status-pill, .robot-status-pill span {
-            white-space: normal !important;
-            overflow: visible !important;
-            text-overflow: clip !important;
-            overflow-wrap: break-word;
-            word-break: normal;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            overflow-wrap: normal !important;
+            word-break: keep-all !important;
         }
         #robotChatInput {
             min-width: 0;
@@ -1596,8 +1606,8 @@
 
         return (
             viVoices.find(v => /hoaimy|natural|neural/i.test(v.name)) ||
-            viVoices.find(v => /google/i.test(v.name)) ||
             viVoices.find(v => /linh|lan|mai|an/i.test(v.name)) ||
+            viVoices.find(v => !/google/i.test(v.name)) ||
             viVoices[0]
         );
     }
@@ -1895,12 +1905,18 @@
     let liveTokenCache = null;
     let liveTokenFetchPromise = null;
     let liveDeterministicReplyPending = '';
+    let liveImmediateToolTtsPromise = null;
+    let liveImmediateToolTtsStarted = false;
+    let liveImmediateToolTtsGeneration = 0;
     let liveExpectedExactReply = '';
     let liveSuppressModelAudioForToolResult = false;
     let liveMenuToolCallInProgress = false;
     // Không hiển thị câu lệnh nội bộ gửi cho Gemini để yêu cầu đọc TTS như lời khách vừa nói.
     let liveSuppressNextInputTranscript = false;
     let liveDeferredMicFrames = [];
+    // Chỉ đệm câu nói tiếp theo khi tool/reconnect thật sự đang chạy; không đệm tiếng vọng ở cuối lượt.
+    let liveDeferredCaptureEnabled = false;
+    let liveAudioChunkReceivedForTurn = false;
     let liveDeferredPreRoll = [];
     let liveDeferredSpeechStarted = false;
     let liveDeferredLastVoiceAt = 0;
@@ -1998,7 +2014,7 @@
         liveFollowupAwaitingResponse = false;
     }
 
-    function armLiveFollowupWatchdog(timeoutMs = 20000) {
+    function armLiveFollowupWatchdog(timeoutMs = 15000) {
         clearLiveFollowupWatchdog();
         const generation = liveFollowupWatchdogGeneration;
         liveFollowupAwaitingResponse = true;
@@ -2006,17 +2022,19 @@
             if (generation !== liveFollowupWatchdogGeneration ||
                 !liveSessionActive || !liveFollowupAwaitingResponse) return;
 
+            // Tool/backend hoặc audio còn chạy thì cho thêm một khoảng ngắn; không cộng dồn
+            // thêm 10 giây cố định như phiên bản cũ.
             if (liveToolBusy || liveActionFallbackBusy || liveOutputActive ||
                 livePcmQueue.length || liveAudioSources.size) {
                 liveFollowupWatchdogTimer = setTimeout(() => {
                     if (generation !== liveFollowupWatchdogGeneration ||
                         !liveSessionActive || !liveFollowupAwaitingResponse) return;
                     recoverStalledLiveFollowup();
-                }, 10000);
+                }, 2500);
                 return;
             }
             recoverStalledLiveFollowup();
-        }, timeoutMs);
+        }, Math.max(8000, timeoutMs));
     }
 
     function recoverStalledLiveFollowup() {
@@ -2025,20 +2043,80 @@
             return;
         }
 
-        // Nếu backend đã trả kết quả công cụ nhưng Gemini chưa phát câu xác nhận,
-        // ưu tiên đọc câu backend một lần thay vì báo khách nói lại.
-        if (liveDeterministicReplyPending && liveSocket &&
-            liveSocket.readyState === WebSocket.OPEN && !liveOutputActive) {
-            const reply = liveDeterministicReplyPending;
-            liveDeterministicReplyPending = '';
-            clearLiveFollowupWatchdog();
-            if (requestLiveAssistantSpeech(reply)) {
-                console.warn('[GEMINI LIVE RECOVERY] Replayed deterministic tool reply after delayed turnComplete.');
+        clearLiveFollowupWatchdog();
+
+        // Nếu TTS cho kết quả backend đã được khởi chạy ngay, không phát lại lần hai khi watchdog chạy.
+        if (liveImmediateToolTtsStarted) {
+            const pendingSpeech = liveImmediateToolTtsPromise;
+            if (pendingSpeech) {
+                pendingSpeech.finally(() => {
+                    liveImmediateToolTtsPromise = null;
+                    liveImmediateToolTtsStarted = false;
+                    liveDeterministicReplyPending = '';
+                    liveSuppressModelAudioForToolResult = false;
+                    liveOutputActive = false;
+                    liveInputTurnActive = false;
+                    liveTurnToolHandled = false;
+                    liveAssistantFinalized = true;
+                    liveExpectedExactReply = '';
+                    liveCurrentUserTranscript = '';
+                    liveCurrentAssistantTranscript = '';
+                    liveLastUserTranscriptChunk = '';
+                    liveLastAssistantTextChunk = '';
+                    liveMicMuted = !liveMicEnabled;
+                    if (liveSessionActive) {
+                        if (livePendingScreenAction) {
+                            const nextScreen = livePendingScreenAction;
+                            livePendingScreenAction = null;
+                            switchScreen(nextScreen);
+                        }
+                        setRobotPose(liveMicEnabled ? 'listening' : 'idle',
+                            liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
+                    }
+                });
                 return;
             }
         }
 
-        clearLiveFollowupWatchdog();
+        // Nếu backend đã trả lời nhưng model Live không phát audio, dùng TTS trình duyệt
+        // làm phương án dự phòng; không gửi thêm một lượt text vào Gemini để tránh trễ.
+        if (liveDeterministicReplyPending) {
+            const reply = liveDeterministicReplyPending;
+            liveDeterministicReplyPending = '';
+            liveAssistantFinalized = true;
+            liveMicMuted = true;
+            liveOutputActive = true;
+            const bubble = document.getElementById('robotSpeechText');
+            if (bubble) {
+                bubble.textContent = reply;
+                bubble.scrollTop = 0;
+            }
+            speakRobotWarmly(reply).finally(() => {
+                liveOutputActive = false;
+                liveInputTurnActive = false;
+                liveTurnToolHandled = false;
+                liveExpectedExactReply = '';
+                liveCurrentUserTranscript = '';
+                liveCurrentAssistantTranscript = '';
+                if (livePendingScreenAction) {
+                    const nextScreen = livePendingScreenAction;
+                    livePendingScreenAction = null;
+                    switchScreen(nextScreen);
+                }
+                if (liveMicEnabled && liveDeferredSpeechStarted) {
+                    liveMicMuted = true;
+                    setRobotPose('thinking', 'Đang gửi câu nói tiếp theo...');
+                    scheduleDeferredFollowupFlush();
+                } else {
+                    liveMicMuted = !liveMicEnabled;
+                    setRobotPose(liveMicEnabled ? 'listening' : 'idle',
+                        liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
+                }
+            });
+            console.warn('[GEMINI LIVE RECOVERY] Used local TTS fallback for completed backend reply.');
+            return;
+        }
+
         liveInputTurnActive = false;
         liveTurnToolHandled = false;
         liveToolBusy = false;
@@ -2048,13 +2126,16 @@
         liveCurrentUserTranscript = '';
         liveLastUserTranscriptChunk = '';
         liveLastAssistantTextChunk = '';
-        if (liveDeferredSpeechStarted) {
+
+        // Nếu không xác nhận được giọng nói mới, bỏ buffer nghi nhiễu thay vì giữ nút khóa.
+        if (!liveDeferredSpeechStarted) {
+            clearDeferredFollowup();
+            setRobotPose(liveMicEnabled ? 'listening' : 'idle',
+                liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
+        } else {
             liveMicMuted = true;
             setRobotPose('thinking', 'Đang gửi câu nói tiếp theo...');
             scheduleDeferredFollowupFlush();
-        } else {
-            setRobotPose(liveMicEnabled ? 'listening' : 'idle',
-                liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
         }
         console.warn('[GEMINI LIVE RECOVERY] Response watchdog expired; listening state restored without replacing the previous reply.');
     }
@@ -2090,6 +2171,7 @@
             return;
         }
         liveReconnectInProgress = true;
+        liveDeferredCaptureEnabled = true;
         liveMicMuted = true;
         if (liveReconnectTimer) return;
 
@@ -2121,6 +2203,7 @@
                 liveReconnectInProgress = false;
                 if (liveDeferredSpeechStarted) scheduleDeferredFollowupFlush();
                 else {
+                    liveDeferredCaptureEnabled = false;
                     liveMicMuted = !liveMicEnabled;
                     setRobotPose('listening', 'Đang nghe trực tiếp...');
                 }
@@ -2401,22 +2484,34 @@
                     liveReconnectAttempts = 0;
                     if (liveDeterministicReplyPending) {
                         const exactReply = liveDeterministicReplyPending;
+                        liveDeterministicReplyPending = '';
                         liveSuppressModelAudioForToolResult = false;
-                        if (requestLiveAssistantSpeech(exactReply)) {
-                            liveDeterministicReplyPending = '';
-                        } else {
-                            document.getElementById('robotSpeechText').textContent = exactReply;
+                        liveMicMuted = true;
+                        liveOutputActive = true;
+                        const bubble = document.getElementById('robotSpeechText');
+                        if (bubble) bubble.textContent = exactReply;
+                        // Socket mất giữa lúc trả lời: dùng TTS dự phòng của trình duyệt,
+                        // không gửi thêm một lượt text vào phiên vừa reconnect.
+                        speakRobotWarmly(exactReply).finally(() => {
+                            liveOutputActive = false;
+                            liveInputTurnActive = false;
+                            liveTurnToolHandled = false;
+                            liveAssistantFinalized = true;
+                            liveExpectedExactReply = '';
                             if (livePendingScreenAction) {
                                 const nextScreen = livePendingScreenAction;
                                 livePendingScreenAction = null;
-                                setTimeout(() => switchScreen(nextScreen), 700);
+                                switchScreen(nextScreen);
                             }
-                            if (liveDeferredSpeechStarted) scheduleDeferredFollowupFlush();
-                            else {
-                                liveMicMuted = false;
+                            if (liveDeferredSpeechStarted) {
+                                liveMicMuted = true;
+                                scheduleDeferredFollowupFlush();
+                            } else {
+                                liveDeferredCaptureEnabled = false;
+                                liveMicMuted = !liveMicEnabled;
                                 setRobotPose('listening', 'Đang nghe trực tiếp...');
                             }
-                        }
+                        });
                     } else if (liveDeferredSpeechStarted) {
                         liveMicMuted = true;
                         setRobotPose('thinking', 'Đang gửi câu nói bị gián đoạn...');
@@ -2587,7 +2682,7 @@
     }
 
     function captureDeferredFollowup(samples) {
-        if (!samples || !samples.length) return;
+        if (!liveDeferredCaptureEnabled || !samples || !samples.length) return;
         const now = Date.now();
         let sum = 0;
         let peak = 0;
@@ -2597,14 +2692,14 @@
             if (value > peak) peak = value;
         }
         const rms = Math.sqrt(sum / Math.max(1, Math.ceil(samples.length / 4)));
-        const speechFrame = rms >= 0.007 && peak >= 0.014;
+        const speechFrame = rms >= 0.010 && peak >= 0.025;
         const frame = new Float32Array(samples);
 
         if (!liveDeferredSpeechStarted) {
             liveDeferredPreRoll.push(frame);
-            if (liveDeferredPreRoll.length > 10) liveDeferredPreRoll.shift();
+            if (liveDeferredPreRoll.length > 8) liveDeferredPreRoll.shift();
             liveDeferredVoiceFrameCount = speechFrame ? liveDeferredVoiceFrameCount + 1 : 0;
-            if (liveDeferredVoiceFrameCount >= 2) {
+            if (liveDeferredVoiceFrameCount >= 3) {
                 liveDeferredSpeechStarted = true;
                 liveDeferredCaptureStartedAt = now;
                 liveDeferredLastVoiceAt = now;
@@ -2624,6 +2719,7 @@
     }
 
     function clearDeferredFollowup() {
+        liveDeferredCaptureEnabled = false;
         clearTimeout(liveDeferredFlushTimer);
         liveDeferredFlushTimer = null;
         liveDeferredFlushScheduled = false;
@@ -2645,6 +2741,7 @@
 
         liveCurrentUserTranscript = '';
         liveCurrentAssistantTranscript = '';
+        liveAudioChunkReceivedForTurn = false;
         liveLastUserTranscriptChunk = '';
         liveLastAssistantTextChunk = '';
         liveExpectedExactReply = '';
@@ -2685,19 +2782,23 @@
     function handleLiveMicSamples(samples) {
         if (!liveMicEnabled) return;
 
-        // Không thu tiếng loa của chính Bé Phin làm thành câu nói tiếp theo.
-        // Sau khi TTS kết thúc, mic sẽ tiếp tục đệm lời khách trong lúc tool/reconnect xử lý.
+        // Không lấy tiếng loa của Bé Phin làm đầu vào microphone.
         if (liveOutputActive) return;
 
         const socketReady = liveSessionActive && liveSocket && liveSocket.readyState === WebSocket.OPEN;
         if (!socketReady) {
-            if (liveReconnectInProgress) captureDeferredFollowup(samples);
+            if (liveReconnectInProgress && liveDeferredCaptureEnabled) captureDeferredFollowup(samples);
             return;
         }
-        if (liveToolBusy || liveMicMuted || liveInputTurnActive) {
-            captureDeferredFollowup(samples);
+
+        // Chỉ đệm trong giai đoạn backend/tool đang thực thi hoặc socket đang reconnect.
+        // Trạng thái muted/inputTurn cuối lượt không còn đủ điều kiện để coi là lời khách nói.
+        if (liveToolBusy || liveActionFallbackBusy || liveReconnectInProgress) {
+            if (liveDeferredCaptureEnabled) captureDeferredFollowup(samples);
             return;
         }
+        if (liveMicMuted || liveInputTurnActive) return;
+
         const chunk = encodeLivePcm16kBase64(samples, liveAudioContext?.sampleRate);
         if (chunk) sendLiveAudioChunk(chunk);
     }
@@ -2950,6 +3051,7 @@
                 liveTurnCompleteAt = 0;
                 liveCurrentUserTranscript = '';
                 liveCurrentAssistantTranscript = '';
+                liveAudioChunkReceivedForTurn = false;
                 liveLastAssistantTextChunk = '';
                 liveLastUserTranscriptChunk = '';
                 liveExpectedExactReply = '';
@@ -3006,17 +3108,50 @@
             liveSuppressNextInputTranscript = false;
             liveTurnCompleteAt = Date.now();
             scheduleGeminiLivePcmQueue(true);
+            if (liveImmediateToolTtsStarted && liveImmediateToolTtsPromise) {
+                // Đã phát ngay câu trả lời backend; chờ đúng lượt TTS này kết thúc,
+                // không phát lại audio do Gemini sinh sau toolResponse.
+                liveMenuToolCallInProgress = false;
+                liveSuppressModelAudioForToolResult = false;
+                liveTurnToolHandled = true;
+                const ttsPromise = liveImmediateToolTtsPromise;
+                await ttsPromise;
+                liveImmediateToolTtsPromise = null;
+                liveImmediateToolTtsStarted = false;
+                liveDeterministicReplyPending = '';
+                liveOutputActive = false;
+                liveLastAssistantTranscriptAt = Date.now() - 1500;
+                liveTurnCompleteAt = Date.now() - 1500;
+                finishLiveTurnAfterPlayback();
+                return;
+            }
+
             if (liveDeterministicReplyPending) {
                 const exactReply = liveDeterministicReplyPending;
                 liveDeterministicReplyPending = '';
                 liveMenuToolCallInProgress = false;
                 liveSuppressModelAudioForToolResult = false;
                 liveTurnToolHandled = true;
-                // Không phát câu suy đoán của model sau toolResponse. Dùng một lượt duy nhất
-                // đọc nguyên văn câu backend để tránh ghép câu gợi ý với câu fallback trái ngược.
-                if (!requestLiveAssistantSpeech(exactReply)) {
-                    document.getElementById('robotSpeechText').textContent = exactReply;
-                    setRobotPose('idle', 'Đã hiển thị kết quả công cụ');
+
+                const hasLiveAudio = liveAudioChunkReceivedForTurn ||
+                    livePcmQueue.length > 0 || liveAudioSources.size > 0;
+                if (hasLiveAudio) {
+                    // Thiết bị không có Web Speech: dùng audio Gemini Live làm đầu ra chính.
+                    finishLiveTurnAfterPlayback();
+                } else {
+                    const bubble = document.getElementById('robotSpeechText');
+                    if (bubble) {
+                        bubble.textContent = exactReply;
+                        bubble.scrollTop = 0;
+                    }
+                    liveMicMuted = true;
+                    liveOutputActive = true;
+                    speakRobotWarmly(exactReply).finally(() => {
+                        liveOutputActive = false;
+                        liveLastAssistantTranscriptAt = Date.now() - 1500;
+                        liveTurnCompleteAt = Date.now() - 1500;
+                        finishLiveTurnAfterPlayback();
+                    });
                 }
                 return;
             }
@@ -3067,6 +3202,7 @@
 
     function playGeminiLivePcm(base64Audio, mimeType) {
         if (!liveAudioContext || !base64Audio) return;
+        clearLiveFollowupWatchdog();
 
         try {
             if (liveAudioContext.state !== 'running') {
@@ -3097,6 +3233,7 @@
                 channel[i] = signed / (signed < 0 ? 0x8000 : 0x7FFF);
             }
 
+            liveAudioChunkReceivedForTurn = true;
             livePcmQueue.push(buffer);
             livePcmQueueDuration += buffer.duration;
             if (!liveOutputActive) {
@@ -3314,6 +3451,7 @@
         liveTurnCompleteAt = 0;
         livePlaybackPrimed = false;
         livePlaybackStartedForTurn = false;
+        liveAudioChunkReceivedForTurn = false;
         livePcmQueue = [];
         livePcmQueueDuration = 0;
         liveNextPlaybackTime = liveAudioContext ? liveAudioContext.currentTime : 0;
@@ -3535,6 +3673,8 @@
         liveInputTurnActive = true;
         liveToolBusy = true;
         liveMicMuted = true;
+        liveDeferredCaptureEnabled = true;
+        liveAudioChunkReceivedForTurn = false;
         // Không để câu trả lời suy đoán trước khi chạy công cụ tiếp tục phát.
         // Sau toolResponse chỉ phát một câu xác nhận dựa trên kết quả backend.
         clearTimeout(liveTurnPlaybackTimer);
@@ -3551,8 +3691,11 @@
         setRobotPose('thinking', 'Bé Phin đang xử lý yêu cầu...');
         const functionResponses = [];
         const calls = toolCall.functionCalls || [];
+        let finalToolReply = '';
         liveSuppressModelAudioForToolResult = true;
         liveDeterministicReplyPending = '';
+        liveImmediateToolTtsPromise = null;
+        liveImmediateToolTtsStarted = false;
         const explicitServiceIntent = detectLiveServiceIntent(liveCurrentUserTranscript);
         const hasMatchingServiceCall = explicitServiceIntent
             ? calls.some(item => item.name === explicitServiceIntent)
@@ -3632,13 +3775,14 @@
             }
             await handleRobotResponse(data, true, true);
             if (typeof data?.reply === 'string' && data.reply.trim()) {
-                liveDeterministicReplyPending = data.reply.trim();
-                liveExpectedExactReply = liveDeterministicReplyPending;
-                liveCurrentAssistantTranscript = liveDeterministicReplyPending;
+                finalToolReply = data.reply.trim();
+                liveDeterministicReplyPending = finalToolReply;
+                liveExpectedExactReply = finalToolReply;
+                liveCurrentAssistantTranscript = finalToolReply;
                 liveLastAssistantTranscriptAt = Date.now();
                 const speechBubble = document.getElementById('robotSpeechText');
                 if (speechBubble) {
-                    speechBubble.textContent = liveDeterministicReplyPending;
+                    speechBubble.textContent = finalToolReply;
                     speechBubble.scrollTop = 0;
                 }
                 liveTurnToolHandled = true;
@@ -3664,15 +3808,47 @@
 
         try {
             if (liveSocket && liveSocket.readyState === WebSocket.OPEN && functionResponses.length) {
-                // Kết thúc trạng thái đang chạy tool trước khi nhận modelTurn trả lời khách.
+                // Câu trả lời đã được backend xác định và hiển thị. Phát TTS ngay bằng
+                // cùng nội dung này, không chờ Gemini sinh thêm audio 5–9 giây rồi mới đọc.
+                // Audio/transcript do Gemini trả sau toolResponse được bỏ qua để tránh đọc hai lần.
                 liveMenuToolCallInProgress = false;
+                liveSuppressModelAudioForToolResult = true;
+                liveDeferredCaptureEnabled = false;
+                if (finalToolReply && 'speechSynthesis' in window) {
+                    liveDeterministicReplyPending = finalToolReply;
+                    liveMicMuted = true;
+                    liveOutputActive = true;
+                    liveImmediateToolTtsStarted = true;
+                    const ttsGeneration = ++liveImmediateToolTtsGeneration;
+                    setRobotPose('speaking', 'Bé Phin AI đang trả lời...');
+                    liveImmediateToolTtsPromise = speakRobotWarmly(finalToolReply).catch(err => {
+                        console.warn('[GEMINI LIVE TOOL TTS]', err);
+                        return false;
+                    }).then(result => {
+                        if (ttsGeneration !== liveImmediateToolTtsGeneration) return result;
+                        liveOutputActive = false;
+                        liveLastAssistantTranscriptAt = Date.now();
+                        setRobotPose('thinking', 'Đang hoàn tất phản hồi...');
+                        return result;
+                    });
+                } else {
+                    // Thiết bị không hỗ trợ Web Speech thì để Gemini Live phát audio như cũ.
+                    liveSuppressModelAudioForToolResult = false;
+                }
                 liveSocket.send(JSON.stringify({ toolResponse: { functionResponses } }));
-                armLiveFollowupWatchdog();
+                // Watchdog ngắn chỉ để khôi phục nếu Live không kết thúc modelTurn.
+                armLiveFollowupWatchdog(9000);
             } else if (functionResponses.length) {
                 throw new Error('WebSocket Gemini Live đã đóng trước khi gửi kết quả công cụ.');
             }
         } catch (err) {
             console.error('[GEMINI LIVE TOOL RESPONSE SEND]', err);
+            liveDeferredCaptureEnabled = false;
+            liveDeterministicReplyPending = '';
+            liveImmediateToolTtsGeneration++;
+            liveImmediateToolTtsPromise = null;
+            liveImmediateToolTtsStarted = false;
+            liveOutputActive = false;
             liveInputTurnActive = false;
             liveTurnToolHandled = false;
             liveMicMuted = !liveMicEnabled;
@@ -3680,6 +3856,7 @@
                 liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
         } finally {
             liveToolBusy = false;
+            if (!liveReconnectInProgress) liveDeferredCaptureEnabled = false;
         }
     }
 
@@ -3695,6 +3872,7 @@
         liveTurnToolHandled = false;
         liveCurrentUserTranscript = value;
         liveCurrentAssistantTranscript = '';
+        liveAudioChunkReceivedForTurn = false;
         liveExpectedExactReply = '';
         liveLastAssistantTextChunk = '';
         liveLastUserTranscriptChunk = '';
@@ -3739,8 +3917,13 @@
         clearDeferredFollowup();
         liveActionFallbackBusy = false;
         livePendingScreenAction = null;
+        liveImmediateToolTtsGeneration++;
+        liveImmediateToolTtsPromise = null;
+        liveImmediateToolTtsStarted = false;
         liveDeterministicReplyPending = '';
         liveExpectedExactReply = '';
+        liveOutputActive = false;
+        stopRobotSpeaking();
         liveSuppressModelAudioForToolResult = false;
         liveMenuToolCallInProgress = false;
         liveTokenCache = null;
@@ -4515,7 +4698,10 @@
                     box.innerHTML = suggestionHtml;
                 }
             } else if (!hasActivePendingOrder) {
+                box.classList.remove('has-pending-order');
                 box.innerHTML = '';
+            } else {
+                box.classList.add('has-pending-order');
             }
             if (!suppressSpeech) {
                 await speakRobotWarmly(data.reply || data.message || 'Hệ thống chưa xử lý được yêu cầu. Bạn thử lại nhé!', data.audioBase64 || null);
@@ -4525,6 +4711,7 @@
 
         const hasPendingOrderField = Object.prototype.hasOwnProperty.call(data, 'pendingOrder');
         if (data.pendingOrder && data.pendingOrder.token) {
+            box.classList.add('has-pending-order');
             hasActivePendingOrder = true;
             activePendingToken = data.pendingOrder.token;
             const draft = data.pendingOrder;
@@ -4592,6 +4779,7 @@
             }
             // Không tự đặt scrollTop về đầu sau khi thêm/sửa món; giữ vị trí khách đang xem.
         } else if (!hasPendingOrderField && hasActivePendingOrder && activePendingToken) {
+            box.classList.add('has-pending-order');
             // Một phản hồi phụ không gửi pendingOrder không đồng nghĩa đơn nháp đã bị hủy.
             // Giữ nguyên thẻ hiện tại và vẫn hiển thị sản phẩm được gợi ý trong lượt này.
             if (data.suggestedItems && data.suggestedItems.length > 0) {
@@ -4601,6 +4789,7 @@
                     `<div class="robot-live-suggested-products">${buildSuggestedProductCardsHtml(data.suggestedItems)}</div>`);
             }
         } else {
+            box.classList.remove('has-pending-order');
             hasActivePendingOrder = false;
             activePendingToken = null;
             if (data.suggestedItems && data.suggestedItems.length > 0) {
@@ -4622,9 +4811,14 @@
         }
 
         if (data.action === 'ORDER_ADDED') {
-            await loadOrderStatus();
-            if (suppressSpeech) livePendingScreenAction = 'tracking';
-            else setTimeout(() => switchScreen('tracking'), 600);
+            if (suppressSpeech) {
+                // Không để request tải lại trạng thái quầy chặn thời điểm phát lời xác nhận.
+                loadOrderStatus().catch(err => console.warn('[ORDER STATUS REFRESH]', err));
+                livePendingScreenAction = 'tracking';
+            } else {
+                await loadOrderStatus();
+                setTimeout(() => switchScreen('tracking'), 600);
+            }
             return;
         }
 
