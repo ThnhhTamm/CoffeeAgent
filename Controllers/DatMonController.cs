@@ -888,7 +888,10 @@ namespace CoffeeAgent.Controllers
             if (node?["hasActiveOrder"] != null || node?["hasPendingDraft"] != null)
                 return NormalizeRobotAddress(BuildCurrentOrderLookupReply(node));
 
-            if (!string.IsNullOrWhiteSpace(message))
+            // Với thao tác đơn hàng, ưu tiên câu trả lời ngắn đã được dựng từ kết quả
+            // thực tế; không để message tổng quát ghi đè changeSummary hoặc câu xác nhận.
+            if (!string.IsNullOrWhiteSpace(message) &&
+                action is not ("ORDER_ADDED" or "ORDER_UPDATED" or "ORDER_CONFIRMATION_REQUIRED" or "SUGGEST_ITEMS"))
                 return NormalizeRobotAddress("Dạ, " + message);
 
             string reply = action switch
@@ -1123,6 +1126,21 @@ namespace CoffeeAgent.Controllers
                         : $"Dạ, em đã bớt {quantityText} {removedName} khỏi đơn rồi ạ.";
                 }
 
+                if (mode == "split_size")
+                {
+                    string productName = change["oldProductName"]?.GetValue<string>() ?? "món đã gọi";
+                    int originalQuantity = change["removedQuantity"]?.GetValue<int>() ?? 0;
+                    var sizeLines = changedItems?.Select(item =>
+                    {
+                        int qty = item?["soLuong"]?.GetValue<int>() ?? 1;
+                        string size = item?["size"]?.GetValue<string>() ?? "";
+                        return $"{qty} size {size}";
+                    }).Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? new List<string>();
+                    string newDistribution = sizeLines.Count > 0 ? string.Join(" và ", sizeLines) : "các size mới";
+                    string oldQuantityText = originalQuantity > 0 ? originalQuantity.ToString(CultureInfo.InvariantCulture) : "các phần";
+                    return $"Dạ, em đã chia {oldQuantityText} {productName} thành {newDistribution} rồi ạ.{totalText}";
+                }
+
                 if (mode == "update")
                 {
                     var updated = changedItems?.Select(item =>
@@ -1249,8 +1267,8 @@ namespace CoffeeAgent.Controllers
                             ["che_do"] = new JsonObject
                             {
                                 ["type"] = "STRING",
-                                ["enum"] = new JsonArray("replace", "append", "update", "remove", "confirm"),
-                                ["description"] = "replace: tạo đơn nháp mới; append: thêm món; update: sửa số lượng/size/ghi chú; remove: bỏ món; confirm: chốt đơn nháp đã có."
+                                ["enum"] = new JsonArray("replace", "append", "update", "split_size", "remove", "confirm"),
+                                ["description"] = "replace: tạo đơn nháp mới; append: thêm món; update: sửa số lượng/size/ghi chú của một dòng; split_size: chia cùng một sản phẩm thành nhiều dòng size với tổng số lượng giữ nguyên; remove: bỏ món; confirm: chốt đơn nháp đã có."
                             },
                             ["danh_sach_mon"] = new JsonObject
                             {
@@ -1386,23 +1404,23 @@ namespace CoffeeAgent.Controllers
                 }
 
                 string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
-Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định chỉ 1 câu ngắn, khoảng 8-18 từ; tối đa 2 câu nếu cần hỏi thông tin để tiếp tục. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính nếu có; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào điều khách hỏi, không mở đầu xã giao, không nhắc lại câu khách, không lặp món đã nói, không giải thích quy trình và không tự thêm lời mời/gợi ý ngoài yêu cầu. Khi tư vấn chỉ nêu tối đa 2 món phù hợp nhất. Khi xác nhận thao tác, nói đúng kết quả đã được công cụ trả về. Ưu tiên câu ngắn hoàn chỉnh, không kéo dài khiến âm thanh bị ngắt.
+Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Giọng nói là giọng nữ Việt Nam, ấm áp, nhẹ nhàng, rõ chữ và tự nhiên; không đổi sang giọng nam. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định chỉ 1 câu ngắn, khoảng 8-18 từ; tối đa 2 câu nếu cần hỏi thông tin để tiếp tục. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính nếu có; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào điều khách hỏi, không mở đầu xã giao, không nhắc lại câu khách, không lặp món đã nói, không giải thích quy trình và không tự thêm lời mời/gợi ý ngoài yêu cầu. Khi tư vấn chỉ nêu tối đa 2 món phù hợp nhất. Khi xác nhận thao tác, nói đúng kết quả đã được công cụ trả về. Ưu tiên câu ngắn hoàn chỉnh, không kéo dài khiến âm thanh bị ngắt.
 THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping. Nếu khách gọi tên một món cụ thể, phải tra đúng tên/cụm từ đó; chỉ được giới thiệu món khớp với kết quả công cụ. Nếu không có món khớp, nói rõ chưa tìm thấy và hỏi khách muốn xem món khác hay không; tuyệt đối không thay bằng món không liên quan. Thẻ món hiển thị phải trùng hoàn toàn với tên món được nói.
 Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn M cho đồ uống; món ăn/bánh không có size.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
-Khi khách thêm món vào đơn nháp, dùng che_do=append. Khi gọi món lần đầu, dùng replace. Khi sửa đơn nháp, dùng update hoặc remove phù hợp.
+Khi khách thêm món vào đơn nháp, dùng che_do=append. Khi gọi món lần đầu, dùng replace. Khi sửa đơn nháp, dùng update hoặc remove phù hợp. Nếu khách chia cùng một sản phẩm thành nhiều size (ví dụ 2 ly thành 1 size M và 1 size L), dùng them_mon_vao_ban với che_do=split_size, tạo nhiều dòng cùng MaSanPham và giữ nguyên tổng số lượng; không gọi sua_mon_da_dat và không xem size là tên món mới.
 Chỉ sau lần đầu tạo đơn nháp mới (che_do=replace), nếu đơn có đồ uống phù hợp thì được hỏi một câu gợi ý món kèm. Không lặp câu hỏi upsell sau thao tác append thêm bánh, update size/số lượng/tùy chọn hoặc xóa món. Khi đó chỉ báo thay đổi và mời khách kiểm tra/xác nhận đơn. Nếu khách nói “không”, “không cần”, “thôi” ngay sau câu hỏi món kèm, hiểu là từ chối món thêm chứ KHÔNG phải hủy đơn; giữ nguyên đơn nháp và hỏi khách xác nhận chốt đơn. Chỉ hủy đơn khi khách nói rõ “hủy đơn”, “bỏ toàn bộ đơn” hoặc “không đặt nữa”. Nếu khách đồng ý thêm nhưng chưa nói rõ món nào, hỏi lại; không tự ý thêm món. Chỉ chốt đơn khi khách đồng ý rõ ràng.
 Chỉ gọi xac_nhan_don_hang khi khách nói rõ đồng ý/chốt/gửi đơn/đúng. Chỉ gọi huy_don_nhap khi khách yêu cầu hủy rõ ràng.
 KHI KHÁCH GỌI NHÂN VIÊN: Nếu khách nói gọi nhân viên, nhờ nhân viên, cần phục vụ, xin nước lọc/khăn giấy/ống hút/thìa/đũa hoặc cần hỗ trợ tại bàn, BẮT BUỘC gọi công cụ goi_nhan_vien. Điền noi_dung bằng đúng lý do khách vừa nói. Không chỉ trả lời bằng lời nói và không tự nhận đã gọi nếu chưa gọi công cụ.
-QUY TẮC ÂM THANH VÀ GỌI TOOL: Nếu yêu cầu cần dùng công cụ, gọi công cụ ngay lập tức và không phát câu dẫn, lời chào hoặc chữ “Dạ” trước khi có kết quả. Sau khi nhận toolResponse, chỉ đọc đúng một lần nội dung reply_to_customer bằng giọng Gemini Live hiện tại. Không tự nói lại hoặc thêm câu upsell nếu reply_to_customer đã có lời kết.
-KHI KHÁCH ĐỔI MÓN: Với câu “món A đổi thành món B” hoặc “đổi món A thành món B”, A luôn là món CŨ đang có trong đơn và B là món MỚI muốn thay. Bắt buộc gọi sua_mon_da_dat với ten_mon=A và ten_mon_moi=B; tuyệt đối không đảo hai tên. Nếu khách hỏi hóa đơn bao nhiêu tiền, phải tra cứu hóa đơn, không được tìm trong thực đơn. Khi khách hỏi gợi ý chung, món ít ngọt hoặc combo theo ngân sách/số người, dùng goi_y_mon và chỉ gợi ý món thực tế từ dữ liệu công cụ. Chỉ đọc đầy đủ tên món, số lượng, size và ghi chú khi khách chủ động yêu cầu xem đơn hoặc đọc hóa đơn. Nếu khách chỉ hỏi tổng tiền, chỉ trả lời số tiền. Khi được yêu cầu gợi ý combo, đưa 2-3 phương án ngắn kèm giá cụ thể lấy từ thực đơn.
+QUY TẮC ÂM THANH VÀ GỌI TOOL: Nếu yêu cầu cần dùng công cụ, gọi công cụ ngay lập tức; tuyệt đối không phát câu dẫn, lời chào hoặc âm thanh trước khi có kết quả. Sau toolResponse, reply_to_customer là câu trả lời duy nhất; không tự thêm lời dẫn, giải thích, upsell hay câu hỏi khác. Giao diện sẽ hiển thị và đọc nguyên văn reply_to_customer đúng một lần bằng một nguồn giọng duy nhất.
+KHI KHÁCH ĐỔI MÓN: Với câu “món A đổi thành món B” hoặc “đổi món A thành món B”, A luôn là món CŨ đang có trong đơn và B là món MỚI muốn thay. Bắt buộc gọi sua_mon_da_dat với ten_mon=A và ten_mon_moi=B; tuyệt đối không đảo hai tên. NGOẠI LỆ ĐỔI SIZE: Nếu khách yêu cầu chia số lượng của cùng một món thành nhiều size, ví dụ “hai cà phê đen đá đổi thành một size M và một size L”, phải giữ nguyên MaSanPham và cập nhật các dòng size theo đúng số lượng từng size; không được coi “size M”, “size L” là tên sản phẩm mới, không gọi sua_mon_da_dat và không truyền cụm size vào ten_mon_moi. Nếu khách hỏi hóa đơn bao nhiêu tiền, phải tra cứu hóa đơn, không được tìm trong thực đơn. Khi khách hỏi gợi ý chung, món ít ngọt hoặc combo theo ngân sách/số người, dùng goi_y_mon và chỉ gợi ý món thực tế từ dữ liệu công cụ. Chỉ đọc đầy đủ tên món, số lượng, size và ghi chú khi khách chủ động yêu cầu xem đơn hoặc đọc hóa đơn. Nếu khách chỉ hỏi tổng tiền, chỉ trả lời số tiền. Khi được yêu cầu gợi ý combo, đưa 2-3 phương án ngắn kèm giá cụ thể lấy từ thực đơn.
 
 KHI KHÁCH YÊU CẦU THANH TOÁN: Nếu khách nói tính tiền, thanh toán, thanh toán giúp, lấy hóa đơn hoặc ra bill, BẮT BUỘC gọi công cụ yeu_cau_thanh_toan. Đây chỉ là gửi yêu cầu tới thu ngân, KHÔNG tự đánh dấu hóa đơn đã thanh toán. Không chỉ trả lời bằng lời nói. Khi xác nhận thanh toán, phải đọc đúng số tiền hóa đơn hiện tại; nếu có đơn nháp chưa xác nhận, nói rõ đơn nháp chưa được gửi xuống quầy và chưa tính vào hóa đơn.
 KHI KHÁCH XEM HÓA ĐƠN/ĐƠN HIỆN TẠI: Các câu như “xem lại hóa đơn”, “hóa đơn bàn mình”, “kiểm tra bill”, “đơn đang pha chế tới đâu” là yêu cầu tra cứu hóa đơn/đơn hiện tại, BẮT BUỘC dùng tra_cuu_thuc_don với từ khóa nguyên câu; tuyệt đối không tìm trong thực đơn và không gọi goi_y_mon.
 Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Không bịa dữ liệu.
 KHI GỢI Ý MÓN: Với goi_y_mon, phải chọn 1-3 MaSanPham có thật trong THỰC ĐƠN và truyền vào ma_san_pham_goi_y. Nếu khách nêu tên món/cụm từ cụ thể, điền tu_khoa đúng nội dung đó. Với tra_cuu_thuc_don, nếu khách hỏi tên món cụ thể thì giữ đầy đủ tên/cụm tên món trong tu_khoa, không rút còn một từ chung như “trà”. Nếu khách nêu tên một món cụ thể mà thực đơn không có kết quả khớp, phải nói rõ chưa tìm thấy; tuyệt đối không thay bằng món ngẫu nhiên. Chỉ được nhắc tên những món mà công cụ trả về; danh sách thẻ món phải trùng với các món được nói.
 Nếu khách vừa được gợi ý một món và trả lời số lượng kèm tên rút gọn nhưng chỉ khớp duy nhất một món đã gợi ý (ví dụ “một trà vải”), hiểu đó là chọn món và gọi them_mon_vao_ban bằng đúng MaSanPham, tên đầy đủ lấy từ thực đơn; không bắt khách lặp lại tên dài.
-Sau khi nhận toolResponse, nếu kết quả có reply_to_customer thì dùng chính nội dung đó để trả lời bằng giọng nói ngay trong cùng modelTurn sau toolResponse; đọc đầy đủ, nguyên văn đúng một lần và giữ nguyên tên sản phẩm đầy đủ như thực đơn. Không chờ turnComplete rồi tạo thêm lượt realtimeInput text chỉ để đọc lại. Không tự thêm lời dẫn hoặc câu giải thích khác. Nếu success=false, nói ngắn gọn rằng thao tác chưa thực hiện được.
+Sau khi nhận toolResponse, không tạo lời thoại thay thế hoặc thêm nội dung ngoài reply_to_customer. Giao diện sẽ hiển thị và đọc reply_to_customer nguyên văn đúng một lần; không chờ hay yêu cầu thêm lượt realtimeInput text để đọc lại. Giữ nguyên tên sản phẩm đầy đủ như thực đơn. Nếu success=false, nói ngắn gọn rằng thao tác chưa thực hiện được.
 Gọi nhân viên hoặc thanh toán KHÔNG được xóa, hủy hoặc ẩn đơn nháp đang chờ xác nhận. Đơn nháp chỉ được xóa khi khách yêu cầu hủy rõ ràng hoặc được gửi xuống quầy sau khi khách xác nhận.
 Chỉ nói rằng thao tác đã thành công sau khi nhận kết quả công cụ thành công.
 
@@ -1426,7 +1444,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                             ["languageCode"] = "vi-VN",
                             ["voiceConfig"] = new JsonObject
                             {
-                                ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = "Aoede" }
+                                ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = "Aoede" } // Giọng nữ theo danh sách voice Gemini Live.
                             }
                         }
                     },
@@ -1555,6 +1573,50 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 {
                     requestedTool = "yeu_cau_thanh_toan";
                     args = new JsonObject { ["phuong_thuc"] = "Tại bàn" };
+                }
+                else if (LooksLikeSizeDistributionChange(orderQuery))
+                {
+                    // Ví dụ: "Hai cà phê đen đá đổi thành một size M và một size L".
+                    // Đây là chia số lượng của cùng một món theo size, không phải đổi tên sản phẩm.
+                    var draftForSizeChange = await GetActivePendingOrderForTableAsync(req.MaBan);
+                    if (!TryBuildSizeDistributionUpdates(
+                            orderQuery,
+                            draftForSizeChange,
+                            out var sizeUpdates,
+                            out var sizeChangeError))
+                    {
+                        string sizeErrorReply = "Dạ, " + sizeChangeError;
+                        AppendSessionTurn(req.MaBan, "user", orderQuery);
+                        AppendSessionTurn(req.MaBan, "assistant", sizeErrorReply);
+                        return Ok(new
+                        {
+                            success = false,
+                            action = "NONE",
+                            reply = sizeErrorReply,
+                            toolResult = new { success = false, message = sizeChangeError },
+                            pendingOrder = BuildPendingOrderPayload(draftForSizeChange),
+                            suggestedItems
+                        });
+                    }
+
+                    var sizeItemsArray = new JsonArray();
+                    foreach (var sizeItem in sizeUpdates)
+                    {
+                        sizeItemsArray.Add(new JsonObject
+                        {
+                            ["ma_san_pham"] = sizeItem.MaSanPham,
+                            ["so_luong"] = sizeItem.SoLuong,
+                            ["size"] = sizeItem.Size,
+                            ["co_tran_chau"] = sizeItem.CoTranChau,
+                            ["ghi_chu"] = sizeItem.GhiChu
+                        });
+                    }
+                    requestedTool = "them_mon_vao_ban";
+                    args = new JsonObject
+                    {
+                        ["che_do"] = "split_size",
+                        ["danh_sach_mon"] = sizeItemsArray
+                    };
                 }
                 else if (TryParseMenuReplacement(orderQuery, out var sourceMenuName, out var targetMenuName))
                 {
@@ -2504,7 +2566,7 @@ Nghe file âm thanh của khách kết hợp NGỮ CẢNH PHIÊN BÀN và THỰC
 {{
   ""transcript"": ""câu khách vừa nói bằng tiếng Việt"",
   ""tool"": ""tra_cuu_thuc_don | goi_y_mon | them_mon_vao_ban | sua_mon_da_dat | goi_nhan_vien | yeu_cau_thanh_toan | confirm_yes | confirm_no | chat"",
-  ""draft_mode"": ""replace | append | update | remove"",
+  ""draft_mode"": ""replace | append | update | split_size | remove"",
   ""items"": [
     {{
       ""ma_san_pham"": 0,
@@ -2530,7 +2592,7 @@ NGỮ CẢNH PHIÊN BÀN HIỆN TẠI:
 CÁC QUY TẮC PHÂN LOẠI YÊU CẦU:
 1. `confirm_yes`: Khi ĐƠN NHÁP đang có món và khách đồng ý xác nhận (đúng, vâng, ok, chốt, gửi đi, chuẩn...).
 2. `confirm_no`: Khi ĐƠN NHÁP đang có món và khách hủy toàn bộ (không, sai rồi, hủy đơn...).
-3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Nếu đang có đơn nháp và khách yêu cầu đổi size, số lượng, topping, ghi chú, thêm hoặc bỏ món thì BẮT BUỘC gọi `them_mon_vao_ban`, không được chọn `chat`. Chỉ được nói đã cập nhật sau khi công cụ trả kết quả thành công. Không bịa món ngoài thực đơn.
+3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'hai cà phê đổi thành một size M và một size L' -> draft_mode='split_size'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Nếu đang có đơn nháp và khách yêu cầu đổi size, chia size, số lượng, topping, ghi chú, thêm hoặc bỏ món thì BẮT BUỘC gọi `them_mon_vao_ban`, không được chọn `chat`. Khi split_size, các dòng mới phải cùng ma_san_pham và tổng số lượng không đổi; không coi size là tên sản phẩm. Chỉ được nói đã cập nhật sau khi công cụ trả kết quả thành công. Không bịa món ngoài thực đơn.
 4. `sua_mon_da_dat`: Khi ĐƠN NHÁP đang TRỐNG nhưng khách yêu cầu đổi size (S, M, L) hoặc đường/đá của món ĐÃ ĐẶT xuống quầy (VD: 'đổi sang size L cho tôi', 'đổi trà đào sang cỡ lớn'). Điền `ten_mon` (nếu có), `size_moi` (S/M/L), `ghi_chu_moi` (nếu có).
 5. `goi_y_mon`: Khi khách hỏi gợi ý theo ngân sách (VD: 'có 60 nghìn uống gì'), khẩu vị (ít ngọt, thanh mát, đậm cà phê), hoặc combo đồ uống + bánh. Điền ngan_sach (số tiền VND nếu có) và khau_vi.
 6. `tra_cuu_thuc_don`: Khi khách hỏi giá món, tình trạng đang bán, so sánh món, hoặc hỏi tiến độ đơn hàng đã đặt tại bàn ('đơn xong chưa', 'pha tới đâu rồi').
@@ -3303,7 +3365,7 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
 Bạn có các công cụ nghiệp vụ sau để phục vụ khách từ đầu đến cuối:
 1. `tra_cuu_thuc_don`: Tra cứu món theo tên/danh mục/giá tối đa, so sánh món, hoặc kiểm tra trạng thái đơn hàng đã gửi xuống quầy của bàn.
 2. `goi_y_mon`: Gợi ý đồ uống/bánh ngọt hoặc combo phù hợp với ngân sách và khẩu vị của khách, kèm lý do đề xuất.
-3. `them_mon_vao_ban`: Tạo mới hoặc cập nhật bản nháp đặt món (`che_do`: 'replace' tạo mới, 'append' thêm món vào nháp hiện tại, 'update' sửa size/số lượng/đường đá của món trong nháp, 'remove' xóa món khỏi nháp). Chỉ lưu đơn thật khi khách xác nhận. Món thuộc Loai='DoAn/Banh' không có size và đường/đá.
+3. `them_mon_vao_ban`: Tạo mới hoặc cập nhật bản nháp đặt món (`che_do`: 'replace' tạo mới, 'append' thêm món vào nháp hiện tại, 'update' sửa size/số lượng/đường đá của một dòng, 'split_size' chia cùng một sản phẩm thành nhiều dòng size và giữ nguyên tổng số lượng, 'remove' xóa món khỏi nháp). Chỉ lưu đơn thật khi khách xác nhận. Món thuộc Loai='DoAn/Banh' không có size và đường/đá.
 4. `sua_mon_da_dat`: Dùng khi ĐƠN NHÁP trống nhưng khách yêu cầu đổi size (S, M, L) hoặc đường/đá của món ĐÃ ĐẶT xuống quầy.
 5. `goi_nhan_vien`: Gửi yêu cầu gọi nhân viên phục vụ ra bàn.
 6. `yeu_cau_thanh_toan`: Gửi yêu cầu thanh toán hóa đơn tới thu ngân.
@@ -3315,6 +3377,7 @@ Quy tắc giao tiếp:
 - Khi khách hỏi tên món cụ thể, chỉ nêu món khớp với thực đơn; nếu không có kết quả khớp thì nói rõ chưa tìm thấy, không thay bằng món ngẫu nhiên. Tên món trong câu trả lời và thẻ gợi ý phải giống nhau.
 - Không nhắc lại cùng một món trong hai lượt liên tiếp, trừ khi khách hỏi lại chính món đó.
 - Sau mọi thao tác thêm/bớt/đổi/cập nhật món, chỉ phản hồi đúng món và số lượng vừa thay đổi; nếu có thì nêu tổng tạm tính. Tuyệt đối không đọc lại toàn bộ đơn hàng sau mỗi thao tác. Chỉ liệt kê đầy đủ món, số lượng, size và ghi chú khi khách chủ động hỏi “đơn có gì”, “xem đơn”, “đọc hóa đơn”. Hỏi tổng tiền thì chỉ trả lời tổng tiền. Gợi ý combo chỉ đưa 2-3 phương án ngắn có giá cụ thể.
+- Khi khách nói chia một món đang có thành nhiều size (ví dụ “hai cà phê đổi thành một size M và một size L”), giữ nguyên mã sản phẩm và dùng `che_do='split_size'` với nhiều dòng cùng `ma_san_pham`; tổng số lượng các dòng mới phải bằng số lượng cũ. Không coi cụm “size M/L” là tên sản phẩm mới và không gọi `sua_mon_da_dat`.
 - Khi kết quả công cụ có trường reply_to_customer, phải dùng nguyên văn trường đó đúng một lần; không tự viết lại, không thêm câu upsell và không nhắc lại câu trả lời trước đó.
 - Luôn xưng “em”, gọi khách là “anh chị”; không đổi sang “mình/bạn”. Không dùng ký tự markdown (*, #, `).
 
@@ -3649,7 +3712,7 @@ THỰC ĐƠN ĐANG BÁN:
                 return removeResult;
             }
 
-            if (mode == "update")
+            if (mode is "update" or "split_size")
             {
                 if (workingItems.Count == 0)
                     return (new { success = false, message = "Hiện chưa có đơn nháp để cập nhật. Bạn gọi món trước giúp mình nhé!" }, "NONE");
@@ -3657,32 +3720,84 @@ THỰC ĐƠN ĐANG BÁN:
                     return (new { success = false, message = "Mình chưa xác định được món cần sửa trong đơn nháp." }, "NONE");
 
                 var recentlyUpdatedItems = new List<PendingOrderItem>();
-                foreach (var update in incomingItems)
+                string splitProductName = "";
+                int splitOriginalQuantity = 0;
+
+                foreach (var updateGroup in incomingItems.GroupBy(x => x.MaSanPham))
                 {
-                    var target = workingItems.FirstOrDefault(x => x.MaSanPham == update.MaSanPham);
-                    if (target == null)
+                    var updatesForProduct = updateGroup.ToList();
+                    var currentRows = workingItems.Where(x => x.MaSanPham == updateGroup.Key).ToList();
+                    if (currentRows.Count == 0)
                     {
                         string currentList = string.Join(", ", workingItems.Select(x => x.TenSanPham));
-                        return (new { success = false, message = $"Không tìm thấy món '{update.TenSanPham}' trong đơn nháp hiện tại ({currentList})." }, "NONE");
+                        return (new { success = false, message = $"Không tìm thấy món '{updatesForProduct[0].TenSanPham}' trong đơn nháp hiện tại ({currentList})." }, "NONE");
                     }
 
-                    target.SoLuong = update.SoLuong;
-                    if (update.HasExplicitSize && !string.IsNullOrWhiteSpace(update.Size) && !string.IsNullOrWhiteSpace(target.Size))
-                        target.Size = update.Size;
-                    if (update.HasExplicitTopping)
-                        target.CoTranChau = update.CoTranChau;
-                    if (update.HasExplicitSize || update.HasExplicitTopping)
-                        target.DonGia = target.DonGiaCoBan + (target.Size == "L" ? 10000m : 0m) + (target.CoTranChau ? 10000m : 0m);
-                    if (!string.IsNullOrWhiteSpace(update.GhiChu))
-                        target.GhiChu = update.GhiChu;
-                    if (!recentlyUpdatedItems.Contains(target))
-                        recentlyUpdatedItems.Add(target);
+                    // Khi khách chia cùng một món thành nhiều size, thay các dòng cũ của
+                    // sản phẩm bằng các dòng size mới; tổng số phần phải được giữ nguyên.
+                    if (mode == "split_size" && updatesForProduct.Count > 1)
+                    {
+                        int oldQuantity = currentRows.Sum(x => x.SoLuong);
+                        int requestedQuantity = updatesForProduct.Sum(x => x.SoLuong);
+                        if (oldQuantity != requestedQuantity)
+                        {
+                            return (new
+                            {
+                                success = false,
+                                message = $"Món {currentRows[0].TenSanPham} đang có {oldQuantity} phần, nhưng số lượng size mới là {requestedQuantity} phần. Em chưa thay đổi đơn để tránh sai số lượng ạ."
+                            }, "NONE");
+                        }
+
+                        splitProductName = currentRows[0].TenSanPham;
+                        splitOriginalQuantity = oldQuantity;
+                        int insertAt = workingItems.FindIndex(x => x.MaSanPham == updateGroup.Key);
+                        workingItems.RemoveAll(x => x.MaSanPham == updateGroup.Key);
+                        foreach (var splitItem in updatesForProduct)
+                        {
+                            splitItem.HasExplicitSize = true;
+                            workingItems.Insert(insertAt++, splitItem);
+                            recentlyUpdatedItems.Add(splitItem);
+                        }
+                        continue;
+                    }
+
+                    foreach (var update in updatesForProduct)
+                    {
+                        var target = update.HasExplicitSize && !string.IsNullOrWhiteSpace(update.Size)
+                            ? currentRows.FirstOrDefault(x => string.Equals(x.Size, update.Size, StringComparison.OrdinalIgnoreCase))
+                                ?? currentRows.FirstOrDefault()
+                            : currentRows.FirstOrDefault();
+                        if (target == null) continue;
+
+                        target.SoLuong = update.SoLuong;
+                        if (update.HasExplicitSize && !string.IsNullOrWhiteSpace(update.Size) && !string.IsNullOrWhiteSpace(target.Size))
+                        {
+                            target.Size = update.Size;
+                            if (!string.IsNullOrWhiteSpace(update.GhiChu)) target.GhiChu = update.GhiChu;
+                        }
+                        if (update.HasExplicitTopping)
+                            target.CoTranChau = update.CoTranChau;
+                        if (update.HasExplicitSize || update.HasExplicitTopping)
+                            target.DonGia = target.DonGiaCoBan + (target.Size == "L" ? 10000m : 0m) + (target.CoTranChau ? 10000m : 0m);
+                        if (!string.IsNullOrWhiteSpace(update.GhiChu))
+                            target.GhiChu = update.GhiChu;
+                        if (!recentlyUpdatedItems.Contains(target))
+                            recentlyUpdatedItems.Add(target);
+                    }
                 }
 
-                // Giữ nguyên thứ tự món ban đầu; chỉ cập nhật thuộc tính của dòng được sửa.
+                // Giữ nguyên thứ tự món ban đầu; chỉ cập nhật các dòng thực sự được sửa.
                 var updateResult = await TaoDonChoXacNhanNhieuMonAsync(workingItems, maBan);
                 if (updateResult.Action == "ORDER_CONFIRMATION_REQUIRED")
-                    updateResult = (AddDraftChangeSummary(updateResult.Result, "update", recentlyUpdatedItems), updateResult.Action);
+                {
+                    string summaryMode = mode == "split_size" ? "split_size" : "update";
+                    updateResult = (AddDraftChangeSummary(
+                        updateResult.Result,
+                        summaryMode,
+                        recentlyUpdatedItems,
+                        oldProductName: splitProductName,
+                        removedQuantity: splitOriginalQuantity), updateResult.Action);
+                }
                 return updateResult;
             }
 
@@ -3926,12 +4041,113 @@ THỰC ĐƠN ĐANG BÁN:
             }
         }
 
+        private static bool LooksLikeSizeDistributionChange(string? text)
+        {
+            string normalized = NormalizeProductText(text);
+            if (string.IsNullOrWhiteSpace(normalized)) return false;
+
+            var changeMatch = Regex.Match(normalized, @"\bdoi\s+(?:thanh|sang|ra)\b");
+            if (!changeMatch.Success) return false;
+
+            string targetPart = normalized[(changeMatch.Index + changeMatch.Length)..].Trim();
+            var sizeOptions = Regex.Matches(targetPart,
+                @"(?<qty>\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s*(?:ly\s*)?(?:size|co)\s*(?<size>[sml])\b",
+                RegexOptions.IgnoreCase);
+            return sizeOptions.Count >= 2;
+        }
+
+        private static bool TryBuildSizeDistributionUpdates(
+            string? text,
+            PendingRobotOrder? draft,
+            out List<PendingOrderItem> updates,
+            out string error)
+        {
+            updates = new List<PendingOrderItem>();
+            error = "em chưa tìm thấy đơn nháp để đổi size. Anh chị kiểm tra lại đơn giúp em nhé!";
+
+            string normalized = NormalizeProductText(text);
+            if (string.IsNullOrWhiteSpace(normalized) || draft?.Items == null || draft.Items.Count == 0)
+                return false;
+
+            var changeMatch = Regex.Match(normalized, @"\bdoi\s+(?:thanh|sang|ra)\b");
+            if (!changeMatch.Success) return false;
+
+            string sourcePart = normalized[..changeMatch.Index].Trim();
+            string targetPart = normalized[(changeMatch.Index + changeMatch.Length)..].Trim();
+            var sizeOptions = Regex.Matches(targetPart,
+                @"(?<qty>\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s*(?:ly\s*)?(?:size|co)\s*(?<size>[sml])\b",
+                RegexOptions.IgnoreCase);
+            if (sizeOptions.Count < 2)
+            {
+                error = "em chưa nghe rõ các size anh chị muốn chia. Anh chị nói lại số lượng từng size giúp em nhé!";
+                return false;
+            }
+
+            var matchingDraftItems = draft.Items
+                .Where(item => !string.IsNullOrWhiteSpace(item.Size) &&
+                    sourcePart.Contains(NormalizeProductText(item.TenSanPham), StringComparison.Ordinal))
+                .OrderByDescending(item => NormalizeProductText(item.TenSanPham).Length)
+                .ToList();
+            var sourceItem = matchingDraftItems.FirstOrDefault();
+            if (sourceItem == null)
+            {
+                error = "em chưa xác định được món cần đổi size trong đơn nháp. Anh chị nói rõ tên món giúp em nhé!";
+                return false;
+            }
+
+            var currentRows = draft.Items.Where(item => item.MaSanPham == sourceItem.MaSanPham).ToList();
+            int currentQuantity = currentRows.Sum(item => item.SoLuong);
+            int requestedQuantity = 0;
+            var parsedOptions = new List<(int Quantity, string Size)>();
+            foreach (Match option in sizeOptions)
+            {
+                int quantity = Math.Clamp(ParseVietnameseQuantity(option.Groups["qty"].Value), 1, 20);
+                string size = option.Groups["size"].Value.ToUpperInvariant();
+                requestedQuantity += quantity;
+                parsedOptions.Add((quantity, size));
+            }
+
+            if (requestedQuantity != currentQuantity)
+            {
+                error = $"món {sourceItem.TenSanPham} đang có {currentQuantity} phần, còn các size anh chị vừa chọn cộng lại là {requestedQuantity} phần. Anh chị kiểm tra lại số lượng giúp em nhé!";
+                return false;
+            }
+
+            string note = sourceItem.GhiChu ?? "";
+            string customNote = Regex.Replace(note, @"(^|,\s*)Size\s*[SML]\s*(,\s*)?", "", RegexOptions.IgnoreCase)
+                .Trim(' ', ',');
+            customNote = string.IsNullOrWhiteSpace(customNote) ? "Đường thường, Đá thường" : customNote;
+            decimal basePrice = sourceItem.DonGiaCoBan > 0m
+                ? sourceItem.DonGiaCoBan
+                : Math.Max(0m, sourceItem.DonGia - (sourceItem.Size == "L" ? 10000m : 0m) - (sourceItem.CoTranChau ? 10000m : 0m));
+
+            foreach (var option in parsedOptions)
+            {
+                updates.Add(new PendingOrderItem
+                {
+                    MaSanPham = sourceItem.MaSanPham,
+                    TenSanPham = sourceItem.TenSanPham,
+                    Size = option.Size,
+                    HasExplicitSize = true,
+                    SoLuong = option.Quantity,
+                    DonGiaCoBan = basePrice,
+                    DonGia = basePrice + (option.Size == "L" ? 10000m : 0m) + (sourceItem.CoTranChau ? 10000m : 0m),
+                    CoTranChau = sourceItem.CoTranChau,
+                    HasExplicitTopping = false,
+                    GhiChu = $"Size {option.Size}, {customNote}"
+                });
+            }
+
+            error = string.Empty;
+            return true;
+        }
+
         private static bool TryParseMenuReplacement(string? text, out string sourceName, out string targetName)
         {
             sourceName = string.Empty;
             targetName = string.Empty;
             string normalized = NormalizeProductText(text);
-            if (string.IsNullOrWhiteSpace(normalized)) return false;
+            if (string.IsNullOrWhiteSpace(normalized) || LooksLikeSizeDistributionChange(normalized)) return false;
 
             var match = Regex.Match(normalized,
                 @"^(?:(?:cho toi|cho minh|minh muon|toi muon|hay|giup minh)\s+)*(.*?)\s+doi\s+(?:thanh|sang|bang)\s+(.+)$");
