@@ -945,11 +945,29 @@ namespace CoffeeAgent.Controllers
             if (node?["onlyTotal"]?.GetValue<bool>() == true)
             {
                 if (hasInvoice && hasDraft)
-                    return $"Dạ, hóa đơn hiện tại là {invoiceTotal.ToString("N0", culture)} đồng; đơn nháp chưa xác nhận là {draftTotal.ToString("N0", culture)} đồng ạ.";
+                    return $"Dạ, hóa đơn là {invoiceTotal.ToString("N0", culture)} đồng; đơn nháp là {draftTotal.ToString("N0", culture)} đồng ạ.";
                 if (hasInvoice)
                     return $"Dạ, tổng hóa đơn hiện tại là {invoiceTotal.ToString("N0", culture)} đồng ạ.";
                 if (hasDraft)
-                    return $"Dạ, tổng tạm tính đơn nháp là {draftTotal.ToString("N0", culture)} đồng ạ.";
+                    return $"Dạ, đơn nháp hiện là {draftTotal.ToString("N0", culture)} đồng ạ.";
+                return "Dạ, bàn hiện chưa có hóa đơn hoặc đơn nháp ạ.";
+            }
+
+            if (node?["briefSummary"]?.GetValue<bool>() == true)
+            {
+                if (hasInvoice && hasDraft)
+                    return $"Dạ, hóa đơn {invoiceTotal.ToString("N0", culture)} đồng đang được xử lý; đơn nháp chưa xác nhận là {draftTotal.ToString("N0", culture)} đồng ạ.";
+                if (hasInvoice)
+                {
+                    var invoiceItems = node?["items"] as JsonArray;
+                    bool completed = invoiceItems != null && invoiceItems.Count > 0 && invoiceItems.All(item =>
+                        string.Equals(item?["trangThai"]?.GetValue<string>(), "Đã hoàn thành & lên món", StringComparison.OrdinalIgnoreCase));
+                    return completed
+                        ? $"Dạ, hóa đơn {invoiceTotal.ToString("N0", culture)} đồng đã hoàn thành ạ."
+                        : $"Dạ, hóa đơn {invoiceTotal.ToString("N0", culture)} đồng đang được quầy pha chế xử lý ạ.";
+                }
+                if (hasDraft)
+                    return $"Dạ, đơn nháp hiện là {draftTotal.ToString("N0", culture)} đồng và chưa gửi xuống quầy ạ.";
                 return "Dạ, bàn hiện chưa có hóa đơn hoặc đơn nháp nào ạ.";
             }
 
@@ -1036,7 +1054,7 @@ namespace CoffeeAgent.Controllers
                 return string.IsNullOrWhiteSpace(name) ? "" :
                     $"{name}{(price > 0m ? $" - {price.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))} đồng" : "")}";
             }).Where(x => !string.IsNullOrWhiteSpace(x))
-              .Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToList() ?? new List<string>();
+              .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList() ?? new List<string>();
 
             if (values.Count == 0)
                 return "Dạ, em chưa tìm thấy món phù hợp trong thực đơn đang bán ạ.";
@@ -1128,30 +1146,14 @@ namespace CoffeeAgent.Controllers
 
                 if (mode == "split_size")
                 {
-                    string productName = change["oldProductName"]?.GetValue<string>() ?? "món đã gọi";
-                    int originalQuantity = change["removedQuantity"]?.GetValue<int>() ?? 0;
-                    var sizeLines = changedItems?.Select(item =>
-                    {
-                        int qty = item?["soLuong"]?.GetValue<int>() ?? 1;
-                        string size = item?["size"]?.GetValue<string>() ?? "";
-                        return $"{qty} size {size}";
-                    }).Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? new List<string>();
-                    string newDistribution = sizeLines.Count > 0 ? string.Join(" và ", sizeLines) : "các size mới";
-                    string oldQuantityText = originalQuantity > 0 ? originalQuantity.ToString(CultureInfo.InvariantCulture) : "các phần";
-                    return $"Dạ, em đã chia {oldQuantityText} {productName} thành {newDistribution} rồi ạ.{totalText}";
+                    // Chi tiết từng dòng/size đã hiển thị trong thẻ đơn nháp.
+                    return $"Dạ, em đã chia size theo yêu cầu rồi ạ.{totalText}";
                 }
 
                 if (mode == "update")
                 {
-                    var updated = changedItems?.Select(item =>
-                    {
-                        string name = item?["tenSanPham"]?.GetValue<string>() ?? "món";
-                        string size = item?["size"]?.GetValue<string>() ?? "";
-                        return $"{name}{(string.IsNullOrWhiteSpace(size) ? "" : $" size {size}")}";
-                    }).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList() ?? new List<string>();
-                    string description = updated.Count == 1 ? updated[0] :
-                        updated.Count > 1 ? string.Join(", ", updated) : "món";
-                    return $"Dạ, em đã cập nhật {description} trong đơn rồi ạ.{totalText}";
+                    // Không đọc lại danh sách món sau mỗi lần chỉnh sửa.
+                    return $"Dạ, em đã cập nhật món theo yêu cầu ạ.{totalText}";
                 }
 
                 if (mode == "replace")
@@ -1161,25 +1163,12 @@ namespace CoffeeAgent.Controllers
                     return $"Dạ, em đã đổi {oldName} sang {newName} rồi ạ.{totalText}";
                 }
 
-                var added = changedItems?.Select(item =>
-                {
-                    string name = item?["tenSanPham"]?.GetValue<string>() ?? "món";
-                    int qty = item?["soLuong"]?.GetValue<int>() ?? 1;
-                    string size = item?["size"]?.GetValue<string>() ?? "";
-                    return $"{qty} {name}{(string.IsNullOrWhiteSpace(size) ? "" : $" size {size}")}";
-                }).Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? new List<string>();
-
-                string addedText = added.Count == 1 ? added[0] :
-                    added.Count > 1 ? string.Join(", ", added) : "món";
-                return $"Dạ, em đã thêm {addedText} vào đơn rồi ạ.{totalText}";
+                // Chỉ xác nhận thao tác; tên món, size và ghi chú đã có trên thẻ đơn.
+                return $"Dạ, em đã thêm món vào đơn rồi ạ.{totalText}";
             }
 
             // Luồng cũ chưa có changeSummary: không đọc lại toàn bộ đơn.
-            string firstName = node?["tenSanPham"]?.GetValue<string>() ?? "món anh chị chọn";
-            int quantity = node?["soLuong"]?.GetValue<int>() ?? 1;
-            string sizeValue = node?["size"]?.GetValue<string>() ?? "";
-            string sizeText = string.IsNullOrWhiteSpace(sizeValue) ? "" : $" size {sizeValue}";
-            return $"Dạ, em đã ghi nhận {quantity} {firstName}{sizeText} vào đơn rồi ạ.{totalText} Anh chị xác nhận giúp em nhé?";
+            return $"Dạ, em đã cập nhật đơn nháp theo yêu cầu ạ.{totalText}";
         }
 
         private static string BuildLiveSuggestedItemsReply(List<object> suggestedItems)
@@ -1193,7 +1182,7 @@ namespace CoffeeAgent.Controllers
                 return string.IsNullOrWhiteSpace(name) ? "" :
                     $"{name}{(price > 0m ? $" - {price.ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))} đồng" : "")}";
             }).Where(x => !string.IsNullOrWhiteSpace(x))
-              .Distinct(StringComparer.OrdinalIgnoreCase).Take(3).ToList() ?? new List<string>();
+              .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList() ?? new List<string>();
 
             if (values.Count == 0)
                 return "Dạ, hiện tại em chưa tìm được món phù hợp trong thực đơn đang bán ạ.";
@@ -1404,7 +1393,7 @@ namespace CoffeeAgent.Controllers
                 }
 
                 string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
-Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Giọng nói là giọng nữ Việt Nam, ấm áp, nhẹ nhàng, rõ chữ và tự nhiên; không đổi sang giọng nam. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định chỉ 1 câu ngắn, khoảng 8-18 từ; tối đa 2 câu nếu cần hỏi thông tin để tiếp tục. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính nếu có; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào điều khách hỏi, không mở đầu xã giao, không nhắc lại câu khách, không lặp món đã nói, không giải thích quy trình và không tự thêm lời mời/gợi ý ngoài yêu cầu. Khi tư vấn chỉ nêu tối đa 2 món phù hợp nhất. Khi xác nhận thao tác, nói đúng kết quả đã được công cụ trả về. Ưu tiên câu ngắn hoàn chỉnh, không kéo dài khiến âm thanh bị ngắt.
+Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Giọng nói là giọng nữ Việt Nam, ấm áp, rõ chữ, nhịp nhanh vừa phải và liền mạch; không kéo dài nguyên âm hoặc ngắt nghỉ giữa cụm từ. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định chỉ 1 câu ngắn khoảng 6-14 từ; tối đa 2 câu khi thật sự cần hỏi lại. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận thao tác vừa làm và tổng tạm tính; không đọc lại tên các món khác, số lượng, size hay ghi chú của cả đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào điều khách hỏi, không mở đầu xã giao, không nhắc lại câu khách, không giải thích quy trình, không tự thêm lời mời/gợi ý ngoài yêu cầu. Khi tư vấn chỉ nêu tối đa 2 món phù hợp nhất. Khi xác nhận thao tác, chỉ đọc đúng trường reply_to_customer một lần; không đọc các trường dữ liệu khác trong kết quả công cụ. Nói với nhịp nhanh vừa phải như nhân viên nhận order, không đọc chậm từng chữ.
 THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping. Nếu khách gọi tên một món cụ thể, phải tra đúng tên/cụm từ đó; chỉ được giới thiệu món khớp với kết quả công cụ. Nếu không có món khớp, nói rõ chưa tìm thấy và hỏi khách muốn xem món khác hay không; tuyệt đối không thay bằng món không liên quan. Thẻ món hiển thị phải trùng hoàn toàn với tên món được nói.
 Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn M cho đồ uống; món ăn/bánh không có size.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
@@ -1438,7 +1427,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     {
                         ["responseModalities"] = new JsonArray("AUDIO"),
                         ["temperature"] = 0.2,
-                        ["maxOutputTokens"] = 1024,
+                        ["maxOutputTokens"] = 512,
                         ["speechConfig"] = new JsonObject
                         {
                             ["languageCode"] = "vi-VN",
@@ -2583,7 +2572,7 @@ Nghe file âm thanh của khách kết hợp NGỮ CẢNH PHIÊN BÀN và THỰC
   ""khau_vi"": """",
   ""noi_dung"": """",
   ""suggested_ids"": [123, 456],
-  ""reply"": ""câu trả lời tự nhiên, ấm áp, ngắn gọn (1-2 câu)""
+  ""reply"": ""một câu ngắn đúng trọng tâm; không đọc lại toàn bộ đơn trừ khi khách yêu cầu""
 }}
 
 NGỮ CẢNH PHIÊN BÀN HIỆN TẠI:
@@ -3373,10 +3362,10 @@ Bạn có các công cụ nghiệp vụ sau để phục vụ khách từ đầu
 Quy tắc giao tiếp:
 - Tận dụng NGỮ CẢNH PHIÊN BÀN để hiểu câu nối tiếp ('lấy món thứ 2', 'thêm 1 ly nữa', 'đổi sang size L ít đá', 'kèm thêm bánh').
 - Chỉ hỏi gợi ý topping/bánh một lần sau lần đầu tạo đơn nháp có đồ uống. Không hỏi upsell sau khi thêm bánh hoặc đổi size/số lượng/tùy chọn. Sau các thao tác đó chỉ xác nhận đúng thay đổi và mời khách kiểm tra đơn. Nếu khách từ chối món kèm, giữ đơn nháp; chỉ hủy khi khách yêu cầu hủy rõ ràng.
-- Trả lời tiếng Việt tự nhiên, đi thẳng trọng tâm: mặc định 1 câu ngắn (khoảng 8-18 từ), tối đa 2 câu khi cần hỏi thêm thông tin. Không chào lại, không nhắc lại câu khách, không lặp món, không tự thêm gợi ý ngoài yêu cầu và không giải thích quy trình.
+- Trả lời tiếng Việt tự nhiên, đi thẳng trọng tâm: mặc định 1 câu ngắn (khoảng 6-14 từ), tối đa 2 câu khi cần hỏi thêm thông tin. Không chào lại, không nhắc lại câu khách, không lặp món, không tự thêm gợi ý ngoài yêu cầu và không giải thích quy trình.
 - Khi khách hỏi tên món cụ thể, chỉ nêu món khớp với thực đơn; nếu không có kết quả khớp thì nói rõ chưa tìm thấy, không thay bằng món ngẫu nhiên. Tên món trong câu trả lời và thẻ gợi ý phải giống nhau.
 - Không nhắc lại cùng một món trong hai lượt liên tiếp, trừ khi khách hỏi lại chính món đó.
-- Sau mọi thao tác thêm/bớt/đổi/cập nhật món, chỉ phản hồi đúng món và số lượng vừa thay đổi; nếu có thì nêu tổng tạm tính. Tuyệt đối không đọc lại toàn bộ đơn hàng sau mỗi thao tác. Chỉ liệt kê đầy đủ món, số lượng, size và ghi chú khi khách chủ động hỏi “đơn có gì”, “xem đơn”, “đọc hóa đơn”. Hỏi tổng tiền thì chỉ trả lời tổng tiền. Gợi ý combo chỉ đưa 2-3 phương án ngắn có giá cụ thể.
+- Sau mọi thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận ngắn thao tác vừa thực hiện và tổng tạm tính nếu cần. Không đọc lại danh sách món, số lượng, size hoặc ghi chú của cả đơn sau mỗi thao tác. Chỉ liệt kê đầy đủ món, số lượng, size và ghi chú khi khách chủ động hỏi “đơn có gì”, “xem đơn”, “đọc hóa đơn”. Hỏi tổng tiền thì chỉ trả lời tổng tiền. Gợi ý combo chỉ đưa 2-3 phương án ngắn có giá cụ thể.
 - Khi khách nói chia một món đang có thành nhiều size (ví dụ “hai cà phê đổi thành một size M và một size L”), giữ nguyên mã sản phẩm và dùng `che_do='split_size'` với nhiều dòng cùng `ma_san_pham`; tổng số lượng các dòng mới phải bằng số lượng cũ. Không coi cụm “size M/L” là tên sản phẩm mới và không gọi `sua_mon_da_dat`.
 - Khi kết quả công cụ có trường reply_to_customer, phải dùng nguyên văn trường đó đúng một lần; không tự viết lại, không thêm câu upsell và không nhắc lại câu trả lời trước đó.
 - Luôn xưng “em”, gọi khách là “anh chị”; không đổi sang “mình/bạn”. Không dùng ký tự markdown (*, #, `).
@@ -4280,11 +4269,14 @@ THỰC ĐƠN ĐANG BÁN:
                 var draft = await GetActivePendingOrderForTableAsync(maBan);
                 bool hasInvoice = hoaDon != null && hoaDon.items.Count > 0;
                 bool hasDraft = draft != null && draft.Items.Count > 0;
-                bool asksOnlyTotal = Regex.IsMatch(kw, @"\b(tong tien|bao nhieu tien|het bao nhieu|tong don|thanh tien)\b") &&
-                    !Regex.IsMatch(kw, @"\b(mon nao|gom nhung mon|danh sach|xem don|chi tiet|hoa don)\b");
+                bool asksDetails = Regex.IsMatch(kw,
+                    @"\b(danh sach|liet ke|chi tiet|doc lai|xem lai hoa don|xem hoa don|xem don|xem cac mon|cac mon trong don|don co gi|don gom nhung mon|gom nhung mon|trong don co gi|hoa don gom nhung gi)\b");
+                bool asksOnlyTotal = Regex.IsMatch(kw,
+                    @"\b(tong tien|bao nhieu tien|het bao nhieu|tong don|thanh tien|tong hoa don|hoa don bao nhieu|tinh tien)\b") && !asksDetails;
                 return (new
                 {
                     onlyTotal = asksOnlyTotal,
+                    briefSummary = !asksDetails && !asksOnlyTotal,
                     hasActiveOrder = hasInvoice,
                     tongTien = hasInvoice ? hoaDon!.TongTien : 0m,
                     items = hasInvoice ? (object)hoaDon!.items : Array.Empty<object>(),
