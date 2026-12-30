@@ -438,6 +438,12 @@
             overflow-y: auto;
             overscroll-behavior: contain;
             -webkit-overflow-scrolling: touch;
+            scroll-padding-bottom: 24px;
+            padding-bottom: 10px;
+        }
+        #robotSuggestedBox.has-pending-order {
+            scroll-padding-bottom: calc(132px + env(safe-area-inset-bottom, 0px));
+            padding-bottom: calc(124px + env(safe-area-inset-bottom, 0px)) !important;
         }
         .robot-status-pill {
             white-space: nowrap;
@@ -484,7 +490,8 @@
             flex: 0 0 auto;
             border-top: 1px solid var(--border-soft);
             margin-top: 4px;
-            padding-bottom: max(4px, env(safe-area-inset-bottom));
+            padding-bottom: max(10px, env(safe-area-inset-bottom));
+            scroll-margin-bottom: calc(120px + env(safe-area-inset-bottom, 0px));
         }
         @@media (max-height: 700px) {
             #robotSuggestedBox.has-pending-order { max-height: min(42vh, 285px) !important; }
@@ -726,16 +733,33 @@
             white-space: normal !important;
             overflow: visible !important;
             text-overflow: clip !important;
-            overflow-wrap: anywhere !important;
+            overflow-wrap: break-word !important;
             word-break: normal !important;
             line-height: 1.25;
         }
         #voiceStatusLabel { display: block; max-width: 100%; text-align: center; }
-        .robot-status-pill { height: auto; min-height: 28px; }
+        .robot-status-pill {
+            height: auto;
+            min-height: 28px;
+            max-width: min(100%, 340px);
+            flex-wrap: wrap;
+            justify-content: center;
+        }
         #robotChatInput {
             min-width: 0;
             text-overflow: clip;
         }
+
+        /* Safe area cho Safari iOS: để nút xác nhận/hủy không bị thanh điều hướng che. */
+        #robotSuggestedBox.has-pending-order {
+            padding-bottom: calc(158px + env(safe-area-inset-bottom, 0px)) !important;
+            scroll-padding-bottom: calc(166px + env(safe-area-inset-bottom, 0px));
+        }
+        .robot-order-footer {
+            padding-bottom: max(18px, env(safe-area-inset-bottom, 0px));
+            scroll-margin-bottom: calc(158px + env(safe-area-inset-bottom, 0px));
+        }
+        .robot-status-pill span { text-overflow: ellipsis; }
 </style>
 </head>
 <body>
@@ -963,7 +987,7 @@
 
         <div class="robot-interactive-stage">
             <div class="speech-bubble" id="robotSpeechText">
-                Chào bạn! Em là <strong>Bé Phin AI</strong> ☕ Bạn cứ <strong>chạm vào em</strong> để nói tự nhiên nhu cầu hoặc ngân sách, em sẽ tư vấn và lên đơn cho bạn nhé!
+                Chào anh chị! Em là <strong>Bé Phin AI</strong> ☕ Anh chị cứ <strong>chạm vào em</strong> để nói nhu cầu hoặc ngân sách, em sẽ tư vấn và lên đơn ạ!
             </div>
 
             <div id="robotTouchActor" class="robot-touch-zone" onclick="toggleVoiceRecognition()">
@@ -1991,6 +2015,7 @@
     let liveTokenCache = null;
     let liveTokenFetchPromise = null;
     let liveDeterministicReplyPending = '';
+    let liveToolSpokenTranscript = '';
     let liveImmediateToolTtsPromise = null;
     let liveImmediateToolTtsStarted = false;
     let liveImmediateToolTtsGeneration = 0;
@@ -2043,7 +2068,10 @@
         bubble.scrollTop = 0;
     }
 
-    function getLiveToolStatus(toolName, transcript = '') {
+    function getLiveToolStatus(toolName, transcript = '', toolArgs = null) {
+        const draftMode = String(toolArgs?.che_do || toolArgs?.mode || '').toLowerCase();
+        if (draftMode === 'confirm' || detectLivePendingOrderIntent(transcript) === 'confirm')
+            return 'Đang xác nhận và gửi đơn xuống quầy...';
         if (detectLiveOrderLookupIntent(transcript)) return 'Đang kiểm tra hóa đơn và đơn hiện tại...';
         if (toolName === 'tra_cuu_thuc_don' || toolName === 'goi_y_mon') {
             return detectLiveRecommendationIntent(transcript)
@@ -2052,7 +2080,9 @@
         }
         if (toolName === 'goi_nhan_vien') return 'Đang gọi nhân viên hỗ trợ...';
         if (toolName === 'yeu_cau_thanh_toan') return 'Đang gửi yêu cầu thanh toán...';
-        if (toolName === 'them_mon_vao_ban' || toolName === 'xac_nhan_don_hang' || toolName === 'huy_don_nhap') return 'Đang cập nhật đơn nháp...';
+        if (toolName === 'xac_nhan_don_hang' || toolName === 'confirm_yes') return 'Đang xác nhận và gửi đơn xuống quầy...';
+        if (toolName === 'huy_don_nhap' || toolName === 'confirm_no') return 'Đang hủy đơn nháp...';
+        if (toolName === 'them_mon_vao_ban') return 'Đang cập nhật đơn nháp...';
         if (toolName === 'sua_mon_da_dat') return 'Đang cập nhật món đã gọi...';
         return 'Bé Phin đang xử lý yêu cầu...';
     }
@@ -3117,6 +3147,62 @@
         }
     }
 
+    function getUnspokenReplyRemainder(expectedText, spokenText) {
+        const expected = String(expectedText || '').trim();
+        const spoken = String(spokenText || '').trim();
+        if (!expected || !spoken) return '';
+
+        const canonicalTokens = (value) => normalizeLiveIntentText(value)
+            .replace(/\bco\s+nho\b/g, 'size s')
+            .replace(/\bco\s+vua\b/g, 'size m')
+            .replace(/\bco\s+lon\b/g, 'size l')
+            .replace(/\b(mot|một)\b/g, '1')
+            .replace(/\b(hai)\b/g, '2')
+            .replace(/\b(ba)\b/g, '3')
+            .replace(/\b(bon|tu)\b/g, '4')
+            .replace(/\b(nam|lam)\b/g, '5')
+            .replace(/\b(sau)\b/g, '6')
+            .replace(/\b(bay)\b/g, '7')
+            .replace(/\b(tam)\b/g, '8')
+            .replace(/\b(chin)\b/g, '9')
+            .split(' ').filter(Boolean);
+
+        const expectedWords = [...expected.matchAll(/\S+/g)];
+        const totalMarker = /tổng\s+tạm\s+tính/i.exec(expected);
+        const contentEnd = totalMarker ? totalMarker.index : expected.length;
+        const expectedContentTokens = [];
+        for (let i = 0; i < expectedWords.length; i++) {
+            const word = expectedWords[i];
+            if (word.index >= contentEnd) break;
+            const pieces = canonicalTokens(word[0]);
+            for (const token of pieces) expectedContentTokens.push({ token, sourceIndex: i });
+        }
+        const spokenTotalMarker = /tổng\s+tạm\s+tính/i.exec(spoken);
+        const spokenContent = spokenTotalMarker ? spoken.slice(0, spokenTotalMarker.index) : spoken;
+        const spokenContentTokens = canonicalTokens(spokenContent);
+        if (expectedContentTokens.length < 10 || spokenContentTokens.length < 5) return '';
+
+        let common = 0;
+        while (common < expectedContentTokens.length && common < spokenContentTokens.length &&
+            expectedContentTokens[common].token === spokenContentTokens[common]) common++;
+
+        // Nếu Live đã đọc đến phần tổng tiền và kết thúc bằng từ đồng, coi cả câu đã được đọc đủ.
+        if (spokenTotalMarker) {
+            const spokenTail = normalizeLiveIntentText(spoken.slice(spokenTotalMarker.index));
+            if (common >= expectedContentTokens.length - 1 && /\bdong\b/.test(spokenTail)) return '';
+        }
+
+        // Chỉ tiếp tục khi transcript là phần đầu khớp chắc với nội dung dự kiến.
+        const contentRemaining = expectedContentTokens.length - common;
+        const hasTotalToRead = Boolean(totalMarker && !spokenTotalMarker);
+        if (common < 5 || common / expectedContentTokens.length < 0.1) return '';
+        if (contentRemaining < 3 && !hasTotalToRead) return '';
+
+        const lastMatchedSourceIndex = expectedContentTokens[Math.max(0, common - 1)].sourceIndex;
+        const endPosition = expectedWords[lastMatchedSourceIndex].index + expectedWords[lastMatchedSourceIndex][0].length;
+        return expected.slice(endPosition).trim().replace(/^[,;:.-]+\s*/, '');
+    }
+
     function mergeLiveAssistantTranscript(currentText, incomingText) {
         const current = String(currentText || '');
         const incoming = String(incomingText || '');
@@ -3225,6 +3311,9 @@
             clearLiveFollowupWatchdog();
             liveMicMuted = true;
             liveLastAssistantTranscriptAt = Date.now();
+            if (liveExpectedExactReply && liveDeterministicReplyPending) {
+                liveToolSpokenTranscript = mergeLiveAssistantTranscript(liveToolSpokenTranscript, outputText);
+            }
             if (!liveExpectedExactReply) {
                 liveCurrentAssistantTranscript = mergeLiveAssistantTranscript(liveCurrentAssistantTranscript, outputText);
                 renderLiveTranscriptBubble(
@@ -3300,8 +3389,32 @@
                 const hasLiveAudio = liveAudioChunkReceivedForTurn ||
                     livePcmQueue.length > 0 || liveAudioSources.size > 0;
                 if (hasLiveAudio) {
+                    const spokenRemainder = getUnspokenReplyRemainder(exactReply, liveToolSpokenTranscript);
                     liveDeterministicReplyPending = '';
-                    finishLiveTurnAfterPlayback();
+                    if (spokenRemainder && !liveExactSpeechRetryRequested) {
+                        liveExactSpeechRetryRequested = true;
+                        liveToolSpokenTranscript = '';
+                        const audioWaitMs = liveAudioContext
+                            ? Math.max(0, (liveNextPlaybackTime - liveAudioContext.currentTime) * 1000)
+                            : 0;
+                        const originalUserTranscript = liveCurrentUserTranscript;
+                        liveTurnPlaybackTimer = setTimeout(() => {
+                            if (!liveSessionActive) return;
+                            if (requestLiveAssistantSpeech(spokenRemainder)) {
+                                liveCurrentUserTranscript = originalUserTranscript;
+                                liveCurrentAssistantTranscript = exactReply;
+                                const bubble = document.getElementById('robotSpeechText');
+                                if (bubble) renderLiveTranscriptBubble(originalUserTranscript, 'Bạn vừa nói:', exactReply);
+                                return;
+                            }
+                            liveExpectedExactReply = exactReply;
+                            liveCurrentAssistantTranscript = exactReply;
+                            setRobotPose('thinking', 'Đang kết nối lại giọng Live...');
+                            liveMicMuted = true;
+                        }, Math.min(15000, audioWaitMs + 160));
+                    } else {
+                        finishLiveTurnAfterPlayback();
+                    }
                 } else if (!liveExactSpeechRetryRequested && requestLiveAssistantSpeech(exactReply)) {
                     // Chỉ thử lại bằng Gemini Live; giữ pending cho tới khi thật sự nhận được audio.
                     liveExactSpeechRetryRequested = true;
@@ -3614,7 +3727,7 @@
         // Nếu khách đang nêu yêu cầu thay đổi, không coi chữ "ok" ở đầu câu là xác nhận đơn.
         if (/\b(them|doi|sua|bo mon|xoa|nhung|chua|khong phai)\b/.test(text)) return null;
 
-        const affirmative = /^(?:(?:da|em|minh|toi)\s+)*(?:ok(?:ay)?|okay|oke|o ke(?: roi| em)?|o k(?:e)?|duoc(?: roi)?|dung(?: roi)?|chot(?: don)?|xac nhan(?: don)?|dong y|gui(?: di| don| luon| xuong quay)?|chuan(?: roi)?|chinh xac|vang|u|uh)(?:\s+(?:nhe|nha|a|luon|di|roi|do|em))?$/;
+        const affirmative = /^(?:(?:da|em|anh chi|minh|toi)\s+)*(?:(?:ok(?:ay)?|okay|oke|o ke|o k)(?:\s+(?:roi|nhe|nha))?\s+)?(?:duoc(?: roi)?|dung(?: roi)?|chot(?: don)?|xac nhan(?: don)?|dong y|gui(?: di| don| luon| xuong quay)?|chuan(?: roi)?|chinh xac|vang|u|uh)(?:\s+(?:nhe|nha|a|luon|di|roi|do|em))?$|^(?:(?:da|em|minh|toi)\s+)*(?:ok(?:ay)?|okay|oke|o ke|o k)(?:\s+(?:roi|chot(?: don)?|xac nhan(?: don)?|dong y))?$/;
         return affirmative.test(text) ? 'confirm' : null;
     }
 
@@ -3889,6 +4002,9 @@
         liveMicMuted = true;
         liveDeferredCaptureEnabled = true;
         liveAudioChunkReceivedForTurn = false;
+        // Transcript phát âm phải bắt đầu lại ở từng lượt; nếu giữ transcript cũ,
+        // bộ đối chiếu có thể tưởng rằng hóa đơn dài đã được đọc đủ dù thực tế mới đọc vài món.
+        liveToolSpokenTranscript = '';
         // Không để câu trả lời suy đoán trước khi chạy công cụ tiếp tục phát.
         // Sau toolResponse chỉ phát một câu xác nhận dựa trên kết quả backend.
         clearTimeout(liveTurnPlaybackTimer);
@@ -3965,7 +4081,7 @@
                 effectiveArgs.ten_mon = explicitReplacement.source;
                 effectiveArgs.ten_mon_moi = explicitReplacement.target;
             }
-            setRobotPose('thinking', getLiveToolStatus(effectiveToolName, liveCurrentUserTranscript));
+            setRobotPose('thinking', getLiveToolStatus(effectiveToolName, liveCurrentUserTranscript, effectiveArgs));
             if (effectiveToolName === 'tra_cuu_thuc_don' || effectiveToolName === 'goi_y_mon') {
                 liveMenuToolCallInProgress = true;
             }
@@ -4068,9 +4184,10 @@
                 liveDeterministicReplyPending = finalToolReply || '';
                 liveMicMuted = true;
                 liveOutputActive = true;
-                setRobotPose('speaking', 'Bé Phin AI đang trả lời bằng giọng Live...');
+                setRobotPose('speaking', 'Bé Phin đang trả lời...');
                 liveSocket.send(JSON.stringify({ toolResponse: { functionResponses } }));
-                armLiveFollowupWatchdog(9000);
+                const replyWatchdogMs = Math.max(12000, Math.min(30000, (finalToolReply || '').length * 85));
+                armLiveFollowupWatchdog(replyWatchdogMs);
             } else if (functionResponses.length) {
                 throw new Error('WebSocket Gemini Live đã đóng trước khi gửi kết quả công cụ.');
             }
@@ -4966,7 +5083,8 @@
 
             const itemsHtml = items.map(it => {
                 const sz = it.size ? ` - Size ${escapeRobotHtml(it.size)}` : '';
-                const nt = it.ghiChu ? `<div class="small text-muted">${escapeRobotHtml(it.ghiChu)}</div>` : '';
+                const cleanNote = String(it.ghiChu || '').replace(/^\s*Size\s*[SML]\s*,?\s*/i, '').trim();
+                const nt = cleanNote ? `<div class="small text-muted">${escapeRobotHtml(cleanNote)}</div>` : '';
                 return `
                     <div class="py-1 border-bottom" style="border-color: #F3E9DF !important;">
                         <div class="fw-semibold">${Number(it.soLuong || 1)} x ${escapeRobotHtml(it.tenSanPham)}${sz}</div>
@@ -5419,7 +5537,7 @@
         listDiv.innerHTML = data.items.map(i => `
             <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
                 <div>
-                    <div class="fw-bold small" style="color: var(--espresso-dark);">${escapeRobotHtml(i.tenSanPham)} x${Number(i.soLuong || 0)}</div>
+                    <div class="fw-bold small" style="color: var(--espresso-dark);">${escapeRobotHtml(i.tenSanPham)}${i.size ? ` - Size ${escapeRobotHtml(i.size)}` : ''} x${Number(i.soLuong || 0)}</div>
                     <small class="text-muted" style="font-size: 0.72rem;">${escapeRobotHtml(i.ghiChu || '')}</small>
                 </div>
                 <div class="text-end">
