@@ -1055,202 +1055,296 @@
 }
 
 /* ===== NÂNG CẤP GIAO DIỆN BÉ PHIN AI (HOÀN CHỈNH + HIỆU ỨNG SÓNG ÂM) ===== */
+/* ===== FIX GIAO DIỆN BÉ PHIN AI ===== */
+
+/* 1. Khung màn hình */
 #screen-robot.active {
     display: flex !important;
     flex-direction: column;
     height: 100dvh;
     max-height: 100dvh;
+    min-height: 0;
     overflow: hidden;
-    padding-bottom: 0 !important;
-    /* Nền kem ấm ở trên/dưới, dải nâu espresso ở giữa */
-   background:
-    radial-gradient(
-        120% 42% at 50% 56%,
-        rgba(91, 56, 35, 0.98) 0%,
-        rgba(62, 36, 21, 0.96) 58%,
-        rgba(49, 27, 15, 0) 100%
-    ),
-    linear-gradient(
+    padding: 0 !important;
+    background: linear-gradient(
         180deg,
-        #FBF3E8 0%,
-        #F6E9D8 34%,
-        #3E2415 34%,
-        #3E2415 80%,
-        #F6E9D8 80%,
-        #FBF3E8 100%
+        #FBF5EC 0%,
+        #F5EBDD 100%
     ) !important;
 }
 
-.robot-top-fixed {
+/* 2. Header */
+#screen-robot .robot-top-fixed {
     flex: 0 0 auto;
+    min-height: 0;
     z-index: 5;
 }
 
-/* Header trong suốt, chữ nâu đậm trên nền kem */
 #screen-robot .app-topbar {
+    padding: 10px 16px 8px !important;
     background: transparent !important;
-    border-bottom: none !important;
-    padding: 12px 16px 6px !important;
+    border: none !important;
 }
+
 #screen-robot .app-topbar .btn-back-circle {
     background: #FFFFFF !important;
     border: 1px solid #EADBC9 !important;
-    box-shadow: 0 4px 10px rgba(58, 36, 23, 0.08) !important;
+    box-shadow: 0 3px 10px rgba(58, 36, 23, 0.08);
 }
+
 #screen-robot .app-topbar .badge {
     background: #E8F4E2 !important;
     color: #2D5A22 !important;
-    border: 1px solid #CBE2BF;
+    border: 1px solid #CBE2BF !important;
     font-weight: 700;
-    padding: 6px 12px;
 }
 
-/* Gỡ khung hộp nâu cũ để robot nổi tự do trên nền */
+/* 3. Khung robot */
 #screen-robot .robot-interactive-stage {
-    background: transparent !important;
-    box-shadow: none !important;
-    border-radius: 0 !important;
-    padding: 4px 14px 8px !important;
-    margin: 0 !important;
+    position: relative;
+    margin: 2px 14px 10px !important;
+    padding: 12px 12px 14px !important;
+    border-radius: 22px !important;
+    background: linear-gradient(
+        145deg,
+        #67472F 0%,
+        #50331F 55%,
+        #392316 100%
+    ) !important;
+    border: 1px solid rgba(217, 179, 132, 0.25);
+    box-shadow: 0 10px 24px rgba(58, 36, 23, 0.18) !important;
 }
 
-/* Bóng thoại trắng bo tròn mềm, nổi hẳn lên trên */
+/* 4. Bong bóng hội thoại */
 #screen-robot .speech-bubble {
     background: #FFFDF9 !important;
     color: #3A2417 !important;
     border: 1px solid #EADAC8 !important;
-    border-radius: 20px !important;
-    padding: 12px 15px !important;
-    font-size: 0.8rem !important;
-    line-height: 1.45 !important;
-    box-shadow: 0 10px 24px rgba(44, 26, 16, 0.14) !important;
+    border-radius: 17px !important;
+    padding: 11px 14px !important;
     margin-bottom: 10px !important;
+    font-size: 0.79rem !important;
+    line-height: 1.42 !important;
+    text-align: left;
+    box-shadow: 0 5px 14px rgba(0, 0, 0, 0.10) !important;
+    max-height: 145px;
+    overflow-y: auto;
+    scrollbar-width: none;
 }
+
+#screen-robot .speech-bubble::-webkit-scrollbar {
+    display: none;
+}
+
 #screen-robot .speech-bubble::after {
     border-color: #FFFDF9 transparent transparent !important;
 }
 
-/* Khu vực chạm robot + sóng âm lan ra khi nghe */
+/* 5. Robot và hiệu ứng sóng âm */
 #screen-robot .robot-touch-zone {
     position: relative;
-    padding: 4px 14px !important;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 0 !important;
+    width: 100%;
 }
+
 #screen-robot .robot-touch-zone svg {
     position: relative;
     z-index: 2;
-    width: 146px !important;
+    width: 122px !important;
     height: auto !important;
-    filter: drop-shadow(0 12px 18px rgba(0, 0, 0, 0.25));
+    filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.25));
 }
 
 #screen-robot .sound-ripple {
     position: absolute;
     top: 46%;
     left: 50%;
-    width: 148px !important;
-    height: 148px !important;
+    width: 130px !important;
+    height: 130px !important;
     border-radius: 50%;
-    border: 2.5px solid rgba(92, 225, 230, 0.85) !important;
-    box-shadow: 0 0 18px rgba(92, 225, 230, 0.45);
-    transform: translate(-50%, -50%) scale(0.82);
+    border: 2px solid rgba(92, 225, 230, 0.8) !important;
+    box-shadow: 0 0 16px rgba(92, 225, 230, 0.35);
+    transform: translate(-50%, -50%) scale(0.8);
     opacity: 0;
     pointer-events: none;
     z-index: 0;
 }
+
 #screen-robot .robot-touch-zone.state-listening .sound-ripple {
     animation: rippleWaveCentered 1.5s infinite ease-out !important;
 }
+
 #screen-robot .robot-touch-zone.state-listening .sound-ripple.delay-1 {
     animation-delay: 0.55s !important;
 }
+
 @@keyframes rippleWaveCentered {
     0% {
-        transform: translate(-50%, -50%) scale(0.82);
-        opacity: 0.9;
+        transform: translate(-50%, -50%) scale(0.8);
+        opacity: 0.85;
     }
+
     100% {
-        transform: translate(-50%, -50%) scale(1.42);
+        transform: translate(-50%, -50%) scale(1.45);
         opacity: 0;
     }
 }
 
-/* Cột sóng equalizer ngay dưới chân robot */
+/* 6. Sóng âm dưới robot */
 #screen-robot .voice-equalizer {
+    height: 16px;
+    margin-top: 0 !important;
     position: relative;
     z-index: 2;
-    margin-top: 2px;
 }
 
-/* Nút trạng thái viên thuốc nâu trầm */
+/* 7. Trạng thái nghe */
 #screen-robot .robot-status-pill {
-    background: rgba(54, 32, 19, 0.88) !important;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 4px !important;
+    padding: 5px 14px !important;
+    border-radius: 30px !important;
+    background: rgba(40, 25, 16, 0.8) !important;
     color: #FFF5E6 !important;
-    border: 1px solid rgba(217, 179, 132, 0.55) !important;
-    border-radius: 999px !important;
-    padding: 6px 16px !important;
-    font-size: 0.76rem !important;
-    font-weight: 600 !important;
-    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.22);
-    margin-top: 6px !important;
-    position: relative;
-    z-index: 2;
+    border: 1px solid rgba(217, 179, 132, 0.5) !important;
+    font-size: 0.72rem !important;
+    box-shadow: none !important;
 }
 
-/* Khu vực cuộn độc lập ở giữa (Đơn chờ xác nhận / món gợi ý) */
-.robot-scroll-area {
-    flex: 1 1 auto;
+/* 8. Khu vực đơn hàng */
+#screen-robot .robot-scroll-area {
+    flex: 1 1 0;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px 14px 12px !important;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
-    padding: 4px 0 10px;
     scrollbar-width: none;
 }
-.robot-scroll-area::-webkit-scrollbar {
+
+#screen-robot .robot-scroll-area::-webkit-scrollbar {
     display: none;
 }
 
+#screen-robot #robotSuggestedBox.px-3 {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+}
+
+/* Không tạo thêm thanh cuộn bên ngoài thẻ đơn */
+#robotSuggestedBox.has-pending-order,
+#robotSuggestedBox.has-suggestions {
+    max-height: none !important;
+    overflow: visible !important;
+    padding-bottom: 10px !important;
+}
+
+/* Thẻ đơn chờ xác nhận */
 #robotSuggestedBox > div {
     background: #FFFDF9 !important;
     border: 1px solid #EADAC8 !important;
-    border-radius: 20px !important;
-    box-shadow: 0 10px 24px rgba(44, 26, 16, 0.16) !important;
+    border-radius: 18px !important;
+    box-shadow: 0 5px 16px rgba(58, 36, 23, 0.09) !important;
 }
 
-/* Thanh nhập tin nhắn pill trắng + nút gửi tròn nâu đậm cố định phía dưới */
-.robot-bottom-fixed {
-    flex: 0 0 auto;
-    background: #F6E9D8 !important;
-    padding: 10px 14px 82px !important;
-    border-top: none !important;
-    z-index: 10;
+.robot-pending-order-card {
+    height: min(34vh, 285px) !important;
+    max-height: min(34vh, 285px) !important;
+    min-height: 160px !important;
+    border-radius: 18px;
+    overflow: hidden;
 }
-.robot-bottom-fixed .input-group {
+
+/* Chỉ cuộn danh sách món bên trong */
+.robot-order-items-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto !important;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+}
+
+.robot-order-items-list::-webkit-scrollbar {
+    display: none;
+}
+
+/* 9. Thanh nhập tin nhắn */
+#screen-robot .robot-bottom-fixed {
+    flex: 0 0 auto;
+    padding: 10px 14px 82px !important;
+    background: #F7EEE3 !important;
+    border-top: 1px solid #EADBC9 !important;
+    box-shadow: 0 -5px 16px rgba(58, 36, 23, 0.05);
+    z-index: 20;
+}
+
+#screen-robot .robot-bottom-fixed .input-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 !important;
     background: transparent !important;
     border: none !important;
     box-shadow: none !important;
-    padding: 0 !important;
-    gap: 8px;
-    align-items: center;
 }
-.robot-bottom-fixed #robotChatInput {
+
+#screen-robot #robotChatInput {
+    min-width: 0;
+    height: 46px;
+    padding: 10px 17px !important;
+    border-radius: 30px !important;
     background: #FFFFFF !important;
     border: 1px solid #E8D9C7 !important;
-    border-radius: 999px !important;
-    padding: 11px 18px !important;
+    box-shadow: 0 3px 10px rgba(58, 36, 23, 0.06) !important;
     font-size: 0.85rem !important;
-    box-shadow: 0 6px 16px rgba(44, 26, 16, 0.08) !important;
 }
-.robot-bottom-fixed .btn {
-    width: 44px !important;
-    height: 44px !important;
-    border-radius: 50% !important;
+
+#screen-robot .robot-bottom-fixed .btn {
+    width: 46px !important;
+    height: 46px !important;
+    flex: 0 0 46px;
     padding: 0 !important;
     display: flex !important;
     align-items: center;
     justify-content: center;
-    background: linear-gradient(180deg, #6A4329 0%, #3B2314 100%) !important;
-    box-shadow: 0 6px 14px rgba(44, 26, 16, 0.24) !important;
+    border-radius: 50% !important;
+    background: linear-gradient(
+        145deg,
+        #70472B,
+        #3B2314
+    ) !important;
+    box-shadow: 0 4px 12px rgba(58, 36, 23, 0.2) !important;
+}
+
+/* 10. Màn hình thấp */
+@@media (max-height: 760px) {
+    #screen-robot .robot-interactive-stage {
+        padding: 8px 10px !important;
+    }
+
+    #screen-robot .robot-touch-zone svg {
+        width: 105px !important;
+    }
+
+    #screen-robot .speech-bubble {
+        max-height: 110px;
+        padding: 8px 11px !important;
+        font-size: 0.75rem !important;
+    }
+
+    #screen-robot .sound-ripple {
+        width: 112px !important;
+        height: 112px !important;
+    }
 }
 </style>
 </head>
