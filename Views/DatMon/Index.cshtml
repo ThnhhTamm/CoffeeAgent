@@ -1336,7 +1336,6 @@
 
 </div>
 
-<audio id="robotAudioPlayer" playsinline preload="auto" style="display:none;"></audio>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
 <script>
@@ -1344,7 +1343,6 @@
     const maBanHienTai = @ban.MaBan;
     const tenBanHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(ban.TenBan ?? "Bàn"));
     const qrTokenHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize((string?)(ViewBag.QrToken ?? "")));
-    const robotSpeakEndpoint = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Url.Action("Speak", "DatMon") ?? "/DatMon/Speak"));
     try { sessionStorage.setItem('coffeehub_qr_token_' + maBanHienTai, qrTokenHienTai); } catch (e) {}
 
     const isIOSDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
@@ -1411,9 +1409,9 @@
             // Chỉ mở Gemini Live khi khách chạm robot. Cách này tránh tạo session
             // nền tiêu hao quota và bảo đảm AudioContext được mở từ thao tác chạm.
             if (liveQuotaBlocked) {
-                setRobotPose('idle', 'Chạm để dùng micro dự phòng');
+                setRobotPose('idle', 'Gemini Live hết hạn mức');
                 document.getElementById('robotSpeechText').textContent =
-                    'Gemini Live đang hết hạn mức. Anh chị chạm vào Bé Phin để tiếp tục bằng micro dự phòng ạ.';
+                    'Gemini Live hiện đã hết hạn mức sử dụng. Bé Phin tạm thời chưa thể nghe hoặc trả lời bằng giọng nói. Anh chị vui lòng thử lại sau ạ.';
             } else {
                 setRobotPose('idle', 'Chạm vào Bé Phin AI để bắt đầu');
             }
@@ -1548,19 +1546,11 @@
         closeCustomizeSheet();
     }
 
-    const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-    let iosAudioUnlocked = false;
-    let speechUnlocked = false;
     let speechUnlockAudioContext = null;
-    let speechAbortResolvers = [];
-    let activeRobotAudioObjectUrl = null;
-    let activeRobotTtsRequestController = null;
     let robotSpeechGeneration = 0;
-    let lastRobotAudioBlob = null;
-    const robotTtsBlobCache = new Map();
 
     function primeiOSSpeech() {
-        // Gọi trực tiếp trong click/tap của khách để mở khóa audio trên iOS/Android.
+        // Mở khóa AudioContext bằng thao tác chạm của khách để Gemini Live phát âm thanh trên mobile.
         try {
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (AudioContextClass) {
@@ -1576,486 +1566,37 @@
                             source.buffer = buffer;
                             source.connect(speechUnlockAudioContext.destination);
                             source.start(0);
-                        } catch (e) {}
-                    }).catch(err => console.warn('[MOBILE AUDIO UNLOCK]', err));
+                        } catch {}
+                    }).catch(err => console.warn('[LIVE AUDIO UNLOCK]', err));
                 }
-                // Nếu Live context đã tồn tại nhưng bị mobile browser suspend/interrupted,
-                // thao tác chạm lần này sẽ thử resume lại ngay.
                 if (typeof liveAudioContext !== 'undefined' && liveAudioContext &&
                     liveAudioContext.state !== 'running') {
-                    liveAudioContext.resume().catch(err => console.warn('[LIVE AUDIO UNLOCK]', err));
+                    liveAudioContext.resume().catch(err => console.warn('[LIVE AUDIO RESUME]', err));
                 }
-            }
-
-            const player = document.getElementById('robotAudioPlayer');
-            if (player && !iosAudioUnlocked) {
-                player.src = SILENT_WAV_DATA_URI;
-                player.volume = 1.0;
-                const p = player.play();
-                if (p && typeof p.then === 'function') {
-                    p.then(() => {
-                        player.pause();
-                        player.currentTime = 0;
-                        iosAudioUnlocked = true;
-                    }).catch(err => console.warn('[HTML AUDIO UNLOCK]', err));
-                }
-            }
-
-            if ('speechSynthesis' in window) {
-                const synth = window.speechSynthesis;
-                synth.getVoices();
-                if (!speechUnlocked) {
-                    synth.cancel();
-                    const silentUtter = new SpeechSynthesisUtterance(' ');
-                    silentUtter.lang = 'vi-VN';
-                    silentUtter.volume = 0.01;
-                    silentUtter.rate = 2;
-                    synth.speak(silentUtter);
-                    speechUnlocked = true;
-                }
-                if (synth.paused) synth.resume();
             }
         } catch (e) {
-            console.warn('[MOBILE AUDIO PRIME]', e);
+            console.warn('[LIVE AUDIO PRIME]', e);
         }
-    }
-
-    async function fetchServerRobotTtsBlob(rawText, expectedGeneration = robotSpeechGeneration) {
-        const text = String(rawText || '').trim();
-        if (!text || text.length > 1400 || expectedGeneration !== robotSpeechGeneration) return null;
-        const key = text.toLocaleLowerCase('vi-VN');
-        if (robotTtsBlobCache.has(key)) return expectedGeneration === robotSpeechGeneration ? robotTtsBlobCache.get(key) : null;
-
-        const controller = new AbortController();
-        activeRobotTtsRequestController = controller;
-        const timer = setTimeout(() => controller.abort(), 26000);
-        try {
-            const response = await fetch(robotSpeakEndpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, text }),
-                cache: 'no-store',
-                signal: controller.signal
-            });
-            if (expectedGeneration !== robotSpeechGeneration) return null;
-            if (!response.ok) {
-                const detail = await response.text().catch(() => '');
-                console.warn('[SERVER TTS]', response.status, detail.slice(0, 250));
-                return null;
-            }
-            const blob = await response.blob();
-            if (expectedGeneration !== robotSpeechGeneration) return null;
-            if (!blob || blob.size < 1000 || !String(blob.type || '').toLowerCase().startsWith('audio/')) {
-                console.warn('[SERVER TTS] Phản hồi audio không hợp lệ.', blob?.type, blob?.size);
-                return null;
-            }
-            robotTtsBlobCache.set(key, blob);
-            while (robotTtsBlobCache.size > 25) robotTtsBlobCache.delete(robotTtsBlobCache.keys().next().value);
-            return blob;
-        } catch (error) {
-            console.warn('[SERVER TTS ERROR]', error?.name || error);
-            return null;
-        } finally {
-            clearTimeout(timer);
-            if (activeRobotTtsRequestController === controller) activeRobotTtsRequestController = null;
-        }
-    }
-
-    function showRobotAudioRetryButton(blob, expectedGeneration = robotSpeechGeneration) {
-        const bubble = document.getElementById('robotSpeechText');
-        if (!bubble || !blob) return;
-        bubble.querySelector('.robot-audio-retry-button')?.remove();
-        lastRobotAudioBlob = blob;
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'btn btn-sm rounded-pill mt-2 robot-audio-retry-button';
-        button.style.cssText = 'background:#F5E4D2;color:#4B2E1B;border:1px solid #D8B48C;font-weight:700;';
-        button.textContent = '▶ Chạm để nghe Bé Phin đọc';
-        button.addEventListener('click', async () => {
-            primeiOSSpeech();
-            button.disabled = true;
-            button.textContent = 'Đang phát...';
-            const shouldResumeLiveMic = Boolean(liveSessionActive && liveMicEnabled);
-            if (shouldResumeLiveMic) liveMicMuted = true;
-            setRobotPose('speaking', 'Đang phát giọng Bé Phin...');
-            const ok = await playAudioBlobAsync(blob, expectedGeneration);
-            if (ok) button.remove();
-            else { button.disabled = false; button.textContent = '▶ Chạm để nghe lại'; }
-            if (shouldResumeLiveMic) {
-                liveMicMuted = !liveMicEnabled;
-                setRobotPose('listening', 'Đang nghe trực tiếp...');
-            }
-        });
-        bubble.appendChild(button);
-    }
-
-    function playAudioBlobAsync(blob, expectedGeneration = robotSpeechGeneration) {
-        return new Promise(resolve => {
-            if (!blob || expectedGeneration !== robotSpeechGeneration) { resolve(false); return; }
-            const player = document.getElementById('robotAudioPlayer') || new Audio();
-            let settled = false;
-            let objectUrl = null;
-            let abortHandler = null;
-            const cleanup = () => {
-                player.onended = null;
-                player.onerror = null;
-                if (abortHandler) {
-                    const index = speechAbortResolvers.indexOf(abortHandler);
-                    if (index >= 0) speechAbortResolvers.splice(index, 1);
-                }
-                if (objectUrl) {
-                    try { URL.revokeObjectURL(objectUrl); } catch {}
-                    if (activeRobotAudioObjectUrl === objectUrl) activeRobotAudioObjectUrl = null;
-                }
-            };
-            const finish = ok => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                resolve(Boolean(ok));
-            };
-            abortHandler = () => finish(false);
-            speechAbortResolvers.push(abortHandler);
-            objectUrl = URL.createObjectURL(blob);
-            activeRobotAudioObjectUrl = objectUrl;
-            player.pause();
-            try { player.currentTime = 0; } catch {}
-            player.src = objectUrl;
-            player.volume = 1;
-            player.preload = 'auto';
-            player.setAttribute('playsinline', '');
-            player.setAttribute('webkit-playsinline', '');
-            player.onended = () => finish(true);
-            player.onerror = () => finish(false);
-            let playPromise;
-            try { playPromise = player.play(); }
-            catch (error) { console.warn('[SERVER AUDIO PLAY]', error); finish(false); return; }
-            if (playPromise && typeof playPromise.then === 'function') {
-                playPromise.catch(error => {
-                    console.warn('[SERVER AUDIO AUTOPLAY BLOCKED]', error?.name || error);
-                    finish(false);
-                });
-            }
-        });
-    }
-
-    async function speakWithServerRobotVoice(rawText, expectedGeneration = robotSpeechGeneration) {
-        const blob = await fetchServerRobotTtsBlob(rawText, expectedGeneration);
-        if (!blob || expectedGeneration !== robotSpeechGeneration) return { available: false, played: false, stale: true };
-        const played = await playAudioBlobAsync(blob, expectedGeneration);
-        if (!played && expectedGeneration === robotSpeechGeneration) showRobotAudioRetryButton(blob, expectedGeneration);
-        return { available: true, played, stale: expectedGeneration !== robotSpeechGeneration };
-    }
-
-    function playWavBase64Async(base64) {
-        return new Promise((resolve) => {
-            if (!base64) {
-                resolve(false);
-                return;
-            }
-            const player = document.getElementById('robotAudioPlayer') || new Audio();
-            const mime = base64.startsWith('UklGR') ? 'audio/wav' : 'audio/mpeg';
-            let finished = false;
-
-            const done = (ok) => {
-                if (finished) return;
-                finished = true;
-                player.onended = null;
-                player.onerror = null;
-                resolve(ok);
-            };
-
-            speechAbortResolvers.push(() => done(true));
-
-            player.onended = () => done(true);
-            player.onerror = () => done(false);
-            player.src = `data:${mime};base64,${base64}`;
-            player.volume = 1.0;
-
-            const playPromise = player.play();
-            if (playPromise && typeof playPromise.then === 'function') {
-                playPromise.catch(() => done(false));
-            }
-        });
-    }
-
-    function getBestVietnameseVoice() {
-        if (!('speechSynthesis' in window)) return null;
-        const voices = window.speechSynthesis.getVoices() || [];
-        const viVoices = voices.filter(v => (v.lang || '').toLowerCase().replace('_', '-').startsWith('vi'));
-        if (viVoices.length === 0) return null;
-
-        return (
-            viVoices.find(v => /hoaimy|natural|neural/i.test(v.name)) ||
-            viVoices.find(v => /linh|lan|mai|an/i.test(v.name)) ||
-            viVoices.find(v => !/google/i.test(v.name)) ||
-            viVoices[0]
-        );
-    }
-
-    if ('speechSynthesis' in window) {
-        window.speechSynthesis.onvoiceschanged = () => getBestVietnameseVoice();
-    }
-
-    function waitForVietnameseVoice(timeoutMs = 1200) {
-        if (!('speechSynthesis' in window)) return Promise.resolve(null);
-        const synth = window.speechSynthesis;
-        const current = getBestVietnameseVoice();
-        if (current) return Promise.resolve(current);
-        return new Promise(resolve => {
-            let finished = false;
-            const previousHandler = synth.onvoiceschanged;
-            const finish = () => {
-                if (finished) return;
-                finished = true;
-                clearTimeout(timer);
-                synth.onvoiceschanged = previousHandler || (() => getBestVietnameseVoice());
-                resolve(getBestVietnameseVoice());
-            };
-            const timer = setTimeout(finish, timeoutMs);
-            synth.onvoiceschanged = () => {
-                try { if (typeof previousHandler === 'function') previousHandler(); } catch (e) {}
-                finish();
-            };
-        });
-    }
-
-    function formatRobotSpeechText(text) {
-        let value = String(text || '').replace(/[*_#`~]/g, '');
-        // Đổi số tiền dạng 32.000đ / 1.250.000 đồng thành cách đọc tự nhiên.
-        value = value.replace(/\b(\d{1,3}(?:[.,]\d{3})+)\s*(?:đ|đồng|vnd|₫)(?![\p{L}\p{N}])/giu, (match, raw) => {
-            const amount = Number(String(raw).replace(/[.,]/g, ''));
-            if (!Number.isFinite(amount)) return match;
-            if (amount >= 1000000 && amount % 1000 === 0) {
-                const millions = Math.floor(amount / 1000000);
-                const thousands = Math.floor((amount % 1000000) / 1000);
-                return thousands > 0 ? `${millions} triệu ${thousands} nghìn đồng` : `${millions} triệu đồng`;
-            }
-            if (amount >= 1000 && amount % 1000 === 0) return `${amount / 1000} nghìn đồng`;
-            return `${amount} đồng`;
-        });
-        value = value.replace(/\bsize\s*([SML])\b/gi, (_, size) => `cỡ ${String(size).toUpperCase()}`);
-        value = value.replace(/\bcỡ\s+S\b/gi, 'cỡ nhỏ')
-            .replace(/\bcỡ\s+M\b/gi, 'cỡ vừa')
-            .replace(/\bcỡ\s+L\b/gi, 'cỡ lớn');
-        value = value.replace(/\bx\s*(\d+)\b/gi, (_, quantity) => `${quantity} phần`);
-        value = value.replace(/\b(\d+)\s*x\s*(?=[\p{L}])/giu, '$1 phần ');
-        return value.replace(/\s+/g, ' ').trim();
-    }
-
-    function splitNaturalPhrases(text) {
-        const cleaned = formatRobotSpeechText(text);
-        if (!cleaned) return [];
-
-        // Tách câu dài thành các đoạn ngắn để trình duyệt không tự cắt audio.
-        const sentences = cleaned.match(/[^.!?]+[.!?]?/g) || [cleaned];
-        const chunks = [];
-        for (const sentence of sentences) {
-            let remaining = sentence.trim();
-            while (remaining.length > 260) {
-                const cut = Math.max(
-                    remaining.lastIndexOf(', ', 260),
-                    remaining.lastIndexOf('; ', 260),
-                    remaining.lastIndexOf('. ', 260),
-                    remaining.lastIndexOf(': ', 260)
-                );
-                if (cut < 100) break;
-                chunks.push(remaining.slice(0, cut).trim());
-                remaining = remaining.slice(cut).trim();
-            }
-            if (remaining) chunks.push(remaining);
-        }
-        return chunks;
     }
 
     function stopRobotSpeaking() {
+        // Âm thanh của Bé Phin chỉ do Gemini Live quản lý qua WebAudio.
+        // Hàm này giữ lại để tương thích các điểm gọi cũ, không dừng/phát TTS ngoài Live.
         robotSpeechGeneration++;
-        if (activeRobotTtsRequestController) {
-            try { activeRobotTtsRequestController.abort(); } catch {}
-            activeRobotTtsRequestController = null;
-        }
-        document.getElementById('robotSpeechText')?.querySelector('.robot-audio-retry-button')?.remove();
-        lastRobotAudioBlob = null;
-        try {
-            suppressExpectedSpeechInterruptUntil = Date.now() + 1200;
-            while (speechAbortResolvers.length > 0) {
-                const fn = speechAbortResolvers.pop();
-                if (typeof fn === 'function') fn();
-            }
-            if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-            const player = document.getElementById('robotAudioPlayer');
-            if (player) {
-                player.pause();
-                try { player.currentTime = 0; } catch {}
-            }
-            if (activeRobotAudioObjectUrl) {
-                try { URL.revokeObjectURL(activeRobotAudioObjectUrl); } catch {}
-                activeRobotAudioObjectUrl = null;
-            }
-        } catch (e) {}
         isRobotSpeaking = false;
     }
 
-    function speakWithWebSpeechAsync(phrases, voice, allowDuringLive = false) {
-        return new Promise((resolve) => {
-            // Chỉ cho phép Web Speech trong phiên Live ở những lượt phản hồi công cụ
-            // đã chủ động tắt audio Gemini để tránh hai nguồn giọng phát đồng thời.
-            if ((liveSessionActive || liveConnecting) && !allowDuringLive) { resolve(false); return; }
-            if (!('speechSynthesis' in window)) { resolve(false); return; }
-            const synth = window.speechSynthesis;
-            suppressExpectedSpeechInterruptUntil = Date.now() + 1200;
-            synth.cancel();
-            if (synth.paused) synth.resume();
-
-            let settled = false;
-            let index = 0;
-            let retryCount = 0;
-            let keepAliveTimer = null;
-            let phraseTimer = null;
-            let abortHandler = null;
-
-            const cleanup = () => {
-                if (keepAliveTimer) clearInterval(keepAliveTimer);
-                if (phraseTimer) clearTimeout(phraseTimer);
-                if (abortHandler) {
-                    const at = speechAbortResolvers.indexOf(abortHandler);
-                    if (at >= 0) speechAbortResolvers.splice(at, 1);
-                }
-            };
-            const finish = (completed) => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                resolve(Boolean(completed));
-            };
-            abortHandler = () => finish(false);
-            speechAbortResolvers.push(abortHandler);
-
-            // Một số trình duyệt di động tự pause utterance; chỉ resume khi thực sự bị pause.
-            keepAliveTimer = setInterval(() => {
-                if (!settled && synth.paused) synth.resume();
-            }, 900);
-
-            const next = () => {
-                if (settled) return;
-                if (index >= phrases.length) { finish(true); return; }
-
-                const utter = new SpeechSynthesisUtterance(phrases[index]);
-                utter.lang = 'vi-VN';
-                if (voice) utter.voice = voice;
-                utter.rate = 1.16;
-                utter.pitch = 1.06;
-                utter.volume = 1.0;
-
-                let utterSettled = false;
-                const completePhrase = (ok) => {
-                    if (utterSettled || settled) return;
-                    utterSettled = true;
-                    if (phraseTimer) clearTimeout(phraseTimer);
-                    phraseTimer = null;
-                    if (!ok) {
-                        console.warn('[TTS PHRASE FAILED]', index, retryCount);
-                        if (retryCount < 1) {
-                            retryCount++;
-                            // Xóa utterance lỗi còn treo trước khi thử phát lại đúng đoạn đó.
-                            suppressExpectedSpeechInterruptUntil = Date.now() + 1200;
-                            try { synth.cancel(); } catch {}
-                            if (synth.paused) synth.resume();
-                            setTimeout(next, 180);
-                            return;
-                        }
-                        finish(false);
-                        return;
-                    }
-                    index++;
-                    retryCount = 0;
-                    setTimeout(next, 45);
-                };
-
-                utter.onend = () => completePhrase(true);
-                utter.onerror = (event) => {
-                    const errorName = String(event && event.error || '');
-                    // Chrome thường phát callback 'interrupted' muộn sau synth.cancel()
-                    // do chuyển lượt nói; đây không phải lỗi âm thanh của câu hiện tại.
-                    if (errorName === 'interrupted' && Date.now() <= suppressExpectedSpeechInterruptUntil) {
-                        completePhrase(false);
-                        return;
-                    }
-                    // Không chuyển qua câu sau khi câu hiện tại bị lỗi, tránh mất phần giữa câu.
-                    console.warn('[TTS UTTERANCE ERROR]', errorName);
-                    completePhrase(false);
-                };
-
-                // Phòng trường hợp trình duyệt không phát onend/onerror trên một số thiết bị.
-                const estimatedMs = Math.max(5000, Math.min(30000, phrases[index].length * 180 + 4500));
-                phraseTimer = setTimeout(() => completePhrase(false), estimatedMs);
-                try { synth.speak(utter); }
-                catch (err) {
-                    console.warn('[TTS SPEAK ERROR]', err);
-                    completePhrase(false);
-                }
-            };
-            setTimeout(next, 30);
-        });
-    }
-
-    async function speakRobotWarmly(rawText, preloadedAudioBase64 = null, allowDuringLive = false) {
-        // Chuẩn hóa cả các nhánh gọi TTS trực tiếp, tránh đọc lặp lời mở đầu.
-        rawText = String(rawText || '').replace(/^\s*dạ(?=[\s,]|$)(?:\s*,?\s*dạ(?=[\s,]|$))+\s*,?\s*/iu, 'Dạ, ').trim();
-        // Khi Live đang hoạt động, Live là nguồn phát chính. Nếu Live mất audio,
-        // fallback được gọi riêng tại các nhánh kết thúc lượt, không chạy song song.
-        if (liveSessionActive && !allowDuringLive) return false;
-
-        const phrases = splitNaturalPhrases(rawText);
-        if (!phrases.length) return false;
-        stopRobotSpeaking();
-        const speechGeneration = robotSpeechGeneration;
-        lastRobotAudioBlob = null;
-        document.getElementById('robotSpeechText')?.querySelector('.robot-audio-retry-button')?.remove();
-        isRobotSpeaking = true;
-        let interrupted = false;
-        const markInterrupted = () => { interrupted = true; };
-        speechAbortResolvers.push(markInterrupted);
-        setRobotPose('speaking', 'Đang phát giọng Bé Phin...');
-
-        try {
-            let completed = false;
-            if (preloadedAudioBase64) completed = await playWavBase64Async(preloadedAudioBase64);
-
-            // Một voice được tạo phía server bằng Aoede dùng chung với Gemini Live.
-            // Điều này tránh phụ thuộc vào bộ giọng cài sẵn khác nhau trên từng thiết bị.
-            let serverResult = { available: false, played: false };
-            if (!completed && !interrupted) {
-                serverResult = await speakWithServerRobotVoice(rawText, speechGeneration);
-                completed = serverResult.played;
-            }
-
-            // Chỉ fallback sang giọng hệ thống khi dịch vụ server TTS thực sự không khả dụng.
-            // Nếu autoplay bị chặn, đã có nút chạm để phát lại; không phát giọng thứ hai chồng lên.
-            if (!completed && !interrupted && !serverResult.available) {
-                const selectedVoice = await waitForVietnameseVoice(900);
-                completed = await speakWithWebSpeechAsync(phrases, selectedVoice || getBestVietnameseVoice(), allowDuringLive);
-            }
-            if (!completed && !interrupted && serverResult.available) {
-                console.warn('[TTS] Trình duyệt chặn autoplay; khách có thể chạm nút nghe lại.');
-            }
-            if (!completed && !interrupted && !serverResult.available) {
-                console.warn('[TTS] Không có audio server hoặc browser voice khả dụng.');
-            }
-        } catch (error) {
-            console.warn('[TTS PLAYBACK ERROR]', error);
-            if (!interrupted && !lastRobotAudioBlob) {
-                try {
-                    const voice = await waitForVietnameseVoice(700);
-                    await speakWithWebSpeechAsync(phrases, voice || getBestVietnameseVoice(), allowDuringLive);
-                } catch {}
-            }
-        } finally {
-            isRobotSpeaking = false;
-            speechAbortResolvers = speechAbortResolvers.filter(fn => fn !== markInterrupted);
-            if (!interrupted) setRobotPose('idle');
+    async function speakRobotWarmly(rawText) {
+        // Tương thích các điểm gọi phản hồi cũ nhưng tuyệt đối không dùng TTS máy chủ/trình duyệt.
+        const reply = String(rawText || '').trim();
+        if (!reply) return false;
+        const bubble = document.getElementById('robotSpeechText');
+        if (bubble) bubble.textContent = reply;
+        if (liveSessionActive && liveSocket && liveSocket.readyState === WebSocket.OPEN) {
+            return requestLiveAssistantSpeech(reply);
         }
-        return interrupted;
+        setRobotPose('idle', 'Cần kết nối Gemini Live để phát giọng nói.');
+        return false;
     }
 
     let audioCtx = null;
@@ -2177,9 +1718,6 @@
     let liveTokenFetchPromise = null;
     let liveDeterministicReplyPending = '';
     let liveToolSpokenTranscript = '';
-    let liveImmediateToolTtsPromise = null;
-    let liveImmediateToolTtsStarted = false;
-    let liveImmediateToolTtsGeneration = 0;
     let liveExactSpeechRetryRequested = false;
     let liveExpectedExactReply = '';
     let liveSuppressModelAudioForToolResult = false;
@@ -2190,7 +1728,7 @@
     // Chỉ đệm câu nói tiếp theo khi tool/reconnect thật sự đang chạy; không đệm tiếng vọng ở cuối lượt.
     let liveDeferredCaptureEnabled = false;
     let liveAudioChunkReceivedForTurn = false;
-    let liveServerTtsFallbackInProgress = false;
+    let liveAudioUnavailableNoticeShown = false;
     let liveIgnoreModelAudioForCurrentReply = false;
     let liveDeferredPreRoll = [];
     let liveDeferredSpeechStarted = false;
@@ -2307,77 +1845,32 @@
         liveFollowupAwaitingResponse = false;
     }
 
-    async function fallbackLiveReplyToServerTts(rawReply, reason = 'Live audio unavailable') {
+    function showLiveAudioUnavailable(rawReply, reason = 'Gemini Live audio unavailable') {
         const reply = String(rawReply || '').trim();
-        if (!reply || liveServerTtsFallbackInProgress) return false;
-        liveServerTtsFallbackInProgress = true;
-        console.warn('[LIVE TTS FALLBACK]', reason);
-
-        // Chặn chunk Live đến muộn, tránh phát đè lên audio TTS tạo cùng giọng Aoede.
-        liveIgnoreModelAudioForCurrentReply = true;
-        liveAudioChunkReceivedForTurn = true;
-        liveDeterministicReplyPending = '';
-        liveExpectedExactReply = '';
-        liveOutputActive = false;
-        liveInputTurnActive = false;
-        liveMicMuted = true;
+        if (!reply) return;
+        console.warn('[GEMINI LIVE AUDIO UNAVAILABLE]', reason);
+        liveAudioUnavailableNoticeShown = true;
         clearLiveFollowupWatchdog();
         clearTimeout(liveTurnPlaybackTimer);
-        stopGeminiLivePlayback();
-        stopRobotSpeaking();
-        const fallbackSpeechGeneration = robotSpeechGeneration;
+        liveOutputActive = false;
+        liveInputTurnActive = false;
+        liveTurnToolHandled = false;
+        liveActionFallbackBusy = false;
+        liveAssistantFinalized = true;
+        liveExpectedExactReply = '';
+        liveDeterministicReplyPending = '';
+        liveMicMuted = !liveMicEnabled;
         liveCurrentAssistantTranscript = reply;
         const bubble = document.getElementById('robotSpeechText');
-        if (bubble) renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Anh chị vừa nói:', reply);
-        setRobotPose('speaking', 'Đang phát giọng Bé Phin...');
-
-        try {
-            const result = await speakWithServerRobotVoice(reply, fallbackSpeechGeneration);
-            if (!result.available) {
-                // Nếu Gemini TTS gặp lỗi/quota, chỉ dùng giọng trên thiết bị như phương án cuối.
-                // Đây là một nguồn thay thế, không phát đồng thời với Gemini Live.
-                const phrases = splitNaturalPhrases(reply);
-                if (phrases.length && 'speechSynthesis' in window) {
-                    const voice = await waitForVietnameseVoice(800);
-                    await speakWithWebSpeechAsync(phrases, voice || getBestVietnameseVoice(), true);
-                } else {
-                    const retryBubble = document.getElementById('robotSpeechText');
-                    if (retryBubble && !retryBubble.querySelector('.robot-audio-retry-button')) {
-                        const note = document.createElement('small');
-                        note.className = 'd-block mt-1';
-                        note.textContent = 'Giọng đọc hiện chưa khả dụng. Anh chị kiểm tra kết nối hoặc nhập tin nhắn để tiếp tục ạ.';
-                        retryBubble.appendChild(note);
-                    }
-                }
-            }
-            return result.played;
-        } catch (error) {
-            console.warn('[LIVE TTS FALLBACK ERROR]', error);
-            return false;
-        } finally {
-            if (fallbackSpeechGeneration !== robotSpeechGeneration) {
-                liveServerTtsFallbackInProgress = false;
-                return;
-            }
-            liveServerTtsFallbackInProgress = false;
-            liveOutputActive = false;
-            liveInputTurnActive = false;
-            liveTurnToolHandled = false;
-            liveAssistantFinalized = true;
-            liveExpectedExactReply = '';
-            liveDeterministicReplyPending = '';
-            liveMicMuted = !liveMicEnabled;
-            liveCurrentAssistantTranscript = '';
-            liveCurrentUserTranscript = '';
-            liveLastAssistantTextChunk = '';
-            liveLastUserTranscriptChunk = '';
-            if (liveSessionActive) {
-                setRobotPose(liveMicEnabled ? 'listening' : 'idle',
-                    liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
-            } else {
-                setRobotPose('idle');
-            }
+        if (bubble) {
+            renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Anh chị vừa nói:', reply);
+            const note = document.createElement('small');
+            note.className = 'd-block mt-1 text-muted';
+            note.textContent = 'Em chưa phát được âm thanh từ Gemini Live. Anh chị thử kết nối lại hoặc gửi lại yêu cầu giúp em ạ.';
+            bubble.appendChild(note);
         }
+        setRobotPose(liveSessionActive && liveMicEnabled ? 'listening' : 'idle',
+            liveSessionActive && liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Gemini Live chưa phát được âm thanh');
     }
 
     function armLiveFollowupWatchdog(timeoutMs = 15000) {
@@ -2411,35 +1904,6 @@
 
         clearLiveFollowupWatchdog();
 
-        // Nếu TTS cho kết quả backend đã được khởi chạy ngay, không phát lại lần hai khi watchdog chạy.
-        if (liveImmediateToolTtsStarted) {
-            const pendingSpeech = liveImmediateToolTtsPromise;
-            if (pendingSpeech) {
-                pendingSpeech.finally(() => {
-                    liveImmediateToolTtsPromise = null;
-                    liveImmediateToolTtsStarted = false;
-                    liveDeterministicReplyPending = '';
-                    liveSuppressModelAudioForToolResult = false;
-                    liveOutputActive = false;
-                    liveInputTurnActive = false;
-                    liveTurnToolHandled = false;
-                    liveAssistantFinalized = true;
-                    liveExpectedExactReply = '';
-                    liveCurrentUserTranscript = '';
-                    liveCurrentAssistantTranscript = '';
-                    liveLastUserTranscriptChunk = '';
-                    liveLastAssistantTextChunk = '';
-                    liveMicMuted = !liveMicEnabled;
-                    if (liveSessionActive) {
-                        if (livePendingScreenAction) livePendingScreenAction = null;
-                        setRobotPose(liveMicEnabled ? 'listening' : 'idle',
-                            liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
-                    }
-                });
-                return;
-            }
-        }
-
         // Nếu backend đã trả lời nhưng Live chưa phát audio, yêu cầu chính Live đọc lại một lần.
         if (liveDeterministicReplyPending) {
             const reply = liveDeterministicReplyPending;
@@ -2453,7 +1917,7 @@
             }
 
             if (livePendingScreenAction) livePendingScreenAction = null;
-            void fallbackLiveReplyToServerTts(reply, 'Gemini Live không phát audio sau lần thử lại');
+            void showLiveAudioUnavailable(reply, 'Gemini Live không phát audio sau lần thử lại');
             return;
         }
 
@@ -2510,43 +1974,23 @@
         return /quota|resource[_ -]?exhausted|rate[_ -]?limit|billing|exceeded your current/.test(value);
     }
 
-    function activateGeminiLiveQuotaFallback(reason = '', replyToSpeak = '') {
+    function handleGeminiLiveQuotaExceeded(reason = '') {
         if (liveQuotaBlocked) return;
         liveQuotaBlocked = true;
         liveQuotaMessage = String(reason || 'Gemini Live quota exceeded');
-        const pendingReply = String(
-            replyToSpeak || liveDeterministicReplyPending || liveExpectedExactReply || ''
-        ).trim();
-
-        console.warn('[GEMINI LIVE QUOTA] Switching to browser microphone and speech fallback.', liveQuotaMessage);
+        console.warn('[GEMINI LIVE QUOTA]', liveQuotaMessage);
         clearLiveFollowupWatchdog();
         clearTimeout(liveReconnectTimer);
         liveReconnectTimer = null;
         liveReconnectInProgress = false;
         liveReconnectAttempts = 0;
-        // Dừng session lỗi để không tạo vòng reconnect 1011 liên tục.
         stopGeminiLiveSession(false);
 
         const bubble = document.getElementById('robotSpeechText');
         if (bubble) {
-            bubble.textContent = pendingReply
-                ? pendingReply
-                : 'Gemini Live đã hết hạn mức API. Anh chị chạm vào Bé Phin để tiếp tục bằng micro dự phòng ạ.';
+            bubble.textContent = 'Gemini Live hiện đã hết hạn mức sử dụng. Bé Phin tạm thời chưa thể nghe hoặc trả lời bằng giọng nói. Anh chị vui lòng thử lại sau ạ.';
         }
-        setRobotPose('idle', 'Live hết hạn mức • chạm để tiếp tục');
-
-        // Nếu đang dở một câu xác nhận, vẫn cố đọc bằng giọng tiếng Việt có sẵn trên thiết bị.
-        // Đây chỉ là giọng dự phòng; giọng nữ Aoede chỉ có thể dùng lại khi Gemini Live có quota.
-        if (pendingReply) {
-            setTimeout(() => {
-                speakRobotWarmly(pendingReply, null, false).then(ok => {
-                    if (!ok) {
-                        setRobotPose('idle', 'Chạm để bật âm thanh');
-                        if (bubble) bubble.textContent = pendingReply + ' (Anh chị chạm lại để bật âm thanh ạ.)';
-                    }
-                }).catch(err => console.warn('[QUOTA SPEECH FALLBACK]', err));
-            }, 120);
-        }
+        setRobotPose('idle', 'Gemini Live hết hạn mức');
     }
 
     function queueGeminiLiveReconnect(reason = 'Gemini Live socket closed') {
@@ -2660,9 +2104,8 @@
             return;
         }
         if (liveConnecting) {
-            // Không hủy phiên đang kết nối khi khách chạm lần nữa; ghi nhận ý định bật mic.
             liveMicStartRequested = true;
-            setRobotPose('thinking', 'Đang hoàn tất kết nối, chờ một chút nhé...');
+            setRobotPose('thinking', 'Đang hoàn tất kết nối Gemini Live...');
             return;
         }
         if (liveSessionActive) {
@@ -2672,13 +2115,12 @@
                     setRobotPose('listening', 'Đang nghe trực tiếp...');
                     document.getElementById('robotSpeechText').textContent =
                         'Bé Phin AI đang nghe đây ạ. Anh chị có thể nói để gọi món hoặc nhập tin nhắn bên dưới.';
-                    return;
                 } catch (err) {
                     console.error('[GEMINI LIVE MIC ATTACH ERROR]', err);
                     document.getElementById('robotSpeechText').textContent =
                         'Dạ, em chưa bật được micro. Anh chị thử chạm lại và kiểm tra quyền micro ạ.';
-                    return;
                 }
+                return;
             }
             stopGeminiLiveSession(true);
             return;
@@ -2686,31 +2128,18 @@
 
         if (isRobotSpeaking) stopRobotSpeaking();
         if (isSendingVoice) return;
-
-        // Nếu phiên nhận diện cũ vẫn đang chạy (trường hợp Live không khả dụng),
-        // giữ nguyên hành vi dừng/gửi của luồng dự phòng.
-        if (activeSpeechRec || isStartingVoice || isListening) {
-            if (activeSpeechRec) {
-                resetSpeechRecState(false);
-                return;
-            }
-            if (isStartingVoice) {
-                isStartingVoice = false;
-                return;
-            }
-            await stopAndSendWav();
-            return;
-        }
-
         if (liveQuotaBlocked) {
-            setRobotPose('listening', 'Đang dùng micro dự phòng...');
-            await startVoiceRecognition(hasActivePendingOrder && Boolean(activePendingToken));
+            document.getElementById('robotSpeechText').textContent =
+                'Gemini Live hiện đã hết hạn mức sử dụng. Bé Phin tạm thời chưa thể nghe hoặc trả lời bằng giọng nói. Anh chị vui lòng thử lại sau ạ.';
+            setRobotPose('idle', 'Gemini Live hết hạn mức');
             return;
         }
 
         const started = await startGeminiLiveSession();
         if (!started) {
-            await startVoiceRecognition(hasActivePendingOrder && Boolean(activePendingToken));
+            document.getElementById('robotSpeechText').textContent =
+                'Bé Phin chưa kết nối được Gemini Live. Anh chị kiểm tra mạng và quyền truy cập micro rồi chạm lại giúp em nhé.';
+            setRobotPose('idle', 'Chưa kết nối được Gemini Live');
         }
     }
 
@@ -2730,7 +2159,7 @@
     async function startGeminiLiveSessionCore(enableMicrophone = true, isReconnect = false) {
         if (liveQuotaBlocked) {
             document.getElementById('robotSpeechText').textContent =
-                'Gemini Live đang hết hạn mức. Anh chị vẫn có thể chạm robot để dùng micro dự phòng hoặc nhập tin nhắn.';
+                'Gemini Live hiện đã hết hạn mức. Anh chị vui lòng thử lại sau ạ.';
             return false;
         }
         if (liveSessionActive && liveSocket && liveSocket.readyState === WebSocket.OPEN) return true;
@@ -2825,7 +2254,7 @@
                             const errorText = message.error.message || 'Gemini Live từ chối cấu hình phiên.';
                             reject(new Error(errorText));
                             if (isGeminiLiveQuotaError(message.error.code || message.error.status, errorText)) {
-                                activateGeminiLiveQuotaFallback(errorText);
+                                handleGeminiLiveQuotaExceeded(errorText);
                             }
                             return;
                         }
@@ -2863,7 +2292,7 @@
                             clearTimeout(setupTimer);
                             reject(new Error(`Gemini Live hết hạn mức (${event.code}): ${closeReason}`));
                         }
-                        activateGeminiLiveQuotaFallback(closeReason || `WebSocket ${event.code}`);
+                        handleGeminiLiveQuotaExceeded(closeReason || `WebSocket ${event.code}`);
                         return;
                     }
                     if (!settled) {
@@ -2946,7 +2375,7 @@
             if (isCurrentStart()) {
                 console.error('[GEMINI LIVE START ERROR]', err);
                 if (isGeminiLiveQuotaError(err?.code || err?.status, err?.message)) {
-                    activateGeminiLiveQuotaFallback(err?.message || 'Gemini Live quota exceeded');
+                    handleGeminiLiveQuotaExceeded(err?.message || 'Gemini Live quota exceeded');
                     return false;
                 }
                 if (isReconnect && liveMicEnabled) {
@@ -2963,7 +2392,7 @@
                 } else {
                     stopGeminiLiveSession(false);
                     document.getElementById('robotSpeechText').textContent =
-                        'Chưa kết nối được chế độ Live. Bé Phin sẽ thử dùng chế độ giọng nói dự phòng...';
+                        'Chưa kết nối được Gemini Live. Anh chị kiểm tra mạng và quyền truy cập micro rồi chạm lại Bé Phin nhé.';
                 }
             }
             return false;
@@ -2984,11 +2413,8 @@
             if (liveAudioContext && liveSessionActive && liveAudioContext.state !== 'running') {
                 liveAudioContext.resume().catch((err) => {
                     console.warn('[GEMINI LIVE AUDIO RESUME]', err);
-                    // Nếu mobile chặn tự resume, lần chạm robot tiếp theo sẽ mở lại audio.
+                    // Nếu mobile chặn tự resume, lần chạm robot tiếp theo sẽ mở lại audio Live.
                 });
-            }
-            if (speechUnlockAudioContext && speechUnlockAudioContext.state !== 'running') {
-                speechUnlockAudioContext.resume().catch(err => console.warn('[SPEECH AUDIO RESUME]', err));
             }
         };
 
@@ -3166,7 +2592,7 @@
         liveCurrentUserTranscript = '';
         liveCurrentAssistantTranscript = '';
         liveAudioChunkReceivedForTurn = false;
-        liveServerTtsFallbackInProgress = false;
+        liveAudioUnavailableNoticeShown = false;
         liveLastUserTranscriptChunk = '';
         liveLastAssistantTextChunk = '';
         liveExpectedExactReply = '';
@@ -3503,7 +2929,7 @@
             clearLiveFollowupWatchdog();
             console.error('[GEMINI LIVE SERVER ERROR]', message.error);
             if (isGeminiLiveQuotaError(message.error.code || message.error.status, message.error.message)) {
-                activateGeminiLiveQuotaFallback(message.error.message || 'Gemini Live quota exceeded');
+                handleGeminiLiveQuotaExceeded(message.error.message || 'Gemini Live quota exceeded');
                 return;
             }
             liveToolBusy = false;
@@ -3541,7 +2967,7 @@
                 liveCurrentUserTranscript = '';
                 liveCurrentAssistantTranscript = '';
                 liveAudioChunkReceivedForTurn = false;
-        liveServerTtsFallbackInProgress = false;
+        liveAudioUnavailableNoticeShown = false;
                 liveLastAssistantTextChunk = '';
                 liveLastUserTranscriptChunk = '';
                 liveExpectedExactReply = '';
@@ -3607,23 +3033,7 @@
             // và audio sau toolResponse sẽ được phát bằng chính giọng Live.
             flushPendingGeminiLiveAudio();
             scheduleGeminiLivePcmQueue(true);
-            if (liveImmediateToolTtsStarted && liveImmediateToolTtsPromise) {
-                // Đã phát ngay câu trả lời backend; chờ đúng lượt TTS này kết thúc,
-                // không phát lại audio do Gemini sinh sau toolResponse.
-                liveMenuToolCallInProgress = false;
-                liveSuppressModelAudioForToolResult = false;
-                liveTurnToolHandled = true;
-                const ttsPromise = liveImmediateToolTtsPromise;
-                await ttsPromise;
-                liveImmediateToolTtsPromise = null;
-                liveImmediateToolTtsStarted = false;
-                liveDeterministicReplyPending = '';
-                liveOutputActive = false;
-                liveLastAssistantTranscriptAt = Date.now() - 1500;
-                liveTurnCompleteAt = Date.now() - 1500;
-                finishLiveTurnAfterPlayback();
-                return;
-            }
+
 
             if (liveDeterministicReplyPending) {
                 const exactReply = liveDeterministicReplyPending;
@@ -3690,7 +3100,7 @@
                 } else {
                     const bubble = document.getElementById('robotSpeechText');
                     if (bubble) renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Anh chị vừa nói:', exactReply);
-                    void fallbackLiveReplyToServerTts(exactReply, 'Tool reply không có audio Live sau lần thử lại');
+                    void showLiveAudioUnavailable(exactReply, 'Tool reply không có audio Live sau lần thử lại');
                 }
                 return;
             }
@@ -3801,8 +3211,8 @@
         livePendingPcmQueueDuration = 0;
     }
 
-    // Tăng nhịp phát nhẹ cho giọng Gemini Live; không đổi nguồn giọng và không làm giọng quá gấp.
-    const LIVE_AUDIO_PLAYBACK_RATE = 1.08;
+    // Tăng nhịp phát đồng đều để giọng Bé Phin gần với tốc độ hội thoại trên màn hình.
+    const LIVE_AUDIO_PLAYBACK_RATE = 1.20;
 
     function scheduleGeminiLivePcmQueue(forceFlush = false) {
         if (!liveAudioContext || livePcmQueue.length === 0) return;
@@ -3879,7 +3289,7 @@
             const outputContextRunning = Boolean(liveAudioContext && liveAudioContext.state === 'running');
             if (!outputContextRunning && (livePcmQueue.length || liveAudioSources.size || livePcmQueueDuration > 0.005)) {
                 // Safari iOS có thể chuyển AudioContext sang interrupted khi đổi trạng thái màn hình.
-                // Không chờ vô hạn một hàng PCM mà thiết bị không thể phát; dùng cùng voice TTS dự phòng.
+                // Không chờ vô hạn một hàng PCM mà thiết bị không thể phát; thông báo lỗi audio Live.
                 stopGeminiLivePlayback();
             }
             const now = liveAudioContext ? liveAudioContext.currentTime : 0;
@@ -3921,8 +3331,8 @@
             }
 
             const liveAudioOutputUsable = Boolean(liveAudioContext && liveAudioContext.state === 'running');
-            if ((!liveAudioChunkReceivedForTurn || !liveAudioOutputUsable) && completedAssistantText && !liveServerTtsFallbackInProgress) {
-                void fallbackLiveReplyToServerTts(completedAssistantText, 'Lượt Live hoàn tất nhưng không có audio');
+            if ((!liveAudioChunkReceivedForTurn || !liveAudioOutputUsable) && completedAssistantText && !liveAudioUnavailableNoticeShown) {
+                void showLiveAudioUnavailable(completedAssistantText, 'Lượt Live hoàn tất nhưng không có audio');
                 return;
             }
 
@@ -4042,6 +3452,7 @@
         livePlaybackPrimed = false;
         livePlaybackStartedForTurn = false;
         liveAudioChunkReceivedForTurn = false;
+        liveAudioUnavailableNoticeShown = false;
         livePcmQueue = [];
         livePcmQueueDuration = 0;
         liveNextPlaybackTime = liveAudioContext ? liveAudioContext.currentTime : 0;
@@ -4128,7 +3539,7 @@
             liveExpectedExactReply = errorReply;
             liveExactSpeechRetryRequested = false;
             if (!requestLiveAssistantSpeech(errorReply)) {
-                // Không dùng giọng Google làm dự phòng khi Live chưa sẵn sàng.
+                // Không phát giọng thay thế khi Gemini Live chưa sẵn sàng.
                 setRobotPose('thinking', 'Đang kết nối lại giọng Live...');
             }
         } finally {
@@ -4297,6 +3708,7 @@
         liveMicMuted = true;
         liveDeferredCaptureEnabled = true;
         liveAudioChunkReceivedForTurn = false;
+        liveAudioUnavailableNoticeShown = false;
         // Transcript phát âm phải bắt đầu lại ở từng lượt; nếu giữ transcript cũ,
         // bộ đối chiếu có thể tưởng rằng hóa đơn dài đã được đọc đủ dù thực tế mới đọc vài món.
         liveToolSpokenTranscript = '';
@@ -4322,10 +3734,7 @@
         // Sau toolResponse, bỏ lượt nói tự do của Gemini; chỉ yêu cầu Live đọc đúng reply backend.
         liveIgnoreModelAudioForCurrentReply = true;
         liveDeterministicReplyPending = '';
-        liveImmediateToolTtsPromise = null;
-        liveImmediateToolTtsStarted = false;
         liveExactSpeechRetryRequested = false;
-        liveImmediateToolTtsStarted = false;
         const explicitServiceIntent = detectLiveServiceIntent(liveCurrentUserTranscript);
         const explicitOrderLookup = detectLiveOrderLookupIntent(liveCurrentUserTranscript);
         const explicitRecommendation = detectLiveRecommendationIntent(liveCurrentUserTranscript);
@@ -4463,8 +3872,6 @@
             liveCurrentAssistantTranscript = exactReply;
             liveLastAssistantTranscriptAt = Date.now();
             liveDeterministicReplyPending = exactReply;
-            liveImmediateToolTtsStarted = false;
-            liveImmediateToolTtsPromise = null;
             liveExactSpeechRetryRequested = false;
             const replyBubble = document.getElementById('robotSpeechText');
             if (replyBubble) {
@@ -4493,9 +3900,6 @@
             liveDeferredCaptureEnabled = false;
             // Không xóa câu backend đã trả: khi WebSocket được nối lại, Gemini Live sẽ đọc câu này.
             liveDeterministicReplyPending = finalToolReply || liveDeterministicReplyPending;
-            liveImmediateToolTtsGeneration++;
-            liveImmediateToolTtsPromise = null;
-            liveImmediateToolTtsStarted = false;
             stopRobotSpeaking();
             liveOutputActive = false;
             liveInputTurnActive = false;
@@ -4523,6 +3927,7 @@
         liveCurrentUserTranscript = value;
         liveCurrentAssistantTranscript = '';
         liveAudioChunkReceivedForTurn = false;
+        liveAudioUnavailableNoticeShown = false;
         liveExpectedExactReply = '';
         liveLastAssistantTextChunk = '';
         liveLastUserTranscriptChunk = '';
@@ -4567,9 +3972,6 @@
         clearDeferredFollowup();
         liveActionFallbackBusy = false;
         livePendingScreenAction = null;
-        liveImmediateToolTtsGeneration++;
-        liveImmediateToolTtsPromise = null;
-        liveImmediateToolTtsStarted = false;
         liveDeterministicReplyPending = '';
         liveExpectedExactReply = '';
         liveOutputActive = false;
@@ -4626,27 +4028,12 @@
         }
     }
 
-    async function startVoiceRecognition(isConfirmationFollowUp = false) {
-        if (isListening || isStartingVoice || isSendingVoice) return;
-
-        const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
-        if (location.protocol !== 'https:' && !isLocalhost) {
-            document.getElementById('robotSpeechText').textContent =
-                'Trình duyệt chỉ cho phép sử dụng micro trên HTTPS hoặc localhost.';
-            return;
-        }
-
-        stopRobotSpeaking();
-        setRobotPose('listening', 'Đang bật micro...');
-        document.getElementById('robotSpeechText').textContent = 'Bé Phin AI đang bật micro...';
-
-        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (SpeechRec && !window.__forceWavRecorder) {
-            const ok = await tryFastBrowserSpeechRec(SpeechRec, isConfirmationFollowUp);
-            if (ok) return;
-        }
-
-        await startAdaptiveWavRecorder(isConfirmationFollowUp);
+    async function startVoiceRecognition() {
+        // Chế độ Live-only: không bật SpeechRecognition hoặc WAV recorder của trình duyệt.
+        document.getElementById('robotSpeechText').textContent =
+            'Bé Phin chỉ nhận giọng nói qua Gemini Live. Anh chị chạm vào robot để kết nối lại nhé.';
+        setRobotPose('idle', 'Chạm để kết nối Gemini Live');
+        return false;
     }
 
     function tryFastBrowserSpeechRec(SpeechRec, isConfirmationFollowUp) {
@@ -5626,188 +5013,12 @@
         }
     }
 
-    async function sendAudioToRobot(wavBlob) {
-        lastInputWasVoice = true;
-        setRobotPose('thinking');
+    async function sendAudioToRobot() {
+        // Không gửi audio đến endpoint nhận diện/TTS cũ; giọng nói chỉ đi trực tiếp qua Gemini Live.
         document.getElementById('robotSpeechText').textContent =
-            'Dạ, em nghe rõ rồi ạ. Anh chị chờ em lên đơn.';
-
-        const formData = new FormData();
-        formData.append('audio', wavBlob, 'voice.wav');
-        formData.append('maBan', String(maBanHienTai));
-        formData.append('qrToken', qrTokenHienTai);
-
-        try {
-            const res = await fetch('/DatMon/TuVanRobotGiongNoi', {
-                method: 'POST',
-                body: formData
-            });
-
-            if (!res.ok) throw new Error('Máy chủ trả về HTTP ' + res.status);
-
-            const data = await res.json();
-            if (!data || typeof data.reply !== 'string') {
-                throw new Error('Phản hồi từ máy chủ không đúng định dạng.');
-            }
-
-            if (data.success === false && data.errorCode) {
-                console.error('[GEMINI VOICE DIAGNOSTIC]', {
-                    errorCode: data.errorCode,
-                    upstreamStatus: data.upstreamStatus || null,
-                    model: data.model || null,
-                    requestId: data.requestId || null
-                });
-            }
-
-            await handleRobotResponse(data);
-        } catch (err) {
-            console.error('[VOICE SEND ERROR]', err);
-            lastInputWasVoice = false;
-            setRobotPose('idle');
-            document.getElementById('robotSpeechText').textContent =
-                'Không gửi được âm thanh tới máy chủ. Anh chị kiểm tra kết nối mạng và thử lại ạ.';
-        }
-    }
-
-    function sendChatInput() {
-        primeiOSSpeech();
-        const input = document.getElementById('robotChatInput');
-        if (!input.value.trim()) return;
-        sendToRobot(input.value.trim(), false);
-        input.value = '';
-    }
-
-    async function ensureGeminiLiveForText() {
-        if (liveSessionActive && liveSocket && liveSocket.readyState === WebSocket.OPEN) {
-            try {
-                await prepareGeminiLiveAudio();
-                return true;
-            } catch (err) {
-                console.warn('[GEMINI LIVE AUDIO RESUME]', err);
-                return false;
-            }
-        }
-
-        if (liveConnecting) {
-            const startedAt = Date.now();
-            while (liveConnecting && !liveSessionActive && Date.now() - startedAt < 20000) {
-                await new Promise(resolve => setTimeout(resolve, 50));
-            }
-            return liveSessionActive && liveSocket && liveSocket.readyState === WebSocket.OPEN;
-        }
-
-        // Text chat also uses the Live audio-output session, but does not request microphone access.
-        return await startGeminiLiveSession(false);
-    }
-
-    function isChatOrderProgressLookup(text) {
-        const normalized = normalizeLiveIntentText(text);
-        const mentionsOrder = /\b(don hang|don cua|don minh|don toi|don ban|hoa don)\b/.test(normalized);
-        const asksProgress = /(tien do|trang thai|pha che|xong chua|toi dau|den dau|bao gio|khi nao|bao lau|the nao|kiem tra|tra cuu|xem|tim)/.test(normalized);
-        return mentionsOrder && asksProgress;
-    }
-
-    async function waitForLivePlaybackToFinish(maxWaitMs = 25000) {
-        const startedAt = Date.now();
-        while (Date.now() - startedAt < maxWaitMs) {
-            const queued = livePcmQueue.length > 0 || livePcmQueueDuration > 0.005;
-            const scheduled = liveAudioSources.size > 0 ||
-                (liveAudioContext && liveNextPlaybackTime > liveAudioContext.currentTime + 0.035);
-            if (!queued && !scheduled && !liveOutputActive) return true;
-            await new Promise(resolve => setTimeout(resolve, 60));
-        }
-        console.warn('[GEMINI LIVE PLAYBACK WAIT] Hết thời gian chờ audio hiện tại.');
+            'Bé Phin chỉ nhận giọng nói trực tiếp qua Gemini Live. Anh chị chạm robot để kết nối lại nhé.';
+        setRobotPose('idle', 'Chạm để kết nối Gemini Live');
         return false;
-    }
-
-    async function speakChatReplyWithLive(reply) {
-        const text = String(reply || '').trim();
-        if (!text) return false;
-        const ready = await ensureGeminiLiveForText();
-        if (ready) {
-            await waitForLivePlaybackToFinish();
-            if (requestLiveAssistantSpeech(text)) return true;
-        }
-        // Khi Live hết quota, vẫn thử giọng tiếng Việt của chính thiết bị (không gọi Google Translate TTS).
-        document.getElementById('robotSpeechText').textContent = text;
-        if (liveQuotaBlocked) {
-            const spoken = await speakRobotWarmly(text, null, false);
-            if (spoken || !('speechSynthesis' in window)) {
-                setRobotPose('idle', 'Đã trả lời bằng văn bản');
-            }
-            return spoken;
-        }
-        setRobotPose('idle', 'Đã hiển thị câu trả lời bằng văn bản; Gemini Live chưa sẵn sàng phát giọng.');
-        return false;
-    }
-
-    async function sendToRobot(text, fromVoice = false) {
-        primeiOSSpeech();
-        const value = String(text || '').trim();
-        if (!value) return;
-
-        stopRobotSpeaking();
-        lastInputWasVoice = fromVoice;
-        setRobotPose('thinking');
-        document.getElementById('robotSpeechText').innerHTML =
-            `<small class="text-muted d-block" style="font-size:0.72rem;">${fromVoice ? 'Anh chị vừa nói:' : 'Anh chị vừa nhắn:'} “${escapeRobotHtml(value)}”</small><span>Để em kiểm tra giúp anh chị ạ...</span>`;
-
-        try {
-            // Text chat hỏi tiến độ đơn đi thẳng vào endpoint có truy vấn DB, không
-            // cần chờ Gemini suy luận/chọn tool. Phần đọc kết quả vẫn dùng giọng Live.
-            if (!fromVoice && isChatOrderProgressLookup(value)) {
-                const fastResponse = await fetch('/DatMon/TuVanRobot', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, tinNhan: value })
-                });
-                const fastData = await fastResponse.json().catch(() => ({}));
-                if (!fastResponse.ok) throw new Error(fastData.reply || fastData.message || 'Chưa tra cứu được đơn hàng.');
-                // Chỉ cập nhật phần lời đáp, không gọi handleRobotResponse vì hàm đó
-                // có thể làm thay đổi trạng thái/thẻ đơn nháp đang chờ xác nhận.
-                document.getElementById('robotSpeechText').textContent =
-                    fastData.reply || fastData.message || 'Dạ, em đã kiểm tra đơn hàng cho anh chị ạ.';
-                await speakChatReplyWithLive(fastData.reply || fastData.message || 'Dạ, em đã kiểm tra đơn hàng cho anh chị ạ.');
-                return;
-            }
-
-            if (!fromVoice) {
-                const liveReady = await ensureGeminiLiveForText();
-                if (liveReady) {
-                    await waitForLivePlaybackToFinish();
-                    if (sendLiveTextMessage(value)) return;
-                }
-
-                // Nếu Live không kết nối được, vẫn trả lời bằng chữ nhưng tuyệt đối
-                // không phát giọng Google TTS trong chế độ chat.
-                const fallbackResponse = await fetch('/DatMon/TuVanRobot', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, tinNhan: value })
-                });
-                const fallbackData = await fallbackResponse.json().catch(() => ({}));
-                if (!fallbackResponse.ok) throw new Error(fallbackData.reply || fallbackData.message || 'Chưa gửi được tin nhắn.');
-                await handleRobotResponse(fallbackData, true);
-                setRobotPose('idle', 'Đã trả lời bằng văn bản. Gemini Live chưa kết nối được nên chưa phát giọng.');
-                return;
-            }
-
-            // Transcript từ luồng nhận diện dự phòng: vẫn ưu tiên gửi qua Live nếu phiên còn hoạt động.
-            if (liveSessionActive && sendLiveTextMessage(value)) return;
-            const res = await fetch('/DatMon/TuVanRobot', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, tinNhan: value })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.reply || data.message || 'Chưa gửi được yêu cầu.');
-            await handleRobotResponse(data);
-        } catch (err) {
-            console.error('[CHAT/ROBOT SEND ERROR]', err);
-            setRobotPose('idle');
-            document.getElementById('robotSpeechText').textContent =
-                'Dạ, hệ thống đang bận. Anh chị thử gửi lại tin nhắn giúp em ạ.';
-        }
     }
 
     function updateCartBadge() {

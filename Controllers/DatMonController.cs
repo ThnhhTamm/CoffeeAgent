@@ -24,6 +24,7 @@ namespace CoffeeAgent.Controllers
         private readonly IConfiguration _config;
         private readonly ILogger<DatMonController> _logger;
         private static readonly HttpClient _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        private const string ProductNotFoundReply = "Rất tiếc quán em hiện tại không có món đấy ạ, Anh chị thông cảm vui lòng gọi món khác giúp em với nhé!";
 
         private static readonly ConcurrentDictionary<string, byte[]> TtsWavCache = new();
         public sealed class SpeakRequest
@@ -1576,6 +1577,10 @@ namespace CoffeeAgent.Controllers
                     : "Dạ, " + message;
                 return NormalizeRobotAddress(errorReply);
             }
+
+            // Giữ nguyên câu từ chối món không có trong thực đơn theo đúng nội dung đã chốt.
+            if (string.Equals(message, ProductNotFoundReply, StringComparison.Ordinal))
+                return ProductNotFoundReply;
 
             // Xử lý thanh toán trước message chung để không làm mất số tiền đơn nháp/hóa đơn.
             if (action == "PAYMENT_CONFIRMATION_REQUIRED")
@@ -4650,6 +4655,7 @@ TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
                 var suggestedItems = new List<object>();
                 JsonArray comboOptionsForResponse = new();
                 string exactSuggestionReplyForResponse = string.Empty;
+                string exactProductNotFoundReplyForResponse = string.Empty;
                 string clientAction = "NONE";
 
                 string menuContext = string.Join("\n", sanPhams.Select(s =>
@@ -4788,6 +4794,11 @@ NGỮ CẢNH BÀN:
                         }
 
                         JsonNode functionResultNode = JsonSerializer.SerializeToNode(exec.Result) ?? new JsonObject();
+                        if (fnName == "tra_cuu_thuc_don" &&
+                            string.Equals(functionResultNode["reply_to_customer"]?.GetValue<string>(), ProductNotFoundReply, StringComparison.Ordinal))
+                        {
+                            exactProductNotFoundReplyForResponse = ProductNotFoundReply;
+                        }
                         if (fnName == "goi_y_mon")
                         {
                             if (functionResultNode["comboOptions"] is JsonArray returnedCombos)
@@ -4827,9 +4838,11 @@ NGỮ CẢNH BÀN:
                     });
                 }
 
-                // Với thao tác thay đổi đơn nháp, ưu tiên câu trả lời đã được backend
-                // tạo từ đúng món vừa thay đổi; không để Gemini tự đọc lại toàn bộ đơn.
-                if (!string.IsNullOrWhiteSpace(exactDraftReplyForResponse))
+                // Ưu tiên câu trả lời cố định khi món khách hỏi không có trong thực đơn.
+                // Với thao tác thay đổi đơn nháp, ưu tiên câu trả lời do backend dựng sẵn.
+                if (!string.IsNullOrWhiteSpace(exactProductNotFoundReplyForResponse))
+                    finalReply = exactProductNotFoundReplyForResponse;
+                else if (!string.IsNullOrWhiteSpace(exactDraftReplyForResponse))
                     finalReply = exactDraftReplyForResponse;
                 else if (!string.IsNullOrWhiteSpace(exactSuggestionReplyForResponse))
                     finalReply = exactSuggestionReplyForResponse;
@@ -4842,7 +4855,9 @@ NGỮ CẢNH BÀN:
                         : "Dạ em đã tiếp nhận yêu cầu rồi ạ. Anh chị cần em hỗ trợ thêm gì không?";
                 }
 
-                finalReply = NormalizeRobotAddress(Regex.Replace(finalReply, @"[*#_`]", ""));
+                finalReply = !string.IsNullOrWhiteSpace(exactProductNotFoundReplyForResponse)
+                    ? ProductNotFoundReply
+                    : NormalizeRobotAddress(Regex.Replace(finalReply, @"[*#_`]", ""));
                 if (pendingOrder == null)
                 {
                     var currentDraftForResponse = await GetActivePendingOrderForTableAsync(maBan);
@@ -6326,7 +6341,12 @@ private bool TryBuildSingleSizeChangeUpdate(
 
             if (!matched.Any())
             {
-                return (new { found = 0, message = "Không tìm thấy món phù hợp trong thực đơn đang bán." }, "NONE");
+                return (new
+                {
+                    found = 0,
+                    message = ProductNotFoundReply,
+                    reply_to_customer = ProductNotFoundReply
+                }, "NONE");
             }
 
             var session = GetOrCreateSession(maBan);
