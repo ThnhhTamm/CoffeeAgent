@@ -3313,13 +3313,13 @@
         if (needsStart) {
             const isFirstStart = !livePlaybackStartedForTurn;
             // Bộ đệm lớn hơn một chút để hấp thụ độ lệch thời gian khi PCM Live truyền theo từng chunk.
-            const minimumBuffered = isFirstStart ? 0.18 : 0.14;
-            if (!forceFlush && livePcmQueueDuration < minimumBuffered) {
-                livePlaybackPrimed = false;
-                return;
-            }
+           const minimumBuffered = isFirstStart ? 0.06 : 0.04;
+if (!forceFlush && livePcmQueueDuration < minimumBuffered) {
+    livePlaybackPrimed = false;
+    return;
+}
 
-            liveNextPlaybackTime = now + (forceFlush ? 0.02 : 0.035);
+liveNextPlaybackTime = now + (forceFlush ? 0.01 : 0.02);
             livePlaybackStartedForTurn = true;
             livePlaybackPrimed = true;
         }
@@ -3402,12 +3402,12 @@
             if (hasQueuedAudio) scheduleGeminiLivePcmQueue(true);
             // Không chuyển về trạng thái nghe ngay sau turnComplete: transcript cuối
             // có thể đến chậm hơn audio. Chờ audio phát hết và transcript ổn định.
-            if (hasQueuedAudio || hasScheduledAudio || transcriptQuietMs < 1100) {
-                setRobotPose('speaking', 'Bé Phin AI đang nói...');
-                liveTurnPlaybackTimer = setTimeout(finalize,
-                    Math.max(100, Math.min(300, remainingMs + 100)));
-                return;
-            }
+         if (hasQueuedAudio || hasScheduledAudio || transcriptQuietMs < 350) {
+    setRobotPose('speaking', 'Bé Phin AI đang nói...');
+    liveTurnPlaybackTimer = setTimeout(finalize,
+        Math.max(60, Math.min(180, remainingMs + 40)));
+    return;
+}
 
             // Lượt Live trò chuyện tự do (không gọi tool) cũng phải được lưu vào DB,
             // nếu không lịch sử/sở thích sẽ mất khi socket reconnect hoặc Render restart.
@@ -3467,8 +3467,7 @@
         const waitMs = liveAudioContext
             ? Math.max(0, (liveNextPlaybackTime - now) * 1000)
             : 0;
-        liveTurnPlaybackTimer = setTimeout(finalize, Math.max(250, waitMs + 250));
-    }
+liveTurnPlaybackTimer = setTimeout(finalize, Math.max(80, waitMs + 80));    }
 
     function normalizeLiveIntentText(value) {
         return String(value || '')
@@ -3832,8 +3831,8 @@
         const calls = toolCall.functionCalls || [];
         let finalToolReply = '';
         liveSuppressModelAudioForToolResult = true;
-        // Sau toolResponse, bỏ lượt nói tự do của Gemini; chỉ yêu cầu Live đọc đúng reply backend.
-        liveIgnoreModelAudioForCurrentReply = true;
+       // Cho phép Gemini Live phát audio ngay sau khi nhận toolResponse để giảm 1 lượt chờ.
+liveIgnoreModelAudioForCurrentReply = false;
         liveDeterministicReplyPending = '';
         liveExactSpeechRetryRequested = false;
         const explicitServiceIntent = detectLiveServiceIntent(liveCurrentUserTranscript);
