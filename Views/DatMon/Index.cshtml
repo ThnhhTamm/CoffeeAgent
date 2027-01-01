@@ -2000,6 +2000,8 @@
     }
 
     async function speakRobotWarmly(rawText, preloadedAudioBase64 = null, allowDuringLive = false) {
+        // Chuẩn hóa cả các nhánh gọi TTS trực tiếp, tránh đọc lặp lời mở đầu.
+        rawText = String(rawText || '').replace(/^\s*dạ(?=[\s,]|$)(?:\s*,?\s*dạ(?=[\s,]|$))+\s*,?\s*/iu, 'Dạ, ').trim();
         // Khi Live đang hoạt động, Live là nguồn phát chính. Nếu Live mất audio,
         // fallback được gọi riêng tại các nhánh kết thúc lượt, không chạy song song.
         if (liveSessionActive && !allowDuringLive) return false;
@@ -5397,6 +5399,9 @@
         // Đồng bộ xưng hô và câu mở đầu giữa chữ hiển thị và nội dung Live được yêu cầu đọc.
         let reply = String(data.reply || '').trim();
         if (reply) {
+            // Một số nhánh AI/tool có thể ghép nhiều câu mở đầu "Dạ" liên tiếp.
+            // Chỉ giữ một lời mở đầu để chữ hiển thị và giọng đọc thống nhất.
+            reply = reply.replace(/^\s*dạ(?=[\s,]|$)(?:\s*,?\s*dạ(?=[\s,]|$))+\s*,?\s*/iu, 'Dạ, ');
             reply = reply
                 .replace(/\bnhà mình\b/gi, 'anh chị')
                 .replace(/\bcủa mình\b/gi, 'của anh chị')
@@ -5404,7 +5409,7 @@
                 .replace(/\bbạn\b/gi, 'anh chị')
                 .replace(/\bnhé(?=[.!?]|$)/gi, 'ạ')
                 .replace(/^dạ\s+(?!,)/i, 'Dạ, ');
-            if (!/^dạ\b/i.test(reply)) {
+            if (!/^\s*dạ(?=[\s,]|$)/iu.test(reply)) {
                 reply = 'Dạ, ' + reply.charAt(0).toLocaleLowerCase('vi-VN') + reply.slice(1);
             }
             reply = reply.replace(/^(Dạ,\s*)([A-ZÀ-Ỵ])/u, (_, prefix, first) => prefix + first.toLocaleLowerCase('vi-VN'));
