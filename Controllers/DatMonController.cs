@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Globalization;
-using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -45,7 +44,6 @@ namespace CoffeeAgent.Controllers
         private static DateTime _menuCacheExpiresAt = DateTime.MinValue;
         private static readonly SemaphoreSlim _menuCacheLock = new(1, 1);
         private static readonly ConcurrentDictionary<int, SemaphoreSlim> TableOrderLocks = new();
-        private static readonly ConcurrentDictionary<int, SemaphoreSlim> PendingDraftPersistenceLocks = new();
 
         private sealed class PendingRobotOrder
         {
@@ -712,176 +710,46 @@ namespace CoffeeAgent.Controllers
         }
 
         // Lưu đơn nháp vào YeuCauHoTro để khôi phục được sau khi Render restart.
-        // Dữ liệu dùng định dạng RDP1 (Deflate + Base64) để giảm độ dài NoiDung ở DB cũ.
-        // SaveChangesAsync tự tạo transaction cho toàn bộ thay đổi trong lần lưu này.
+        // Không thay đổi schema; dùng LoaiYeuCau=RobotDraft và TrangThai=Draft.
         private async Task<bool> PersistPendingDraftAsync(PendingRobotOrder draft)
         {
-            if (draft == null || draft.MaBan <= 0 || draft.Items == null || draft.Items.Count == 0)
-            {
-                _logger.LogWarning("Bỏ qua lưu đơn nháp không hợp lệ. MaBan={MaBan}, ItemCount={ItemCount}.",
-                    draft?.MaBan, draft?.Items?.Count ?? 0);
-                return false;
-            }
-
-            var gate = PendingDraftPersistenceLocks.GetOrAdd(draft.MaBan, _ => new SemaphoreSlim(1, 1));
-            await gate.WaitAsync();
-            string storedContent = string.Empty;
+            await using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                storedContent = SerializePendingDraftForStorage(draft);
-
-                var records = await _context.YeuCauHoTros
+                var oldRecords = await _context.YeuCauHoTros
                     .Where(x => x.MaBan == draft.MaBan && x.LoaiYeuCau == "RobotDraft")
-                    .OrderByDescending(x => x.ThoiGianTao)
                     .ToListAsync();
+                if (oldRecords.Count > 0)
+                    _context.YeuCauHoTros.RemoveRange(oldRecords);
 
-                // Cập nhật bản ghi hiện có thay vì xóa rồi thêm mới.
-                // Việc này giữ nguyên khóa chính và giảm nguy cơ xung đột/vi phạm ràng buộc.
-                var record = records.FirstOrDefault();
-                if (record == null)
+                _context.YeuCauHoTros.Add(new YeuCauHoTro
                 {
-                    _context.YeuCauHoTros.Add(new YeuCauHoTro
-                    {
-                        MaBan = draft.MaBan,
-                        LoaiYeuCau = "RobotDraft",
-                        NoiDung = storedContent,
-                        ThoiGianTao = DateTime.UtcNow,
-                        TrangThai = "Draft"
-                    });
-                }
-                else
-                {
-                    record.NoiDung = storedContent;
-                    record.ThoiGianTao = DateTime.UtcNow;
-                    record.TrangThai = "Draft";
-                    foreach (var duplicate in records.Skip(1))
-                        _context.YeuCauHoTros.Remove(duplicate);
-                }
+                    MaBan = draft.MaBan,
+                    LoaiYeuCau = "RobotDraft",
+                    NoiDung = JsonSerializer.Serialize(draft),
+                    ThoiGianTao = DateTime.UtcNow,
+                    TrangThai = "Draft"
+                });
 
-                // EF Core thực hiện transaction tự động cho SaveChanges trên provider quan hệ.
                 await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
 
-                foreach (var oldKey in PendingRobotOrders
-                    .Where(x => x.Value.MaBan == draft.MaBan)
-                    .Select(x => x.Key)
-                    .ToList())
-                {
+                foreach (var oldKey in PendingRobotOrders.Where(x => x.Value.MaBan == draft.MaBan).Select(x => x.Key).ToList())
                     PendingRobotOrders.TryRemove(oldKey, out _);
-                }
                 PendingRobotOrders[draft.Token] = draft;
                 return true;
             }
             catch (Exception ex)
             {
-                // Không để entity RobotDraft ở trạng thái Added/Modified/Deleted sau SaveChanges lỗi;
-                // action filter phía ngoài còn có bước lưu lịch sử hội thoại trong cùng DbContext.
-                foreach (var entry in _context.ChangeTracker.Entries<YeuCauHoTro>()
-                    .Where(e => e.Entity.MaBan == draft.MaBan && e.Entity.LoaiYeuCau == "RobotDraft" &&
-                                e.State != EntityState.Unchanged && e.State != EntityState.Detached)
-                    .ToList())
-                {
-                    entry.State = EntityState.Detached;
-                }
-
-                string rootError = ex.GetBaseException().Message;
-                _logger.LogError(ex,
-                    "Không thể lưu đơn nháp bền vững. MaBan={MaBan}, Provider={Provider}, PayloadLength={PayloadLength}, RootError={RootError}.",
-                    draft.MaBan, _context.Database.ProviderName, storedContent.Length, rootError);
+                try { await transaction.RollbackAsync(); } catch { }
+                _logger.LogError(ex, "Không thể lưu đơn nháp bền vững cho bàn {MaBan}.", draft.MaBan);
                 return false;
             }
-            finally
-            {
-                gate.Release();
-            }
-        }
-
-        private static string SerializePendingDraftForStorage(PendingRobotOrder draft)
-        {
-            // Dùng tên thuộc tính ngắn và chỉ lưu dữ liệu cần thiết để khôi phục đơn.
-            var storage = new
-            {
-                v = 1,
-                t = draft.Token,
-                b = draft.MaBan,
-                e = draft.ExpiresAt,
-                i = draft.Items.Select(item => new
-                {
-                    p = item.MaSanPham,
-                    n = item.TenSanPham,
-                    s = item.Size,
-                    xs = item.HasExplicitSize,
-                    q = item.SoLuong,
-                    bp = item.DonGiaCoBan,
-                    up = item.DonGia,
-                    ct = item.CoTranChau,
-                    xt = item.HasExplicitTopping,
-                    g = item.GhiChu,
-                    ve = item.ValidationError
-                }).ToList()
-            };
-
-            byte[] jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(storage));
-            using var output = new MemoryStream();
-            using (var gzip = new DeflateStream(output, CompressionLevel.Optimal, leaveOpen: true))
-            {
-                gzip.Write(jsonBytes, 0, jsonBytes.Length);
-            }
-            return "RDP1:" + Convert.ToBase64String(output.ToArray());
-        }
-
-        private static PendingRobotOrder? DeserializePendingDraftFromStorage(string content)
-        {
-            if (string.IsNullOrWhiteSpace(content)) return null;
-
-            // Tương thích ngược với các đơn nháp cũ đang lưu JSON đầy đủ.
-            if (!content.StartsWith("RDP1:", StringComparison.Ordinal))
-            {
-                return JsonSerializer.Deserialize<PendingRobotOrder>(content,
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            }
-
-            byte[] compressed = Convert.FromBase64String(content.Substring("RDP1:".Length));
-            using var input = new MemoryStream(compressed);
-            using var gzip = new DeflateStream(input, CompressionMode.Decompress);
-            using var reader = new StreamReader(gzip, Encoding.UTF8);
-            string json = reader.ReadToEnd();
-            var root = JsonNode.Parse(json) as JsonObject;
-            if (root == null) return null;
-
-            var items = new List<PendingOrderItem>();
-            if (root["i"] is JsonArray array)
-            {
-                foreach (var node in array)
-                {
-                    if (node is not JsonObject item) continue;
-                    items.Add(new PendingOrderItem
-                    {
-                        MaSanPham = item["p"]?.GetValue<int>() ?? 0,
-                        TenSanPham = item["n"]?.GetValue<string>() ?? string.Empty,
-                        Size = item["s"]?.GetValue<string>() ?? string.Empty,
-                        HasExplicitSize = item["xs"]?.GetValue<bool>() ?? false,
-                        SoLuong = item["q"]?.GetValue<int>() ?? 1,
-                        DonGiaCoBan = item["bp"]?.GetValue<decimal>() ?? 0m,
-                        DonGia = item["up"]?.GetValue<decimal>() ?? 0m,
-                        CoTranChau = item["ct"]?.GetValue<bool>() ?? false,
-                        HasExplicitTopping = item["xt"]?.GetValue<bool>() ?? false,
-                        GhiChu = item["g"]?.GetValue<string>() ?? string.Empty,
-                        ValidationError = item["ve"]?.GetValue<string>()
-                    });
-                }
-            }
-
-            return new PendingRobotOrder(
-                root["t"]?.GetValue<string>() ?? string.Empty,
-                root["b"]?.GetValue<int>() ?? 0,
-                items,
-                root["e"]?.GetValue<DateTime>() ?? DateTime.UtcNow.AddMinutes(15));
         }
 
         private async Task<bool> RemovePersistedDraftsForTableAsync(int maBan)
         {
-            var gate = PendingDraftPersistenceLocks.GetOrAdd(maBan, _ => new SemaphoreSlim(1, 1));
-            await gate.WaitAsync();
+            await using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
                 var records = await _context.YeuCauHoTros
@@ -891,34 +759,17 @@ namespace CoffeeAgent.Controllers
                     _context.YeuCauHoTros.RemoveRange(records);
 
                 await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
 
-                foreach (var key in PendingRobotOrders
-                    .Where(x => x.Value.MaBan == maBan)
-                    .Select(x => x.Key)
-                    .ToList())
-                {
+                foreach (var key in PendingRobotOrders.Where(x => x.Value.MaBan == maBan).Select(x => x.Key).ToList())
                     PendingRobotOrders.TryRemove(key, out _);
-                }
                 return true;
             }
             catch (Exception ex)
             {
-                foreach (var entry in _context.ChangeTracker.Entries<YeuCauHoTro>()
-                    .Where(e => e.Entity.MaBan == maBan && e.Entity.LoaiYeuCau == "RobotDraft" &&
-                                e.State != EntityState.Unchanged && e.State != EntityState.Detached)
-                    .ToList())
-                {
-                    entry.State = EntityState.Unchanged;
-                }
-
-                _logger.LogError(ex,
-                    "Không thể xóa đơn nháp bền vững cho bàn {MaBan}. Provider={Provider}; RootError={RootError}.",
-                    maBan, _context.Database.ProviderName, ex.GetBaseException().Message);
+                try { await transaction.RollbackAsync(); } catch { }
+                _logger.LogError(ex, "Không thể xóa đơn nháp bền vững cho bàn {MaBan}.", maBan);
                 return false;
-            }
-            finally
-            {
-                gate.Release();
             }
         }
 
@@ -938,7 +789,7 @@ namespace CoffeeAgent.Controllers
                     return null;
                 }
 
-                var restored = DeserializePendingDraftFromStorage(record.NoiDung);
+                var restored = JsonSerializer.Deserialize<PendingRobotOrder>(record.NoiDung);
                 if (restored == null || restored.MaBan != maBan || restored.Items == null ||
                     restored.Items.Count == 0 || restored.ExpiresAt < DateTime.UtcNow ||
                     (!string.IsNullOrWhiteSpace(token) && !string.Equals(restored.Token, token, StringComparison.Ordinal)))
@@ -1783,9 +1634,9 @@ namespace CoffeeAgent.Controllers
             value = Regex.Replace(value, @"\b[Bb]ạn\b", m => char.IsUpper(m.Value[0]) ? "Anh chị" : "anh chị");
             value = Regex.Replace(value, @"\banh/chị\b", "anh chị", RegexOptions.IgnoreCase);
             value = Regex.Replace(value, @"\bchia\s+sai\b", "chia size", RegexOptions.IgnoreCase);
-            // Chuẩn hóa cách mở đầu; gom mọi chuỗi "Dạ, dạ, dạ" thành một lần.
-            value = Regex.Replace(value, @"^\s*Dạ\b(?:\s*,?\s*Dạ\b)+\s*,?\s*", "Dạ, ", RegexOptions.IgnoreCase);
+            // Chuẩn hóa cách mở đầu, viết hoa và xưng hô trong tất cả phản hồi.
             value = Regex.Replace(value, @"^\s*Dạ\s+(?!,)", "Dạ, ", RegexOptions.IgnoreCase);
+            value = Regex.Replace(value, @"^Dạ,\s*Dạ,\s*", "Dạ, ", RegexOptions.IgnoreCase);
             value = Regex.Replace(value, @"(?<=Dạ, )([A-ZÀ-Ỵ])", m => m.Value.ToLowerInvariant());
             value = Regex.Replace(value, @"\bnhé(?=[.!?]|$)", "ạ", RegexOptions.IgnoreCase);
             value = Regex.Replace(value, @"\s+", " ").Trim();
@@ -2344,7 +2195,7 @@ namespace CoffeeAgent.Controllers
                 }
 
                 string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
-Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Giọng nói là giọng nữ Việt Nam, ấm áp, rõ chữ, nhịp nhanh vừa phải và liền mạch; không kéo dài nguyên âm hoặc ngắt nghỉ giữa cụm từ. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định 1 câu ngắn khoảng 6-14 từ; tối đa 2 câu khi cần hỏi lại. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào yêu cầu, không nhắc lại câu khách, không giải thích quy trình, không tự thêm lời mời/upsell. Khi gợi ý theo ngân sách, nêu đủ 3-4 món mà giao diện hiển thị; khi gợi ý combo, nêu 2-3 phương án và tổng giá từng phương án. Câu hỏi tư vấn, gợi ý theo ngân sách, ít ngọt hoặc combo phải ưu tiên công cụ goi_y_mon; tra_cuu_thuc_don chỉ dùng để tra món cụ thể, giá món cụ thể, xem menu hoặc xem hóa đơn. Khi khách yêu cầu xem/mở menu/thực đơn, phải thực hiện action OPEN_MENU để mở tab Thực đơn, không chỉ đọc tên các danh mục. Khi xác nhận thao tác, chỉ đọc đúng trường reply_to_customer một lần; không đọc các trường dữ liệu khác trong kết quả công cụ. Sau khi đã gọi công cụ, không tự tạo câu trả lời thứ hai, không tự thêm câu hỏi/kết thúc ngoài reply_to_customer. Nếu giao diện có 3-4 thẻ gợi ý, câu trả lời phải nêu đủ đúng tên các thẻ đó; không bỏ sót và không tự thêm món ngoài thẻ. Mỗi lượt trả lời chỉ mở đầu bằng đúng một ""Dạ,""; tuyệt đối không lặp ""Dạ, dạ"" hoặc nhắc lại lời mở đầu. Nếu trả lời nhiều câu, chỉ câu đầu cần mở đầu bằng ""Dạ,""; kết thúc tự nhiên bằng ""ạ"". Nói với nhịp nhanh vừa phải như nhân viên nhận order, không đọc chậm từng chữ.
+Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Giọng nói là giọng nữ Việt Nam, ấm áp, rõ chữ, nhịp nhanh vừa phải và liền mạch; không kéo dài nguyên âm hoặc ngắt nghỉ giữa cụm từ. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định 1 câu ngắn khoảng 6-14 từ; tối đa 2 câu khi cần hỏi lại. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào yêu cầu, không nhắc lại câu khách, không giải thích quy trình, không tự thêm lời mời/upsell. Khi gợi ý theo ngân sách, nêu đủ 3-4 món mà giao diện hiển thị; khi gợi ý combo, nêu 2-3 phương án và tổng giá từng phương án. Câu hỏi tư vấn, gợi ý theo ngân sách, ít ngọt hoặc combo phải ưu tiên công cụ goi_y_mon; tra_cuu_thuc_don chỉ dùng để tra món cụ thể, giá món cụ thể, xem menu hoặc xem hóa đơn. Khi khách yêu cầu xem/mở menu/thực đơn, phải thực hiện action OPEN_MENU để mở tab Thực đơn, không chỉ đọc tên các danh mục. Khi xác nhận thao tác, chỉ đọc đúng trường reply_to_customer một lần; không đọc các trường dữ liệu khác trong kết quả công cụ. Sau khi đã gọi công cụ, không tự tạo câu trả lời thứ hai, không tự thêm câu hỏi/kết thúc ngoài reply_to_customer. Nếu giao diện có 3-4 thẻ gợi ý, câu trả lời phải nêu đủ đúng tên các thẻ đó; không bỏ sót và không tự thêm món ngoài thẻ. Mọi câu đều mở đầu bằng ""Dạ,"" và kết thúc tự nhiên bằng ""ạ"". Nói với nhịp nhanh vừa phải như nhân viên nhận order, không đọc chậm từng chữ.
 Tên món tiếng Anh phải đọc rõ và giữ nguyên: ""Cheesecake"" đọc gần như ""chiiz-keik"", không tự đổi tên món hoặc nuốt âm cuối. THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping. Nếu khách gọi tên một món cụ thể, phải tra đúng tên/cụm từ đó; chỉ được giới thiệu món khớp với kết quả công cụ. Nếu không có món khớp, nói rõ chưa tìm thấy và hỏi khách muốn xem món khác hay không; tuyệt đối không thay bằng món không liên quan. Thẻ món hiển thị phải trùng hoàn toàn với tên món được nói.
 Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn đúng size mặc định được liệt kê trong TÙY CHỌN THEO TỪNG SẢN PHẨM; không tự áp dụng size M nếu món không hỗ trợ. Món ăn/bánh không có size.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
@@ -4833,7 +4684,7 @@ THỰC ĐƠN ĐANG BÁN (giá theo size mặc định):
 TÙY CHỌN HỢP LỆ THEO TỪNG SẢN PHẨM:
 {productOptionsContext}
 NGỮ CẢNH BÀN:
-";
+";;
                 var toolsDeclaration = BuildGeminiToolsDeclaration();
 
                 var contents = new JsonArray
@@ -5923,26 +5774,8 @@ private bool TryBuildSingleSizeChangeUpdate(
         {
             string normalized = NormalizeProductText(text);
             if (string.IsNullOrWhiteSpace(normalized)) return false;
-
-            if (Regex.IsMatch(normalized,
-                @"\b(xem menu|mo menu|cho xem menu|cho minh xem menu|cho em xem menu|cho anh xem menu|cho chi xem menu|menu quan|xem thuc don|mo thuc don|cho xem thuc don|cho minh xem thuc don|danh sach mon|xem tat ca mon|liet ke cac mon)\b"))
-                return true;
-
-            // Bao phủ câu hỏi tự nhiên như: "Quán mình còn những món gì?",
-            // "Quán có những loại đồ uống nào?", "Thực đơn hôm nay có gì?".
-            bool mentionsGenericMenu = Regex.IsMatch(normalized,
-                @"\b(menu|thuc don|cac mon|nhung mon|do uong|loai do uong|loai nuoc|nuoc uong)\b");
-            bool asksForList = Regex.IsMatch(normalized,
-                @"\b(gi|nao|nhung gi|tat ca|danh sach|con nhung|co nhung|hien co|dang ban)\b");
-            bool asksOrBrowses = Regex.IsMatch(normalized,
-                @"\b(xem|mo|cho xem|liet ke|danh sach|co|con|hien co|dang co|hom nay|dang ban)\b");
-
-            if (mentionsGenericMenu && asksForList && asksOrBrowses)
-                return true;
-
             return Regex.IsMatch(normalized,
-                       @"\b(quan(?:\s+(?:minh|em|toi))?\s+(?:hien\s+)?(?:con|co)\s+(?:nhung\s+)?(?:mon|do uong|loai do uong|loai nuoc)\s+(?:gi|nao))\b")
-                   || Regex.IsMatch(normalized, @"^(?:con|co)\s+(?:nhung\s+)?mon\s+(?:gi|nao)$");
+                @"\b(xem menu|mo menu|cho xem menu|menu quan|xem thuc don|mo thuc don|cho xem thuc don|danh sach mon|xem tat ca mon)\b");
         }
 
         private static bool IsFollowupFoodSuggestionRequest(string? text)
@@ -7070,7 +6903,7 @@ private bool TryBuildSingleSizeChangeUpdate(
             var draft = new PendingRobotOrder(token, maBan, items, DateTime.UtcNow.AddMinutes(15));
 
             if (!await PersistPendingDraftAsync(draft))
-                return (new { success = false, message = "Em chưa lưu được đơn nháp vào hệ thống. Đơn chưa được gửi xuống quầy; anh chị thử lại hoặc gọi nhân viên hỗ trợ ạ." }, "NONE");
+                return (new { success = false, message = "Chưa lưu được đơn nháp. Bạn thử lại giúp mình nhé!" }, "NONE");
 
             var first = items.First();
             var result = new

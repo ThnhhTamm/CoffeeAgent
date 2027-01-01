@@ -1099,8 +1099,7 @@ namespace CoffeeAgent.Migrations
                         .HasColumnType("integer");
 
                     b.Property<string>("NoiDung")
-                        .HasMaxLength(255)
-                        .HasColumnType("character varying(255)");
+                        .HasColumnType("text");
 
                     b.Property<DateTime>("ThoiGianTao")
                         .HasColumnType("timestamp without time zone");

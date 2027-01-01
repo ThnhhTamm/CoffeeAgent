@@ -91,22 +91,29 @@ namespace CoffeeAgent.Models
     }
 
     [Table("YeuCauHoTro")]
-    public class YeuCauHoTro
-    {
-        [Key]
-        public int MaYeuCau { get; set; }
-        public int MaBan { get; set; }
-        [ForeignKey("MaBan")]
-        public Ban? Ban { get; set; }
+public class YeuCauHoTro
+{
+    [Key]
+    public int MaYeuCau { get; set; }
 
-        [StringLength(50)]
-        public string LoaiYeuCau { get; set; } = string.Empty; // GoiNhanVien | ThanhToan | XinThemDo
-        [StringLength(255)]
-        public string? NoiDung { get; set; }
-        public DateTime ThoiGianTao { get; set; } = DateTime.Now;
-        [StringLength(30)]
-        public string TrangThai { get; set; } = "ChoXuLy"; // ChoXuLy | DaXuLy
-    }
+    public int MaBan { get; set; }
+
+    [ForeignKey("MaBan")]
+    public Ban? Ban { get; set; }
+
+    [StringLength(50)]
+    public string LoaiYeuCau { get; set; } = string.Empty;
+
+    // TEXT: Lưu nội dung yêu cầu, JSON đơn nháp và lịch sử hội thoại AI.
+    // Không giới hạn 255 ký tự.
+    [Column(TypeName = "text")]
+    public string? NoiDung { get; set; }
+
+    public DateTime ThoiGianTao { get; set; } = DateTime.Now;
+
+    [StringLength(30)]
+    public string TrangThai { get; set; } = "ChoXuLy";
+}
 
     [Table("TaiKhoan")]
     public class TaiKhoan
