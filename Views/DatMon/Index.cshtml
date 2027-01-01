@@ -766,13 +766,14 @@
         }
         .robot-status-pill span { text-overflow: ellipsis; }
 
-/* ===== NÂNG CẤP GIAO DIỆN MÀN HÌNH CHÀO MỪNG (TÔNG TRẦM DỊU MẮT, KHÔNG CHÓI) ===== */
+/* ===== NÂNG CẤP GIAO DIỆN MÀN HÌNH CHÀO MỪNG (BẢN HOÀN CHỈNH) ===== */
 .welcome-hero {
     background: linear-gradient(175deg, #2A1910 0%, #3A2317 42%, #4B2E1E 68%, #2E1B11 100%) !important;
 }
 
 .welcome-wave-bg {
     background: #F4EAE0 !important;
+    height: 45% !important;
 }
 
 .welcome-logo-badge {
@@ -808,55 +809,87 @@
     white-space: nowrap;
 }
 
-.hero-speech-bubble {
-    background: #FFFDF9 !important;
-    border: 1.5px solid #C8A17A !important;
-    border-radius: 18px !important;
-    max-width: 265px !important;
-    padding: 9px 15px !important;
-    font-size: 0.79rem !important;
-    color: #3A2417 !important;
-    box-shadow: 0 6px 16px rgba(44, 26, 16, 0.18) !important;
-}
-.hero-speech-bubble::before {
-    border-color: #C8A17A transparent transparent !important;
-}
-.hero-speech-bubble::after {
-    border-color: #FFFDF9 transparent transparent !important;
+/* Chừa khoảng thoáng phía trên cho bóng chat nằm hẳn trên đầu robot */
+.hero-robot-stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding-top: 86px !important;
+    padding-bottom: 10px !important;
+    margin-top: 0 !important;
 }
 
-/* 3 nhãn nổi dịu mắt hơn, không bị trắng gắt */
+/* Bóng chat giữ nguyên hiệu ứng nhún mượt của JS */
+.hero-speech-bubble {
+    position: absolute;
+    top: 4px !important;
+    left: 50%;
+    transform: translateX(-50%) translateY(8px) scale(0.84) !important;
+    background: #FFF9EE !important;
+    color: #3A2417 !important;
+    border: 2px solid #D9B384 !important;
+    border-radius: 16px !important;
+    padding: 10px 18px !important;
+    font-size: 0.82rem !important;
+    font-weight: 700 !important;
+    line-height: 1.4 !important;
+    width: 82% !important;
+    max-width: 310px !important;
+    text-align: center !important;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22) !important;
+    z-index: 6 !important;
+}
+.hero-speech-bubble.show {
+    opacity: 1 !important;
+    transform: translateX(-50%) translateY(0) scale(1) !important;
+}
+.hero-speech-bubble::before {
+    border-color: #D9B384 transparent transparent !important;
+}
+.hero-speech-bubble::after {
+    border-color: #FFF9EE transparent transparent !important;
+}
+
+/* Thu gọn nhẹ robot để chừa biên hai bên cho 3 nhãn nổi */
+.hero-robot-stage .robot-mascot-float svg {
+    width: 192px !important;
+    height: auto !important;
+}
+
+/* 3 nhãn nổi dạt hẳn ra mép ngoài, không đè lên robot */
 .hero-float-chip {
     position: absolute;
-    background: #FCF7F1;
-    color: #3B2518;
-    font-size: 0.71rem;
-    font-weight: 700;
-    padding: 6px 12px;
-    border-radius: 999px;
-    box-shadow: 0 4px 12px rgba(44, 26, 16, 0.10);
-    border: 1px solid #E5D4C3;
+    background: #FFFDF9 !important;
+    color: #3B2518 !important;
+    font-size: 0.68rem !important;
+    font-weight: 700 !important;
+    padding: 5px 11px !important;
+    border-radius: 999px !important;
+    box-shadow: 0 5px 14px rgba(44, 26, 16, 0.12) !important;
+    border: 1px solid #E5D4C3 !important;
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    z-index: 4;
+    z-index: 4 !important;
     white-space: nowrap;
     pointer-events: none;
     animation: chipFloat 3.4s ease-in-out infinite;
 }
 .hero-float-chip.chip-left {
-    left: 2px;
-    bottom: 66px;
+    left: -6px !important;
+    bottom: 62px !important;
     animation-delay: 0s;
 }
 .hero-float-chip.chip-right-top {
-    right: 2px;
-    top: 108px;
+    right: -6px !important;
+    top: 148px !important;
     animation-delay: 0.9s;
 }
 .hero-float-chip.chip-right-bottom {
-    right: 8px;
-    bottom: 42px;
+    right: -2px !important;
+    bottom: 34px !important;
     animation-delay: 1.7s;
 }
 @@keyframes chipFloat {
@@ -1551,7 +1584,7 @@
         if (!bubble) return;
 
         const messages = [
-            "Chào anh chị! Em là Bé Phin AI, anh chị chạm vào em để gọi món ạ. ☕",
+            "Em có cà phê thơm nức & bánh ngon, chạm vào em đặt món ngay nhé!👇☕",
             "Hôm nay anh chị muốn uống gì ạ? ✨",
             "Cần tư vấn đồ uống ngon? Anh chị chạm vào Bé Phin AI ạ. 😊"
         ];
@@ -1563,8 +1596,8 @@
                 msgIdx = (msgIdx + 1) % messages.length;
                 bubble.textContent = messages[msgIdx];
                 bubble.classList.add('show');
-            }, 1200);
-        }, 5200);
+            }, 250);
+        }, 4800);
     })();
 
     function getSizeDisplayLabel(size) {
