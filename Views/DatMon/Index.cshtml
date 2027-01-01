@@ -1720,6 +1720,9 @@
     let liveCurrentAssistantTranscript = '';
     let liveSpeechStartedForTurn = false;
     let livePendingAssistantBubbleText = '';
+    let liveBubbleSyncTimer = null;
+    let liveAudioPlaybackStartedAt = 0;
+    let liveBubbleRevealChars = 0;
     let liveAssistantFinalized = false;
     let liveLastAssistantTranscriptAt = 0;
     let liveTurnCompleteAt = 0;
@@ -1784,20 +1787,72 @@
         bubble.scrollTop = 0;
     }
 
-    // Giữ phần trả lời khỏi bóng chat cho tới đúng lúc chunk âm thanh Live đầu tiên được lên lịch phát.
-    // Transcript có thể đến sớm hơn audio; cách này tránh khách nhìn thấy câu trả lời quá lâu trước khi nghe.
+    // Chỉ hé lộ chữ theo tiến độ âm thanh thực tế, tránh bóng chat hiện hết câu
+    // trong khi giọng Live mới bắt đầu đọc.
+    function renderLiveTranscriptProgress(assistantText) {
+        const bubble = document.getElementById('robotSpeechText');
+        if (!bubble) return;
+        const value = formatTranscriptForDisplay(liveCurrentUserTranscript);
+        const userPart = value
+            ? `<small class="text-muted d-block" style="font-size:0.72rem;">${escapeRobotHtml('Anh chị vừa nói:')}</small><span>“${escapeRobotHtml(value)}”</span>`
+            : '';
+        const assistantPart = String(assistantText || '').trimEnd();
+        bubble.innerHTML = userPart + (assistantPart
+            ? `<span class="d-block mt-1">${escapeRobotHtml(assistantPart)}</span>`
+            : '');
+        bubble.scrollTop = 0;
+    }
+
+    function updateLiveAssistantBubbleProgress(forceComplete = false) {
+        if (!liveSpeechStartedForTurn) return;
+        const fullText = String(livePendingAssistantBubbleText || '').trim();
+        if (!fullText) return;
+
+        let revealChars = liveBubbleRevealChars;
+        if (forceComplete) {
+            revealChars = fullText.length;
+        } else if (liveAudioContext && liveAudioPlaybackStartedAt > 0) {
+            const elapsed = Math.max(0, liveAudioContext.currentTime - liveAudioPlaybackStartedAt);
+            const scheduledDuration = Math.max(0.12, liveNextPlaybackTime - liveAudioPlaybackStartedAt);
+            let estimatedChars;
+            if (liveTurnCompleteAt > 0) {
+                // Khi đã biết điểm kết thúc lượt, chia phần chữ theo tổng thời lượng audio đã lên lịch.
+                estimatedChars = Math.floor(fullText.length * Math.min(1, elapsed / scheduledDuration));
+            } else {
+                // Trong lúc streaming, dùng tốc độ đọc ước lượng rồi hiệu chỉnh theo thời lượng cuối.
+                estimatedChars = Math.floor(elapsed * 15.5);
+            }
+            revealChars = Math.max(revealChars, Math.min(fullText.length, estimatedChars));
+        }
+
+        liveBubbleRevealChars = revealChars;
+        if (revealChars > 0) renderLiveTranscriptProgress(fullText.slice(0, revealChars));
+
+        if (forceComplete) {
+            clearInterval(liveBubbleSyncTimer);
+            liveBubbleSyncTimer = null;
+        }
+    }
+
+    function startLiveAssistantBubbleSync() {
+        clearInterval(liveBubbleSyncTimer);
+        updateLiveAssistantBubbleProgress(false);
+        liveBubbleSyncTimer = setInterval(() => updateLiveAssistantBubbleProgress(false), 45);
+    }
+
     function queueLiveAssistantBubble(text) {
         livePendingAssistantBubbleText = String(text || '').trim();
         if (liveSpeechStartedForTurn && livePendingAssistantBubbleText) {
-            renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Anh chị vừa nói:', livePendingAssistantBubbleText);
+            updateLiveAssistantBubbleProgress(false);
         }
     }
 
     function revealLiveAssistantBubbleAtAudioStart() {
         liveSpeechStartedForTurn = true;
-        if (livePendingAssistantBubbleText) {
-            renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Anh chị vừa nói:', livePendingAssistantBubbleText);
+        if (!liveAudioPlaybackStartedAt && liveAudioContext) {
+            liveAudioPlaybackStartedAt = liveAudioContext.currentTime;
         }
+        startLiveAssistantBubbleSync();
     }
 
     function getLiveToolStatus(toolName, transcript = '', toolArgs = null) {
@@ -1939,8 +1994,7 @@
         // Nếu backend đã trả lời nhưng Live chưa phát audio, yêu cầu chính Live đọc lại một lần.
         if (liveDeterministicReplyPending) {
             const reply = liveDeterministicReplyPending;
-            const bubble = document.getElementById('robotSpeechText');
-            if (bubble) renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Anh chị vừa nói:', reply);
+            queueLiveAssistantBubble(reply);
             if (!liveExactSpeechRetryRequested && requestLiveAssistantSpeech(reply)) {
                 // Giữ câu trả lời chờ cho tới khi Live gửi audio; socket có đóng thì reconnect vẫn đọc lại được.
                 liveExactSpeechRetryRequested = true;
@@ -2358,8 +2412,7 @@
                     liveReconnectAttempts = 0;
                     if (liveDeterministicReplyPending) {
                         const exactReply = liveDeterministicReplyPending;
-                        const bubble = document.getElementById('robotSpeechText');
-                        if (bubble) renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Anh chị vừa nói:', exactReply);
+                        queueLiveAssistantBubble(exactReply);
                         liveSuppressModelAudioForToolResult = false;
                         if (requestLiveAssistantSpeech(exactReply)) {
                             // Chỉ xóa liveDeterministicReplyPending khi nhận được chunk audio Live.
@@ -3000,6 +3053,10 @@
                 liveCurrentAssistantTranscript = '';
                 liveSpeechStartedForTurn = false;
                 livePendingAssistantBubbleText = '';
+                clearInterval(liveBubbleSyncTimer);
+                liveBubbleSyncTimer = null;
+                liveAudioPlaybackStartedAt = 0;
+                liveBubbleRevealChars = 0;
                 liveAudioChunkReceivedForTurn = false;
                 liveAudioUnavailableNoticeShown = false;
                 liveLastAssistantTextChunk = '';
@@ -3288,8 +3345,10 @@
                     liveOutputActive = false;
                 }
             };
+            const firstAudioChunk = !liveSpeechStartedForTurn;
+            if (firstAudioChunk) liveAudioPlaybackStartedAt = startAt;
             source.start(startAt);
-            if (!liveSpeechStartedForTurn) revealLiveAssistantBubbleAtAudioStart();
+            if (firstAudioChunk) revealLiveAssistantBubbleAtAudioStart();
         }
 
         liveOutputActive = liveNextPlaybackTime > liveAudioContext.currentTime;
@@ -3302,6 +3361,11 @@
     function stopGeminiLivePlayback() {
         clearTimeout(liveTurnPlaybackTimer);
         liveTurnPlaybackTimer = null;
+        clearInterval(liveBubbleSyncTimer);
+        liveBubbleSyncTimer = null;
+        liveAudioPlaybackStartedAt = 0;
+        liveBubbleRevealChars = 0;
+        liveSpeechStartedForTurn = false;
         for (const source of liveAudioSources) {
             try { source.stop(); } catch {}
         }
@@ -3347,6 +3411,7 @@
 
             // Lượt Live trò chuyện tự do (không gọi tool) cũng phải được lưu vào DB,
             // nếu không lịch sử/sở thích sẽ mất khi socket reconnect hoặc Render restart.
+            updateLiveAssistantBubbleProgress(true);
             const completedUserText = String(liveCurrentUserTranscript || '').trim();
             const completedAssistantText = String(liveCurrentAssistantTranscript || '').trim();
             if (!liveTurnToolHandled && completedUserText && completedAssistantText) {
@@ -3958,6 +4023,10 @@
         liveCurrentAssistantTranscript = '';
         liveSpeechStartedForTurn = false;
         livePendingAssistantBubbleText = '';
+        clearInterval(liveBubbleSyncTimer);
+        liveBubbleSyncTimer = null;
+        liveAudioPlaybackStartedAt = 0;
+        liveBubbleRevealChars = 0;
         liveAudioChunkReceivedForTurn = false;
         liveAudioUnavailableNoticeShown = false;
         liveExpectedExactReply = '';
@@ -5072,12 +5141,19 @@
                 }];
 
             const itemsHtml = items.map(it => {
+                const qty = Math.max(1, Number(it.soLuong || 1));
                 const sz = it.size ? ` - ${escapeRobotHtml(getSizeDisplayLabel(it.size))}` : '';
+                const unitPrice = Number(it.donGia ?? it.donGiaLucDat ?? it.giaBan ?? 0);
+                const lineTotal = unitPrice * qty;
+                const priceText = unitPrice > 0
+                    ? `<div class="small fw-semibold" style="color:var(--coffee-primary);">${unitPrice.toLocaleString('vi-VN')}đ / món${qty > 1 ? ` · Thành tiền: ${lineTotal.toLocaleString('vi-VN')}đ` : ''}</div>`
+                    : '';
                 let cleanNote = getCustomOrderNoteDisplay(it.ghiChu);
                 const nt = cleanNote ? `<div class="small text-muted">${escapeRobotHtml(cleanNote)}</div>` : '';
                 return `
                     <div class="py-1 border-bottom" style="border-color: #F3E9DF !important;">
-                        <div class="fw-semibold">${Number(it.soLuong || 1)} x ${escapeRobotHtml(it.tenSanPham)}${sz}</div>
+                        <div class="fw-semibold">${qty} x ${escapeRobotHtml(it.tenSanPham)}${sz}</div>
+                        ${priceText}
                         ${nt}
                     </div>`;
             }).join('');

@@ -1677,7 +1677,9 @@ namespace CoffeeAgent.Controllers
         private static string BuildCurrentOrderLookupReply(JsonNode? node)
         {
             bool hasInvoice = node?["hasActiveOrder"]?.GetValue<bool>() ?? false;
-            bool hasDraft = node?["hasPendingDraft"]?.GetValue<bool>() ?? false;
+            bool rawHasPendingDraft = node?["hasPendingDraft"]?.GetValue<bool>() ?? false;
+            bool includePendingDraft = node?["includePendingDraft"]?.GetValue<bool>() ?? false;
+            bool hasDraft = includePendingDraft && rawHasPendingDraft;
             decimal invoiceTotal = node?["tongTien"]?.GetValue<decimal>() ?? 0m;
             decimal draftTotal = node?["pendingDraftTongTien"]?.GetValue<decimal>() ?? 0m;
             var culture = CultureInfo.GetCultureInfo("vi-VN");
@@ -1691,7 +1693,9 @@ namespace CoffeeAgent.Controllers
                     return $"Dạ, tổng hóa đơn hiện tại là {invoiceTotal.ToString("N0", culture)} đồng ạ.";
                 if (hasDraft)
                     return $"Dạ, đơn nháp hiện là {draftTotal.ToString("N0", culture)} đồng ạ.";
-                return "Dạ, bàn hiện chưa có hóa đơn hoặc đơn nháp ạ.";
+                return rawHasPendingDraft
+                    ? "Dạ, bàn mình hiện chưa có hóa đơn nào được gửi xuống quầy ạ."
+                    : "Dạ, bàn hiện chưa có hóa đơn hoặc đơn nháp ạ.";
             }
 
             if (node?["briefSummary"]?.GetValue<bool>() == true)
@@ -1709,7 +1713,9 @@ namespace CoffeeAgent.Controllers
                 }
                 if (hasDraft)
                     return $"Dạ, đơn nháp hiện là {draftTotal.ToString("N0", culture)} đồng và chưa gửi xuống quầy ạ.";
-                return "Dạ, bàn hiện chưa có hóa đơn hoặc đơn nháp nào ạ.";
+                return rawHasPendingDraft
+                    ? "Dạ, bàn mình hiện chưa có hóa đơn nào được gửi xuống quầy ạ."
+                    : "Dạ, bàn hiện chưa có hóa đơn hoặc đơn nháp nào ạ.";
             }
 
             if (hasInvoice)
@@ -1816,19 +1822,17 @@ namespace CoffeeAgent.Controllers
             var combos = node?["comboOptions"] as JsonArray;
             if (combos != null && combos.Count > 0)
             {
-                var counts = combos
+                int peopleCount = combos
                     .Select(x => x?["peopleCount"]?.GetValue<int>() ?? 0)
-                    .Where(x => x > 0)
-                    .Distinct()
-                    .OrderBy(x => x)
-                    .ToList();
-                string groupText = counts.Count switch
-                {
-                    1 => $"cho nhóm {counts[0]} người",
-                    > 1 => $"cho nhóm {counts.First()} đến {counts.Last()} người",
-                    _ => "theo số người anh chị yêu cầu"
-                };
-                return NormalizeRobotAddress("Dạ, combo đã có trên thẻ. Anh chị chọn giúp em ạ.");
+                    .FirstOrDefault(x => x > 0);
+                if (peopleCount <= 0)
+                    peopleCount = node?["peopleCount"]?.GetValue<int>() ?? 0;
+
+                string comboLabel = peopleCount > 0
+                    ? $"combo {peopleCount} người siêu tiết kiệm"
+                    : "combo siêu tiết kiệm";
+                return NormalizeRobotAddress(
+                    $"Dạ, em đã lên sẵn {comboLabel} ở ngay bên dưới rồi ạ. Anh chị chạm chọn giúp em hoặc cần đổi món nào cứ bảo em nha!");
             }
 
             var items = node?["items"] as JsonArray;
@@ -1850,7 +1854,7 @@ namespace CoffeeAgent.Controllers
 
             if (values.Count == 0)
                 return "Dạ, em chưa tìm thấy món phù hợp trong thực đơn đang bán ạ.";
-            return NormalizeRobotAddress("Dạ, món phù hợp đã có trên thẻ. Anh chị chọn giúp em ạ.");
+            return NormalizeRobotAddress("Dạ, em đã để gợi ý món ở ngay bên dưới rồi ạ. Anh chị chạm chọn giúp em nha!");
         }
 
         private static string BuildOrderUpdatedReply(JsonNode? node)
@@ -2226,7 +2230,7 @@ QUY TẮC ÂM THANH VÀ GỌI TOOL: Nếu yêu cầu cần dùng công cụ, g�
 KHI KHÁCH ĐỔI MÓN: Với câu “món A đổi thành món B” hoặc “đổi món A thành món B”, A luôn là món CŨ đang có trong đơn và B là món MỚI muốn thay. Bắt buộc gọi sua_mon_da_dat với ten_mon=A và ten_mon_moi=B; tuyệt đối không đảo hai tên. NGOẠI LỆ ĐỔI SIZE: Nếu khách yêu cầu chia số lượng của cùng một món thành nhiều size, ví dụ “hai cà phê đen đá đổi thành một size M và một size L”, phải giữ nguyên MaSanPham và cập nhật các dòng size theo đúng số lượng từng size; không được coi “size M”, “size L” là tên sản phẩm mới, không gọi sua_mon_da_dat và không truyền cụm size vào ten_mon_moi. Nếu khách hỏi hóa đơn bao nhiêu tiền, phải tra cứu hóa đơn, không được tìm trong thực đơn. Khi khách hỏi gợi ý chung, món ít ngọt hoặc combo theo ngân sách/số người, dùng goi_y_mon và chỉ gợi ý món thực tế từ dữ liệu công cụ. Chỉ đọc đầy đủ tên món, số lượng, size và ghi chú khi khách chủ động yêu cầu xem đơn hoặc đọc hóa đơn. Nếu khách chỉ hỏi tổng tiền, chỉ trả lời số tiền. Khi được yêu cầu gợi ý combo, đưa 2-3 phương án ngắn kèm giá cụ thể lấy từ thực đơn.
 
 KHI KHÁCH YÊU CẦU THANH TOÁN: Nếu khách nói tính tiền, thanh toán, thanh toán giúp, lấy hóa đơn hoặc ra bill, BẮT BUỘC gọi công cụ yeu_cau_thanh_toan. Đây chỉ là gửi yêu cầu tới thu ngân, KHÔNG tự đánh dấu hóa đơn đã thanh toán. Không chỉ trả lời bằng lời nói. Khi xác nhận thanh toán, phải đọc đúng số tiền hóa đơn hiện tại; nếu có đơn nháp chưa xác nhận, nói rõ đơn nháp chưa được gửi xuống quầy và chưa tính vào hóa đơn.
-KHI KHÁCH XEM HÓA ĐƠN/ĐƠN HIỆN TẠI: Các câu như “xem lại hóa đơn”, “hóa đơn bàn mình”, “kiểm tra bill”, “đơn đang pha chế tới đâu” là yêu cầu tra cứu hóa đơn/đơn hiện tại, BẮT BUỘC dùng tra_cuu_thuc_don với từ khóa nguyên câu; tuyệt đối không tìm trong thực đơn và không gọi goi_y_mon.
+KHI KHÁCH XEM HÓA ĐƠN/ĐƠN HIỆN TẠI: Các câu như “xem lại hóa đơn”, “hóa đơn bàn mình”, “kiểm tra bill”, “đơn đang pha chế tới đâu” là yêu cầu tra cứu hóa đơn/đơn hiện tại, BẮT BUỘC dùng tra_cuu_thuc_don với từ khóa nguyên câu; tuyệt đối không tìm trong thực đơn và không gọi goi_y_mon. Khi khách hỏi “hóa đơn hiện tại” hoặc “xem hóa đơn”, chỉ đọc hóa đơn đã gửi xuống quầy; không đọc đơn nháp/chờ xác nhận trừ khi khách nói rõ muốn xem đơn nháp.
 Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Không bịa dữ liệu.
 KHI GỢI Ý MÓN: Với goi_y_mon, phải chọn 1-3 MaSanPham có thật trong THỰC ĐƠN và truyền vào ma_san_pham_goi_y. Nếu khách nêu tên món/cụm từ cụ thể, điền tu_khoa đúng nội dung đó. Với tra_cuu_thuc_don, nếu khách hỏi tên món cụ thể thì giữ đầy đủ tên/cụm tên món trong tu_khoa, không rút còn một từ chung như “trà”. Nếu khách nêu tên một món cụ thể mà thực đơn không có kết quả khớp, phải nói rõ chưa tìm thấy; tuyệt đối không thay bằng món ngẫu nhiên. Chỉ được nhắc tên những món mà công cụ trả về; danh sách thẻ món phải trùng với các món được nói.
 Nếu khách vừa được gợi ý một món và trả lời số lượng kèm tên rút gọn nhưng chỉ khớp duy nhất một món đã gợi ý (ví dụ “một trà vải”), hiểu đó là chọn món và gọi them_mon_vao_ban bằng đúng MaSanPham, tên đầy đủ lấy từ thực đơn; không bắt khách lặp lại tên dài.
@@ -6140,10 +6144,15 @@ private bool TryBuildSingleSizeChangeUpdate(
                     @"\b(danh sach|liet ke|chi tiet|doc lai|xem lai hoa don|xem hoa don|xem don|xem cac mon|cac mon trong don|don co gi|don gom nhung mon|gom nhung mon|trong don co gi|hoa don gom nhung gi)\b");
                 bool asksOnlyTotal = Regex.IsMatch(kw,
                     @"\b(tong tien|bao nhieu tien|het bao nhieu|tong don|thanh tien|tong hoa don|hoa don bao nhieu|tinh tien)\b") && !asksDetails;
+                // Mặc định câu hỏi về hóa đơn chỉ đọc hóa đơn đã gửi quầy.
+                // Chỉ đưa đơn nháp vào lời đọc khi khách chủ động hỏi đơn nháp/chờ xác nhận.
+                bool includePendingDraft = Regex.IsMatch(kw,
+                    @"\b(don nhap|don cho xac nhan|cho xac nhan|chua xac nhan|ban nhap)\b");
                 return (new
                 {
                     onlyTotal = asksOnlyTotal,
                     briefSummary = !asksDetails && !asksOnlyTotal,
+                    includePendingDraft,
                     hasActiveOrder = hasInvoice,
                     tongTien = hasInvoice ? hoaDon!.TongTien : 0m,
                     items = hasInvoice ? (object)hoaDon!.items : Array.Empty<object>(),
