@@ -3211,27 +3211,28 @@
         livePendingPcmQueueDuration = 0;
     }
 
-    // Tăng nhịp phát đồng đều để giọng Bé Phin gần với tốc độ hội thoại trên màn hình.
-    const LIVE_AUDIO_PLAYBACK_RATE = 1.20;
+    // Phát PCM đúng tốc độ gốc của Gemini Live để giữ cao độ và chất giọng tự nhiên.
+    // Tăng tốc trực tiếp bằng playbackRate làm giọng cao hơn và dễ lộ lỗi đệm khi luồng đến không đều.
+    const LIVE_AUDIO_PLAYBACK_RATE = 1.0;
 
     function scheduleGeminiLivePcmQueue(forceFlush = false) {
         if (!liveAudioContext || livePcmQueue.length === 0) return;
 
         const now = liveAudioContext.currentTime;
-        const scheduledAhead = Math.max(0, liveNextPlaybackTime - now);
-        const underrun = livePlaybackStartedForTurn && scheduledAhead <= 0.18;
-        const needsStart = !livePlaybackStartedForTurn || underrun;
+        const scheduledAhead = liveNextPlaybackTime - now;
+        // Chỉ khởi động lại khi lịch phát thực sự đã cạn. Không reset pointer chỉ vì
+        // phần âm thanh còn lại dưới 180 ms; reset sớm sẽ khiến chunk mới chồng lên chunk cũ.
+        const needsStart = !livePlaybackStartedForTurn || scheduledAhead <= 0.005;
 
         if (needsStart) {
-            // Chỉ đệm dài ở đầu lượt. Nếu luồng bị hụt giữa câu, tiếp tục với
-            // khoảng chờ ngắn để tránh tạo thêm khoảng lặng dài giữa các từ.
-            const minimumBuffered = livePlaybackStartedForTurn ? 0.10 : 0.18;
+            const isFirstStart = !livePlaybackStartedForTurn;
+            const minimumBuffered = isFirstStart ? 0.16 : 0.12;
             if (!forceFlush && livePcmQueueDuration < minimumBuffered) {
                 livePlaybackPrimed = false;
                 return;
             }
-            const leadTime = forceFlush ? 0.02 : (livePlaybackStartedForTurn ? 0.02 : 0.04);
-            liveNextPlaybackTime = now + leadTime;
+
+            liveNextPlaybackTime = now + (forceFlush ? 0.02 : 0.035);
             livePlaybackStartedForTurn = true;
             livePlaybackPrimed = true;
         }
@@ -3245,9 +3246,10 @@
             source.playbackRate.value = LIVE_AUDIO_PLAYBACK_RATE;
             source.connect(liveAudioContext.destination);
 
+            // Mỗi chunk bắt đầu đúng tại điểm kết thúc chunk trước, không tạo lịch mới
+            // chồng lên các nguồn đã được xếp lịch.
             const startAt = Math.max(liveNextPlaybackTime, liveAudioContext.currentTime + 0.005);
-            // Lập lịch theo thời lượng phát thực tế sau khi tăng tốc nhẹ.
-            liveNextPlaybackTime = startAt + (buffer.duration / LIVE_AUDIO_PLAYBACK_RATE);
+            liveNextPlaybackTime = startAt + buffer.duration;
             liveAudioSources.add(source);
             source.onended = () => {
                 liveAudioSources.delete(source);
@@ -3865,7 +3867,7 @@
         }
 
         // Hiển thị câu xác nhận backend trước; phần âm thanh sau toolResponse
-        // được phát bởi chính Gemini Live với voice Aoede (nữ), không dùng Google TTS.
+        // được phát bởi chính Gemini Live với voice Sulafat (nữ, ấm áp), không dùng Google TTS.
         if (functionResponses.length && finalToolReply) {
             const exactReply = finalToolReply.trim();
             liveExpectedExactReply = exactReply;
