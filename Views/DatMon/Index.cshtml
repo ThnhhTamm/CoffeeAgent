@@ -766,27 +766,31 @@
         }
         .robot-status-pill span { text-overflow: ellipsis; }
 
-        /* ===== NÂNG CẤP GIAO DIỆN MÀN HÌNH CHÀO MỪNG (GIỮ NGUYÊN HIỆU ỨNG ĐỘNG) ===== */
+/* ===== NÂNG CẤP GIAO DIỆN MÀN HÌNH CHÀO MỪNG (TÔNG TRẦM DỊU MẮT, KHÔNG CHÓI) ===== */
 .welcome-hero {
-    background: radial-gradient(circle at 80% 18%, rgba(212, 146, 82, 0.32) 0%, rgba(62, 37, 23, 0.96) 46%, #24140B 100%) !important;
+    background: linear-gradient(175deg, #2A1910 0%, #3A2317 42%, #4B2E1E 68%, #2E1B11 100%) !important;
+}
+
+.welcome-wave-bg {
+    background: #F4EAE0 !important;
 }
 
 .welcome-logo-badge {
     width: 44px;
     height: 44px;
     border-radius: 50%;
-    background: radial-gradient(circle at 30% 30%, #6D4529 0%, #2E190E 100%);
-    border: 1.5px solid #D9A76A;
-    box-shadow: 0 0 14px rgba(217, 167, 106, 0.38);
+    background: #3B2417;
+    border: 1.5px solid #B08962;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
     display: flex;
     align-items: center;
     justify-content: center;
 }
 
 .table-pill {
-    background: rgba(245, 230, 211, 0.16) !important;
-    color: #FFF4E4 !important;
-    border: 1px solid rgba(245, 230, 211, 0.45);
+    background: rgba(255, 244, 230, 0.12) !important;
+    color: #F2DFC8 !important;
+    border: 1px solid rgba(226, 198, 166, 0.35);
     backdrop-filter: blur(6px);
     display: inline-flex;
     align-items: center;
@@ -795,41 +799,43 @@
 }
 
 .hello-title-gold {
-    font-size: 1.85rem;
+    font-size: 1.6rem;
     font-weight: 800;
-    letter-spacing: -0.4px;
-    line-height: 1.2;
-    color: #F6DFC0;
-    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+    letter-spacing: -0.3px;
+    line-height: 1.25;
+    color: #F3DEC5;
+    text-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+    white-space: nowrap;
 }
 
 .hero-speech-bubble {
-    background: #FFF9F0 !important;
-    border: 2px solid #E2B887 !important;
+    background: #FFFDF9 !important;
+    border: 1.5px solid #C8A17A !important;
     border-radius: 18px !important;
     max-width: 265px !important;
     padding: 9px 15px !important;
-    font-size: 0.8rem !important;
-    box-shadow: 0 8px 22px rgba(44, 26, 16, 0.24), inset 0 0 0 1px rgba(255, 255, 255, 0.8) !important;
+    font-size: 0.79rem !important;
+    color: #3A2417 !important;
+    box-shadow: 0 6px 16px rgba(44, 26, 16, 0.18) !important;
 }
 .hero-speech-bubble::before {
-    border-color: #E2B887 transparent transparent !important;
+    border-color: #C8A17A transparent transparent !important;
 }
 .hero-speech-bubble::after {
-    border-color: #FFF9F0 transparent transparent !important;
+    border-color: #FFFDF9 transparent transparent !important;
 }
 
-/* 3 nhãn nổi xung quanh Bé Phin AI */
+/* 3 nhãn nổi dịu mắt hơn, không bị trắng gắt */
 .hero-float-chip {
     position: absolute;
-    background: #FFFFFF;
-    color: var(--espresso-dark);
-    font-size: 0.72rem;
+    background: #FCF7F1;
+    color: #3B2518;
+    font-size: 0.71rem;
     font-weight: 700;
     padding: 6px 12px;
     border-radius: 999px;
-    box-shadow: 0 6px 16px rgba(44, 26, 16, 0.14);
-    border: 1px solid #F0E3D6;
+    box-shadow: 0 4px 12px rgba(44, 26, 16, 0.10);
+    border: 1px solid #E5D4C3;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -858,29 +864,29 @@
     50% { transform: translateY(-5px); }
 }
 
-/* Nút chính viền vàng ánh kim */
+/* Nút chính nâu cà phê lì, viền đồng trầm */
 .btn-menu-gold {
-    background: linear-gradient(180deg, #6E472C 0%, #3E2414 100%);
-    border: 1.8px solid #D8A972;
+    background: linear-gradient(180deg, #563723 0%, #372013 100%);
+    border: 1.5px solid #B68B5F;
     border-radius: 18px;
     padding: 12px 16px;
-    color: #FFFFFF;
+    color: #FFF8F0;
     width: 100%;
-    box-shadow: 0 10px 22px rgba(44, 26, 16, 0.28), inset 0 1px 0 rgba(255, 240, 220, 0.35);
+    box-shadow: 0 8px 18px rgba(44, 26, 16, 0.22);
     transition: transform 0.16s ease, filter 0.16s ease;
 }
 .btn-menu-gold:active {
     transform: scale(0.98);
-    filter: brightness(0.96);
+    filter: brightness(0.95);
 }
 
-/* Thẻ gọi món giọng nói */
+/* Thẻ gọi món giọng nói đồng bộ nền kem ấm */
 .btn-voice-card {
-    background: rgba(255, 252, 247, 0.95);
-    border: 1.5px solid #EAD8C5;
+    background: #FCF7F1;
+    border: 1.5px solid #E2D0BE;
     border-radius: 18px;
     padding: 12px 14px;
-    box-shadow: 0 6px 18px rgba(44, 26, 16, 0.08);
+    box-shadow: 0 4px 14px rgba(44, 26, 16, 0.06);
     cursor: pointer;
     position: relative;
     overflow: hidden;
@@ -893,17 +899,16 @@
     width: 48px;
     height: 48px;
     border-radius: 50%;
-    background: radial-gradient(circle at 30% 30%, #6D4529 0%, #2C1A10 100%);
-    border: 2px solid #DFB582;
-    box-shadow: 0 4px 12px rgba(44, 26, 16, 0.22);
-    color: #FFF4E4;
+    background: #3B2417;
+    border: 1.8px solid #B88F65;
+    box-shadow: 0 4px 10px rgba(44, 26, 16, 0.18);
+    color: #F3DEC5;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
 }
 
-/* Sóng âm nhỏ trang trí ở góc dưới phải */
 .mini-wave {
     position: absolute;
     right: 16px;
@@ -912,13 +917,13 @@
     align-items: center;
     gap: 3px;
     height: 16px;
-    opacity: 0.45;
+    opacity: 0.4;
     pointer-events: none;
 }
 .mini-wave span {
     width: 3px;
     border-radius: 3px;
-    background: #C08B5C;
+    background: #9E734E;
     animation: miniWave 1.2s ease-in-out infinite alternate;
 }
 .mini-wave span:nth-child(1) { height: 6px; animation-delay: 0.1s; }
