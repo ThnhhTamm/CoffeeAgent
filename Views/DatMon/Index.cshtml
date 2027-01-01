@@ -1221,16 +1221,17 @@
 #screen-robot .robot-scroll-area {
     flex: 1 1 0;
     min-height: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
-    padding: 4px 14px 12px !important;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior: contain;
-    scrollbar-width: none;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 4px 14px 10px !important;
 }
 
-#screen-robot .robot-scroll-area::-webkit-scrollbar {
-    display: none;
+#screen-robot #robotSuggestedBox {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
 }
 
 #screen-robot #robotSuggestedBox.px-3 {
@@ -1238,31 +1239,20 @@
     padding-right: 0 !important;
 }
 
-/* Không tạo thêm thanh cuộn bên ngoài thẻ đơn */
-#robotSuggestedBox.has-pending-order,
-#robotSuggestedBox.has-suggestions {
-    max-height: none !important;
-    overflow: visible !important;
-    padding-bottom: 10px !important;
-}
-
-/* Thẻ đơn chờ xác nhận */
-#robotSuggestedBox > div {
-    background: #FFFDF9 !important;
-    border: 1px solid #EADAC8 !important;
-    border-radius: 18px !important;
-    box-shadow: 0 5px 16px rgba(58, 36, 23, 0.09) !important;
-}
-
+/* Cho thẻ Đơn chờ xác nhận giãn full đến vạch thanh nhập tin nhắn */
 .robot-pending-order-card {
-    height: min(34vh, 285px) !important;
-    max-height: min(34vh, 285px) !important;
-    min-height: 160px !important;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    height: 100% !important;
+    max-height: 100% !important;
+    min-height: 0 !important;
+    margin-bottom: 0 !important;
     border-radius: 18px;
     overflow: hidden;
 }
 
-/* Chỉ cuộn danh sách món bên trong */
+/* Chỉ cuộn danh sách món bên trong + ẩn thanh cuộn xám */
 .robot-order-items-list {
     flex: 1 1 auto;
     min-height: 0;
@@ -1271,6 +1261,10 @@
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
+}
+
+.robot-order-items-list::-webkit-scrollbar {
+    display: none;
 }
 
 .robot-order-items-list::-webkit-scrollbar {
