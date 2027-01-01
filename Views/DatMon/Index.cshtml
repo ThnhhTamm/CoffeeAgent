@@ -972,6 +972,39 @@
     from { transform: scaleY(0.5); }
     to { transform: scaleY(1); }
 }
+
+/* ===== CỐ ĐỊNH GIAO DIỆN BÉ PHIN AI, CHỈ CUỘN PHẦN ĐƠN/COMBO Ở GIỮA ===== */
+#screen-robot.active {
+    display: flex !important;
+    flex-direction: column;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    padding-bottom: 0 !important;
+}
+
+.robot-top-fixed {
+    flex: 0 0 auto;
+    z-index: 5;
+}
+
+.robot-scroll-area {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding: 4px 0 10px;
+}
+
+.robot-bottom-fixed {
+    flex: 0 0 auto;
+    background: var(--latte-bg, #F4EAE0);
+    padding: 8px 16px 76px; /* Chừa 76px để không bị thanh tab dưới cùng đè lên */
+    border-top: 1px solid rgba(58, 36, 23, 0.08);
+    z-index: 10;
+}
 </style>
 </head>
 <body>
@@ -1007,7 +1040,7 @@
 
         <!-- Lời chào -->
         <div class="mt-2 welcome-content-layer">
-            <h1 class="hello-title-gold mb-1">Hôm nay uống gì bạn ơi? 🥰</h1>
+            <h1 class="hello-title-gold mb-1">Hôm nay uống gì bạn ơi? </h1>
             <div class="fw-bold mb-1" style="font-size: 0.94rem; color: #FFF8F0;">
                 Để Bé Phin AI pha cho bạn một ly thật ngon nhé! ✨
             </div>
@@ -1200,131 +1233,139 @@
     <!-- =========================================================
          MÀN HÌNH 4: BÉ PHIN AI BARISTA TƯƠNG TÁC (GIỌNG NÓI + TIN NHẮN)
          ========================================================= -->
-    <div id="screen-robot" class="screen-view">
-        <div class="app-topbar">
-            <button onclick="switchScreen('menu')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
-            <div class="text-center">
-                <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Bé Phin AI</h6>
-                <small id="liveBadgeLabel" class="text-muted" style="font-size: 0.68rem;">Trợ lý gọi món bằng giọng nói và tin nhắn</small>
-            </div>
-            <span class="badge rounded-pill" style="background: #E8F5E4; color: #2D5A22;">@maBanHienThi</span>
-        </div>
-
-        <div class="robot-interactive-stage">
-            <div class="speech-bubble" id="robotSpeechText">
-                Chào anh chị! Em là <strong>Bé Phin AI</strong> ☕ Anh chị cứ <strong>chạm vào em</strong> để nói nhu cầu hoặc ngân sách, em sẽ tư vấn và lên đơn ạ!
+    <div id="screen-robot" class="screen-view robot-screen-fixed">
+        <!-- 1. PHẦN TRÊN CỐ ĐỊNH: Header + Khung robot -->
+        <div class="robot-top-fixed">
+            <div class="app-topbar">
+                <button onclick="switchScreen('menu')" class="btn-back-circle"><i class="bi bi-chevron-left"></i></button>
+                <div class="text-center">
+                    <h6 class="fw-bold mb-0" style="color: var(--espresso-dark);">Bé Phin AI</h6>
+                    <small id="liveBadgeLabel" class="text-muted" style="font-size: 0.68rem;">Trợ lý gọi món bằng giọng nói và tin nhắn</small>
+                </div>
+                <span class="badge rounded-pill" style="background: #E8F5E4; color: #2D5A22;">@maBanHienThi</span>
             </div>
 
-            <div id="robotTouchActor" class="robot-touch-zone" onclick="toggleVoiceRecognition()">
-                <div class="sound-ripple"></div>
-                <div class="sound-ripple delay-1"></div>
+            <div class="robot-interactive-stage">
+                <div class="speech-bubble" id="robotSpeechText">
+                    Chào anh chị! Em là <strong>Bé Phin AI</strong> ☕ Anh chị cứ <strong>chạm vào em</strong> để nói nhu cầu hoặc ngân sách, em sẽ tư vấn và lên đơn ạ!
+                </div>
 
-                <svg width="168" height="174" viewBox="0 0 240 250" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <defs>
-                        <radialGradient id="rBodyGrad" cx="35%" cy="25%" r="75%">
-                            <stop offset="0%" stop-color="#FFFFFF"/>
-                            <stop offset="70%" stop-color="#F2EAE2"/>
-                            <stop offset="100%" stop-color="#D9C8B8"/>
-                        </radialGradient>
-                        <linearGradient id="rVisorGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stop-color="#1E293B"/>
-                            <stop offset="100%" stop-color="#0F172A"/>
-                        </linearGradient>
-                        <linearGradient id="rApronGrad" x1="0" y1="0" x2="1" y2="1">
-                            <stop offset="0%" stop-color="#8B5E3C"/>
-                            <stop offset="100%" stop-color="#4A2E1B"/>
-                        </linearGradient>
-                    </defs>
+                <div id="robotTouchActor" class="robot-touch-zone" onclick="toggleVoiceRecognition()">
+                    <div class="sound-ripple"></div>
+                    <div class="sound-ripple delay-1"></div>
 
-                    <g id="botLeftArmGroup">
-                        <rect x="26" y="142" width="38" height="20" rx="10" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
-                        <circle cx="24" cy="152" r="11" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="2"/>
-                    </g>
+                    <svg width="168" height="174" viewBox="0 0 240 250" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <defs>
+                            <radialGradient id="rBodyGrad" cx="35%" cy="25%" r="75%">
+                                <stop offset="0%" stop-color="#FFFFFF"/>
+                                <stop offset="70%" stop-color="#F2EAE2"/>
+                                <stop offset="100%" stop-color="#D9C8B8"/>
+                            </radialGradient>
+                            <linearGradient id="rVisorGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="#1E293B"/>
+                                <stop offset="100%" stop-color="#0F172A"/>
+                            </linearGradient>
+                            <linearGradient id="rApronGrad" x1="0" y1="0" x2="1" y2="1">
+                                <stop offset="0%" stop-color="#8B5E3C"/>
+                                <stop offset="100%" stop-color="#4A2E1B"/>
+                            </linearGradient>
+                        </defs>
 
-                    <g id="botRightArmGroup">
-                        <rect x="176" y="142" width="38" height="20" rx="10" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
-                        <circle cx="216" cy="152" r="11" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="2"/>
-                    </g>
-
-                    <rect x="68" y="138" width="104" height="86" rx="42" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
-                    <path d="M84 152 H156 L162 212 C162 219 156 224 148 224 H92 C84 224 78 219 78 212 L84 152 Z" fill="url(#rApronGrad)"/>
-                    <circle cx="120" cy="186" r="14" fill="#FAF5F0" fill-opacity="0.18"/>
-                    <path d="M113 182 H127 L125 194 H115 L113 182 Z" fill="#F5E6D3"/>
-
-                    <g id="botHeadGroup">
-                        <rect id="botEarGlowLeft" x="43" y="80" width="15" height="38" rx="7.5" fill="#C07A3E"/>
-                        <rect id="botEarGlowRight" x="182" y="80" width="15" height="38" rx="7.5" fill="#C07A3E"/>
-                        <rect x="54" y="54" width="132" height="90" rx="44" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2.5"/>
-                        <path d="M78 58 C65 56 62 36 78 32 C84 16 112 14 120 24 C128 14 156 16 162 32 C178 36 175 56 162 58 Z" fill="#FFFFFF" stroke="#D5C7B8" stroke-width="2"/>
-                        <rect x="80" y="50" width="80" height="10" rx="5" fill="#C07A3E"/>
-                        <rect x="68" y="68" width="104" height="62" rx="31" fill="url(#rVisorGrad)"/>
-                        <path d="M84 76 Q120 71 154 76" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round"/>
-
-                        <g id="botEyesNormal">
-                            <path d="M87 98 Q96 86 105 98" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
-                            <path d="M135 98 Q144 86 153 98" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                        <g id="botLeftArmGroup">
+                            <rect x="26" y="142" width="38" height="20" rx="10" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
+                            <circle cx="24" cy="152" r="11" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="2"/>
                         </g>
 
-                        <g id="botEyesListening" style="display: none;">
-                            <circle cx="96" cy="95" r="9.5" fill="#5CE1E6"/>
-                            <circle cx="99" cy="92" r="3" fill="#FFFFFF"/>
-                            <circle cx="144" cy="95" r="9.5" fill="#5CE1E6"/>
-                            <circle cx="147" cy="92" r="3" fill="#FFFFFF"/>
+                        <g id="botRightArmGroup">
+                            <rect x="176" y="142" width="38" height="20" rx="10" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
+                            <circle cx="216" cy="152" r="11" fill="#FFFFFF" stroke="#CBB9A8" stroke-width="2"/>
                         </g>
 
-                        <ellipse cx="83" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
-                        <ellipse cx="157" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
-                        <path id="botMouthTalk" d="M113 108 Q120 116 127 108" stroke="#5CE1E6" stroke-width="3.8" stroke-linecap="round" fill="none"/>
-                    </g>
-                </svg>
+                        <rect x="68" y="138" width="104" height="86" rx="42" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2"/>
+                        <path d="M84 152 H156 L162 212 C162 219 156 224 148 224 H92 C84 224 78 219 78 212 L84 152 Z" fill="url(#rApronGrad)"/>
+                        <circle cx="120" cy="186" r="14" fill="#FAF5F0" fill-opacity="0.18"/>
+                        <path d="M113 182 H127 L125 194 H115 L113 182 Z" fill="#F5E6D3"/>
 
-                <div class="voice-equalizer">
-                    <span class="eq-bar"></span>
-                    <span class="eq-bar"></span>
-                    <span class="eq-bar"></span>
-                    <span class="eq-bar"></span>
-                    <span class="eq-bar"></span>
-                </div>
+                        <g id="botHeadGroup">
+                            <rect id="botEarGlowLeft" x="43" y="80" width="15" height="38" rx="7.5" fill="#C07A3E"/>
+                            <rect id="botEarGlowRight" x="182" y="80" width="15" height="38" rx="7.5" fill="#C07A3E"/>
+                            <rect x="54" y="54" width="132" height="90" rx="44" fill="url(#rBodyGrad)" stroke="#CBB9A8" stroke-width="2.5"/>
+                            <path d="M78 58 C65 56 62 36 78 32 C84 16 112 14 120 24 C128 14 156 16 162 32 C178 36 175 56 162 58 Z" fill="#FFFFFF" stroke="#D5C7B8" stroke-width="2"/>
+                            <rect x="80" y="50" width="80" height="10" rx="5" fill="#C07A3E"/>
+                            <rect x="68" y="68" width="104" height="62" rx="31" fill="url(#rVisorGrad)"/>
+                            <path d="M84 76 Q120 71 154 76" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round"/>
 
-                <div class="robot-status-pill" id="robotStatusPill">
-                    <i class="bi bi-mic-fill"></i>
-                    <span id="voiceStatusLabel">Chạm vào Bé Phin AI để nói</span>
+                            <g id="botEyesNormal">
+                                <path d="M87 98 Q96 86 105 98" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                                <path d="M135 98 Q144 86 153 98" stroke="#5CE1E6" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+                            </g>
+
+                            <g id="botEyesListening" style="display: none;">
+                                <circle cx="96" cy="95" r="9.5" fill="#5CE1E6"/>
+                                <circle cx="99" cy="92" r="3" fill="#FFFFFF"/>
+                                <circle cx="144" cy="95" r="9.5" fill="#5CE1E6"/>
+                                <circle cx="147" cy="92" r="3" fill="#FFFFFF"/>
+                            </g>
+
+                            <ellipse cx="83" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
+                            <ellipse cx="157" cy="108" rx="6" ry="3.5" fill="#FF8FA3" fill-opacity="0.7"/>
+                            <path id="botMouthTalk" d="M113 108 Q120 116 127 108" stroke="#5CE1E6" stroke-width="3.8" stroke-linecap="round" fill="none"/>
+                        </g>
+                    </svg>
+
+                    <div class="voice-equalizer">
+                        <span class="eq-bar"></span>
+                        <span class="eq-bar"></span>
+                        <span class="eq-bar"></span>
+                        <span class="eq-bar"></span>
+                        <span class="eq-bar"></span>
+                    </div>
+
+                    <div class="robot-status-pill" id="robotStatusPill">
+                        <i class="bi bi-mic-fill"></i>
+                        <span id="voiceStatusLabel">Chạm vào Bé Phin AI để nói</span>
+                    </div>
                 </div>
             </div>
         </div>
 
-        <div id="robotSuggestedBox" class="px-3 mb-2" style="max-height: min(42vh, 350px); min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;"></div>
-
-        <div class="px-3 mb-2">
-            <div class="row g-2 text-center">
-                <div class="col-4">
-                    <button onclick="sendToRobot('Mình có 75 nghìn, gợi ý combo đồ uống ít ngọt và bánh giúp mình nhé')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
-                        <i class="bi bi-stars text-warning d-block fs-5 mb-1"></i>Gợi ý combo
-                    </button>
-                </div>
-                <div class="col-4">
-                    <button onclick="sendToRobot('Đơn của bàn mình đang pha chế tới đâu rồi?')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
-                        <i class="bi bi-cup-hot text-primary d-block fs-5 mb-1"></i>Tiến độ đơn
-                    </button>
-                </div>
-                <div class="col-4">
-                    <button onclick="switchScreen('payment')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
-                        <i class="bi bi-receipt text-success d-block fs-5 mb-1"></i>Thanh toán
-                    </button>
-                </div>
-            </div>
+        <!-- 2. PHẦN GIỮA CUỘN ĐỘC LẬP: Đơn chờ xác nhận, combo, thẻ món... -->
+        <div class="robot-scroll-area">
+            <div id="robotSuggestedBox" class="px-3 mb-2"></div>
         </div>
 
-        <div class="px-3 mt-auto mb-2">
-            <div class="input-group bg-white rounded-4 border p-1 shadow-sm" style="border-color: var(--border-soft) !important;">
-                <input type="text" id="robotChatInput" class="form-control border-0 shadow-none small" placeholder="Nhập tin nhắn..." onkeypress="if(event.key==='Enter') sendChatInput()" />
-                <button onclick="sendChatInput()" class="btn rounded-3 text-white px-3" style="background: var(--espresso-dark);">
-                    <i class="bi bi-send-fill"></i>
-                </button>
+        <!-- 3. PHẦN DƯỚI CỐ ĐỊNH: 3 nút nhanh + ô nhập tin nhắn -->
+        <div class="robot-bottom-fixed">
+            <div class="mb-2">
+                <div class="row g-2 text-center">
+                    <div class="col-4">
+                        <button onclick="sendToRobot('Mình có 75 nghìn, gợi ý combo đồ uống ít ngọt và bánh giúp mình nhé')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
+                            <i class="bi bi-stars text-warning d-block fs-5 mb-1"></i>Gợi ý combo
+                        </button>
+                    </div>
+                    <div class="col-4">
+                        <button onclick="sendToRobot('Đơn của bàn mình đang pha chế tới đâu rồi?')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
+                            <i class="bi bi-cup-hot text-primary d-block fs-5 mb-1"></i>Tiến độ đơn
+                        </button>
+                    </div>
+                    <div class="col-4">
+                        <button onclick="switchScreen('payment')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
+                            <i class="bi bi-receipt text-success d-block fs-5 mb-1"></i>Thanh toán
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div>
+                <div class="input-group bg-white rounded-4 border p-1 shadow-sm" style="border-color: var(--border-soft) !important;">
+                    <input type="text" id="robotChatInput" class="form-control border-0 shadow-none small" placeholder="Nhập tin nhắn..." onkeypress="if(event.key==='Enter') sendChatInput()" />
+                    <button onclick="sendChatInput()" class="btn rounded-3 text-white px-3" style="background: var(--espresso-dark);">
+                        <i class="bi bi-send-fill"></i>
+                    </button>
+                </div>
             </div>
         </div>
     </div>
-
     <!-- =========================================================
          MÀN HÌNH 5: GIỎ HÀNG VÀ XÁC NHẬN ĐƠN
          ========================================================= -->
