@@ -973,7 +973,7 @@
     to { transform: scaleY(1); }
 }
 
-/* ===== CỐ ĐỊNH GIAO DIỆN BÉ PHIN AI, CHỈ CUỘN PHẦN ĐƠN/COMBO Ở GIỮA ===== */
+/* ===== CỐ ĐỊNH GIAO DIỆN BÉ PHIN AI (BẢN GỌN ĐẸP, RỘNG CHỖ XEM ĐƠN) ===== */
 #screen-robot.active {
     display: flex !important;
     flex-direction: column;
@@ -988,22 +988,70 @@
     z-index: 5;
 }
 
+/* Thu gọn khung nâu robot để nhường chỗ cho phần Đơn chờ xác nhận ở giữa */
+#screen-robot .robot-interactive-stage {
+    padding: 10px 12px 10px !important;
+    margin: 0 14px 8px !important;
+    border-radius: 20px !important;
+}
+#screen-robot .speech-bubble {
+    padding: 8px 12px !important;
+    font-size: 0.78rem !important;
+    line-height: 1.38 !important;
+    margin-bottom: 6px !important;
+}
+#screen-robot .robot-touch-zone {
+    padding: 2px 10px !important;
+}
+#screen-robot .robot-touch-zone svg {
+    width: 108px !important;
+    height: auto !important;
+}
+#screen-robot .sound-ripple {
+    width: 110px !important;
+    height: 110px !important;
+}
+#screen-robot .robot-status-pill {
+    font-size: 0.72rem !important;
+    padding: 4px 12px !important;
+    margin-top: 2px !important;
+}
+
+/* Phần giữa rộng rãi hơn và ẩn thanh cuộn thô của Windows */
 .robot-scroll-area {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
-    padding: 4px 0 10px;
+    padding: 2px 0 8px;
+    scrollbar-width: none; /* ẩn thanh cuộn trên Firefox */
+}
+.robot-scroll-area::-webkit-scrollbar {
+    display: none; /* ẩn thanh cuộn thô trên Chrome/Edge */
 }
 
+/* Thu gọn 3 nút nhanh thành hàng ngang nhỏ gọn */
 .robot-bottom-fixed {
     flex: 0 0 auto;
     background: var(--latte-bg, #F4EAE0);
-    padding: 8px 16px 76px; /* Chừa 76px để không bị thanh tab dưới cùng đè lên */
-    border-top: 1px solid rgba(58, 36, 23, 0.08);
+    padding: 8px 14px 82px !important; /* chừa chỗ tránh đụng nút tròn giữa */
+    border-top: 1px solid rgba(58, 36, 23, 0.06);
     z-index: 10;
+}
+.robot-bottom-fixed .btn {
+    padding: 6px 4px !important;
+    border-radius: 12px !important;
+    font-size: 0.7rem !important;
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+}
+.robot-bottom-fixed .btn i {
+    display: inline !important;
+    font-size: 0.9rem !important;
+    margin-bottom: 0 !important;
 }
 </style>
 </head>
@@ -1334,35 +1382,13 @@
             <div id="robotSuggestedBox" class="px-3 mb-2"></div>
         </div>
 
-        <!-- 3. PHẦN DƯỚI CỐ ĐỊNH: 3 nút nhanh + ô nhập tin nhắn -->
+        <!-- 3. PHẦN DƯỚI CỐ ĐỊNH: Chỉ giữ lại ô nhập tin nhắn -->
         <div class="robot-bottom-fixed">
-            <div class="mb-2">
-                <div class="row g-2 text-center">
-                    <div class="col-4">
-                        <button onclick="sendToRobot('Mình có 75 nghìn, gợi ý combo đồ uống ít ngọt và bánh giúp mình nhé')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
-                            <i class="bi bi-stars text-warning d-block fs-5 mb-1"></i>Gợi ý combo
-                        </button>
-                    </div>
-                    <div class="col-4">
-                        <button onclick="sendToRobot('Đơn của bàn mình đang pha chế tới đâu rồi?')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
-                            <i class="bi bi-cup-hot text-primary d-block fs-5 mb-1"></i>Tiến độ đơn
-                        </button>
-                    </div>
-                    <div class="col-4">
-                        <button onclick="switchScreen('payment')" class="btn bg-white border w-100 py-2 rounded-4 small fw-semibold" style="border-color: var(--border-soft) !important; font-size: 0.75rem;">
-                            <i class="bi bi-receipt text-success d-block fs-5 mb-1"></i>Thanh toán
-                        </button>
-                    </div>
-                </div>
-            </div>
-
-            <div>
-                <div class="input-group bg-white rounded-4 border p-1 shadow-sm" style="border-color: var(--border-soft) !important;">
-                    <input type="text" id="robotChatInput" class="form-control border-0 shadow-none small" placeholder="Nhập tin nhắn..." onkeypress="if(event.key==='Enter') sendChatInput()" />
-                    <button onclick="sendChatInput()" class="btn rounded-3 text-white px-3" style="background: var(--espresso-dark);">
-                        <i class="bi bi-send-fill"></i>
-                    </button>
-                </div>
+            <div class="input-group bg-white rounded-4 border p-1 shadow-sm" style="border-color: var(--border-soft) !important;">
+                <input type="text" id="robotChatInput" class="form-control border-0 shadow-none small" placeholder="Nhập tin nhắn..." onkeypress="if(event.key==='Enter') sendChatInput()" />
+                <button onclick="sendChatInput()" class="btn rounded-3 text-white px-3" style="background: var(--espresso-dark);">
+                    <i class="bi bi-send-fill"></i>
+                </button>
             </div>
         </div>
     </div>
