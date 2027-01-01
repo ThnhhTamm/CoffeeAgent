@@ -1385,10 +1385,18 @@
 
     function getSizeDisplayLabel(size) {
         const value = String(size || '').trim().toUpperCase();
-        if (value === 'S') return 'Cỡ nhỏ';
-        if (value === 'M') return 'Cỡ vừa';
-        if (value === 'L') return 'Cỡ lớn';
         return value;
+    }
+
+    function getCustomOrderNoteDisplay(note) {
+        const clean = String(note || '').replace(/^\s*(?:Size\s*[SML]|Cỡ\s*(?:[SML]|nhỏ|vừa|lớn))\s*,?\s*/i, '').trim();
+        if (!clean) return '';
+        const normalize = value => String(value || '').toLocaleLowerCase('vi-VN')
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim();
+        return clean.split(',').map(part => part.trim()).filter(part => {
+            const value = normalize(part);
+            return value && !['duong thuong', 'da thuong', 'phuc vu ngay'].includes(value) && !/^size\s*[sml]$/.test(value);
+        }).join(', ');
     }
 
     function isFoodName(name) {
@@ -3248,7 +3256,7 @@
         if (needsStart) {
             const isFirstStart = !livePlaybackStartedForTurn;
             // Bộ đệm lớn hơn một chút để hấp thụ độ lệch thời gian khi PCM Live truyền theo từng chunk.
-            const minimumBuffered = isFirstStart ? 0.24 : 0.18;
+            const minimumBuffered = isFirstStart ? 0.18 : 0.14;
             if (!forceFlush && livePcmQueueDuration < minimumBuffered) {
                 livePlaybackPrimed = false;
                 return;
@@ -4659,7 +4667,8 @@
         if (!value) return false;
         const ready = await ensureGeminiLiveForText();
         if (ready) {
-            await waitForLivePlaybackToFinish();
+            // Không để câu cũ đang phát làm chậm câu trả lời mới.
+            stopGeminiLivePlayback();
             if (requestLiveAssistantSpeech(value)) return true;
         }
         // Live-only: giữ câu trả lời dạng chữ nếu chưa có audio, không gọi TTS khác.
@@ -4674,6 +4683,8 @@
         if (!value) return false;
 
         stopRobotSpeaking();
+        // Ngắt phần phát cũ ngay khi khách gửi yêu cầu mới để không phải chờ hàng đợi audio.
+        stopGeminiLivePlayback();
         lastInputWasVoice = fromVoice;
         liveCurrentUserTranscript = value;
         liveCurrentAssistantTranscript = '';
@@ -4700,7 +4711,6 @@
 
             const liveReady = await ensureGeminiLiveForText();
             if (liveReady) {
-                await waitForLivePlaybackToFinish();
                 if (sendLiveTextMessage(value)) return true;
             }
 
@@ -4989,9 +4999,8 @@
             .filter(Boolean);
 
         if (suggestions.length > 0) {
-            data.reply = suggestions.length === 1
-                ? `Dạ, em gợi ý ${suggestions[0]}. Anh chị muốn chọn món này ạ?`
-                : `Dạ, em gợi ý ${suggestions.join('; ')}. Anh chị muốn chọn món nào ạ?`;
+            // Giá và tên món đã có trên thẻ; chỉ nói một câu ngắn để khách không phải chờ đọc danh sách.
+            data.reply = 'Dạ, em đã chọn vài món phù hợp. Anh chị xem thẻ nhé ạ.';
         } else {
             data.reply = reply;
         }
@@ -5064,10 +5073,7 @@
 
             const itemsHtml = items.map(it => {
                 const sz = it.size ? ` - ${escapeRobotHtml(getSizeDisplayLabel(it.size))}` : '';
-                let cleanNote = String(it.ghiChu || '').replace(/^\s*Size\s*[SML]\s*,?\s*/i, '').trim();
-                if (/nóng|hot/i.test(String(it.tenSanPham || ''))) {
-                    cleanNote = cleanNote.replace(/(^|,\s*)Đá thường(?=\s*(,|$))/i, '').replace(/^\s*,|,\s*$/g, '').trim();
-                }
+                let cleanNote = getCustomOrderNoteDisplay(it.ghiChu);
                 const nt = cleanNote ? `<div class="small text-muted">${escapeRobotHtml(cleanNote)}</div>` : '';
                 return `
                     <div class="py-1 border-bottom" style="border-color: #F3E9DF !important;">

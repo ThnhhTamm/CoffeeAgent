@@ -1276,9 +1276,9 @@ namespace CoffeeAgent.Controllers
         {
             return (size ?? string.Empty).Trim().ToUpperInvariant() switch
             {
-                "S" => "cỡ nhỏ",
-                "M" => "cỡ vừa",
-                "L" => "cỡ lớn",
+                "S" => "size S",
+                "M" => "size M",
+                "L" => "size L",
                 _ => string.Empty
             };
         }
@@ -1307,6 +1307,25 @@ namespace CoffeeAgent.Controllers
             return Regex.Replace(note,
                 @"(^|,\s*)(?:Size\s*[SML]|(?:Cỡ|Co|Size)\s*(?:[SML]|nhỏ|vừa|lớn))\s*(,\s*)?",
                 "$1", RegexOptions.IgnoreCase).Trim(' ', ',');
+        }
+
+        private static string GetCustomOrderNoteForDisplay(string? note)
+        {
+            string clean = CleanOrderNoteSizePrefix(note);
+            if (string.IsNullOrWhiteSpace(clean)) return string.Empty;
+
+            var customParts = clean
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(part =>
+                {
+                    string normalized = NormalizeProductText(part);
+                    return normalized.Length > 0 && normalized is not ("duong thuong" or "da thuong" or "phuc vu ngay") &&
+                           !Regex.IsMatch(normalized, @"^size\s*[sml]$");
+                })
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return string.Join(", ", customParts);
         }
 
         private static string FormatVietnamLocalTime(DateTime storedTime)
@@ -1702,15 +1721,12 @@ namespace CoffeeAgent.Controllers
                     int qty = item?["soLuong"]?.GetValue<int>() ?? 1;
                     string note = item?["ghiChu"]?.GetValue<string>() ?? "";
                     string sizeCode = ExtractSizeFromOrderNote(note);
-                    string sizeText = string.IsNullOrWhiteSpace(sizeCode) ? "" : $", {GetSizeDisplayName(sizeCode)}";
-                    string cleanNote = CleanOrderNoteSizePrefix(note);
+                    string sizeText = string.IsNullOrWhiteSpace(sizeCode) ? "" : $" ({sizeCode})";
                     decimal unitPrice = item?["donGia"]?.GetValue<decimal>() ?? 0m;
                     decimal lineTotal = item?["thanhTien"]?.GetValue<decimal>() ?? (unitPrice * qty);
-                    string priceText = unitPrice > 0m
-                        ? $", đơn giá {unitPrice.ToString("N0", culture)} đồng, thành tiền {lineTotal.ToString("N0", culture)} đồng"
-                        : "";
-                    string noteText = string.IsNullOrWhiteSpace(cleanNote) ? "" : $", ghi chú {cleanNote}";
-                    return $"{qty} phần {name}{sizeText}{priceText}{noteText}";
+                    string noteText = GetCustomOrderNoteForDisplay(note);
+                    string customText = string.IsNullOrWhiteSpace(noteText) ? "" : $" (ghi chú: {noteText})";
+                    return $"{qty} x {name}{sizeText}: {lineTotal.ToString("N0", culture)} đồng{customText}";
                 }).Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? new List<string>();
                 string status = items != null && items.Count > 0 && items.All(item =>
                     string.Equals(item?["trangThai"]?.GetValue<string>(), "Đã hoàn thành & lên món", StringComparison.OrdinalIgnoreCase))
@@ -1733,16 +1749,15 @@ namespace CoffeeAgent.Controllers
                 {
                     string name = item?["tenSanPham"]?.GetValue<string>() ?? "món";
                     int count = item?["soLuong"]?.GetValue<int>() ?? 1;
-                    string size = item?["size"]?.GetValue<string>() ?? "";
+                    string size = (item?["size"]?.GetValue<string>() ?? "").Trim().ToUpperInvariant();
                     string note = item?["ghiChu"]?.GetValue<string>() ?? "";
                     decimal unitPrice = item?["donGia"]?.GetValue<decimal>() ?? 0m;
                     decimal lineTotal = item?["thanhTien"]?.GetValue<decimal>() ?? unitPrice * count;
-                    string cleanNote = CleanOrderNoteSizePrefix(note);
-                    string priceText = unitPrice > 0m
-                        ? $", đơn giá {unitPrice.ToString("N0", culture)} đồng, thành tiền {lineTotal.ToString("N0", culture)} đồng"
-                        : "";
-                    string noteText = string.IsNullOrWhiteSpace(cleanNote) ? "" : $", ghi chú {cleanNote}";
-                    return $"{count} phần {name}{(string.IsNullOrWhiteSpace(size) ? "" : ", " + GetSizeDisplayName(size))}{priceText}{noteText}";
+                    string sizeCode = size is "S" or "M" or "L" ? size : ExtractSizeFromOrderNote(note);
+                    string sizeText = string.IsNullOrWhiteSpace(sizeCode) ? "" : $" ({sizeCode})";
+                    string customNote = GetCustomOrderNoteForDisplay(note);
+                    string noteText = string.IsNullOrWhiteSpace(customNote) ? "" : $" (ghi chú: {customNote})";
+                    return $"{count} x {name}{sizeText}: {lineTotal.ToString("N0", culture)} đồng{noteText}";
                 }).ToList() ?? new List<string>();
                 string quantityText = qty > 0 ? $" ({qty} phần, {types} loại)" : "";
                 string namesText = draftNames.Count > 0 ? $" gồm {string.Join("; ", draftNames)}" : "";
@@ -1813,8 +1828,7 @@ namespace CoffeeAgent.Controllers
                     > 1 => $"cho nhóm {counts.First()} đến {counts.Last()} người",
                     _ => "theo số người anh chị yêu cầu"
                 };
-                return NormalizeRobotAddress(
-                    $"Dạ, em có {combos.Count} phương án kết hợp món {groupText}. Đây là gợi ý theo thực đơn hiện tại; tổng tiền nằm trên từng thẻ để anh chị chọn ạ.");
+                return NormalizeRobotAddress("Dạ, combo đã có trên thẻ. Anh chị chọn giúp em ạ.");
             }
 
             var items = node?["items"] as JsonArray;
@@ -1836,7 +1850,7 @@ namespace CoffeeAgent.Controllers
 
             if (values.Count == 0)
                 return "Dạ, em chưa tìm thấy món phù hợp trong thực đơn đang bán ạ.";
-            return NormalizeRobotAddress($"Dạ, em gợi ý: {string.Join("; ", values)}. Anh chị muốn chọn món nào ạ?");
+            return NormalizeRobotAddress("Dạ, món phù hợp đã có trên thẻ. Anh chị chọn giúp em ạ.");
         }
 
         private static string BuildOrderUpdatedReply(JsonNode? node)
@@ -1848,9 +1862,9 @@ namespace CoffeeAgent.Controllers
 
             string sizeText = size switch
             {
-                "S" => " sang cỡ nhỏ",
-                "M" => " sang cỡ vừa",
-                "L" => " sang cỡ lớn",
+                "S" => " sang size S",
+                "M" => " sang size M",
+                "L" => " sang size L",
                 _ => ""
             };
             var viCulture = CultureInfo.GetCultureInfo("vi-VN");
@@ -1909,7 +1923,7 @@ namespace CoffeeAgent.Controllers
                 string name = item?["tenSanPham"]?.GetValue<string>() ?? "món";
                 string size = item?["size"]?.GetValue<string>() ?? "";
                 bool hasExplicitSize = item?["hasExplicitSize"]?.GetValue<bool>() ?? false;
-                string sizeText = hasExplicitSize ? size switch { "S" => " cỡ nhỏ", "M" => " cỡ vừa", "L" => " cỡ lớn", _ => "" } : "";
+                string sizeText = hasExplicitSize && (size is "S" or "M" or "L") ? $" size {size}" : "";
                 return name + sizeText;
             }
 
@@ -2200,9 +2214,9 @@ namespace CoffeeAgent.Controllers
                 }
 
                 string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
-Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Dùng giọng nữ Việt Nam ngọt ngào, dịu dàng và ấm áp như một bạn nhân viên phục vụ thân thiện; âm sắc mềm mại, tươi nhẹ, gần gũi, rõ chữ, không the thé, không quá mỏng hoặc quá điệu. Nói tự nhiên, liền mạch với nhịp nhanh vừa phải như nhân viên nhận order; không kéo dài nguyên âm, không đọc rời từng chữ và hạn chế ngắt nghỉ giữa cụm từ. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định 1 câu ngắn khoảng 6-14 từ; tối đa 2 câu khi cần hỏi lại. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào yêu cầu, không nhắc lại câu khách, không giải thích quy trình, không tự thêm lời mời/upsell. Khi gợi ý theo ngân sách, nêu đủ 3-4 món mà giao diện hiển thị; khi gợi ý combo, nêu 2-3 phương án và tổng giá từng phương án. Câu hỏi tư vấn, gợi ý theo ngân sách, ít ngọt hoặc combo phải ưu tiên công cụ goi_y_mon; tra_cuu_thuc_don chỉ dùng để tra món cụ thể, giá món cụ thể, xem menu hoặc xem hóa đơn. Khi khách yêu cầu xem/mở menu/thực đơn, phải thực hiện action OPEN_MENU để mở tab Thực đơn, không chỉ đọc tên các danh mục. Khi xác nhận thao tác, chỉ đọc đúng trường reply_to_customer một lần; không đọc các trường dữ liệu khác trong kết quả công cụ. Sau khi đã gọi công cụ, không tự tạo câu trả lời thứ hai, không tự thêm câu hỏi/kết thúc ngoài reply_to_customer. Nếu giao diện có 3-4 thẻ gợi ý, câu trả lời phải nêu đủ đúng tên các thẻ đó; không bỏ sót và không tự thêm món ngoài thẻ. Mọi câu đều mở đầu bằng ""Dạ,"" và kết thúc tự nhiên bằng ""ạ"". Nói với nhịp nhanh vừa phải như nhân viên nhận order, không đọc chậm từng chữ.
+Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Dùng giọng nữ Việt Nam ngọt ngào, dịu dàng và ấm áp như một bạn nhân viên phục vụ thân thiện; âm sắc mềm mại, tươi nhẹ, gần gũi, rõ chữ, không the thé, không quá mỏng hoặc quá điệu. Nói tự nhiên, liền mạch với nhịp nhanh vừa phải như nhân viên nhận order; không kéo dài nguyên âm, không đọc rời từng chữ và hạn chế ngắt nghỉ giữa cụm từ. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định 1 câu ngắn khoảng 6-14 từ; tối đa 2 câu khi cần hỏi lại. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào yêu cầu, không nhắc lại câu khách, không giải thích quy trình, không tự thêm lời mời/upsell. Khi có thẻ gợi ý món hoặc combo, chỉ nói một câu ngắn mời anh chị xem thẻ; không đọc lần lượt tên, giá hay danh sách món vì giao diện đã hiển thị đầy đủ. Câu hỏi tư vấn, gợi ý theo ngân sách, ít ngọt hoặc combo phải ưu tiên công cụ goi_y_mon; tra_cuu_thuc_don chỉ dùng để tra món cụ thể, giá món cụ thể, xem menu hoặc xem hóa đơn. Khi khách yêu cầu xem/mở menu/thực đơn, phải thực hiện action OPEN_MENU để mở tab Thực đơn, không chỉ đọc tên các danh mục. Khi xác nhận thao tác, chỉ đọc đúng trường reply_to_customer một lần; không đọc các trường dữ liệu khác trong kết quả công cụ. Sau khi đã gọi công cụ, không tự tạo câu trả lời thứ hai, không tự thêm câu hỏi/kết thúc ngoài reply_to_customer. Khi có 3-4 thẻ gợi ý, không đọc lần lượt tên món hay giá; chỉ mời khách xem thẻ, vì tên và giá đã hiển thị đầy đủ trên giao diện. Mọi câu đều mở đầu bằng ""Dạ,"" và kết thúc tự nhiên bằng ""ạ"". Nói với nhịp nhanh vừa phải như nhân viên nhận order, không đọc chậm từng chữ.
 Tên món tiếng Anh phải đọc rõ và giữ nguyên: ""Cheesecake"" đọc gần như ""chiiz-keik"", không tự đổi tên món hoặc nuốt âm cuối. THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping. Nếu khách gọi tên một món cụ thể, phải tra đúng tên/cụm từ đó; chỉ được giới thiệu món khớp với kết quả công cụ. Nếu không có món khớp, nói rõ chưa tìm thấy và hỏi khách muốn xem món khác hay không; tuyệt đối không thay bằng món không liên quan. Thẻ món hiển thị phải trùng hoàn toàn với tên món được nói.
-Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn đúng size mặc định được liệt kê trong TÙY CHỌN THEO TỪNG SẢN PHẨM; không tự áp dụng size M nếu món không hỗ trợ. Món ăn/bánh không có size.
+Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn đúng size mặc định được liệt kê trong TÙY CHỌN THEO TỪNG SẢN PHẨM; không tự áp dụng size M nếu món không hỗ trợ. Món ăn/bánh không có size. Khi nói hoặc hiển thị size, chỉ dùng mã S, M, L (ví dụ size M, size L); tuyệt đối không đổi thành cỡ nhỏ, cỡ vừa hoặc cỡ lớn.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
 Khi khách thêm món vào đơn nháp, dùng che_do=append. Khi gọi món lần đầu, dùng replace. Khi sửa đơn nháp, dùng update hoặc remove phù hợp. Nếu khách nói bỏ món kèm size (ví dụ “bỏ một bạc xỉu size M”), bắt buộc truyền đúng size M; không được bỏ size L cùng mã sản phẩm. Nếu khách không nêu size thì bỏ theo mã món và số lượng, không tự lấy size M mặc định để lọc. Nếu khách chia cùng một sản phẩm thành nhiều size (ví dụ 2 ly thành 1 size M và 1 size L), dùng them_mon_vao_ban với che_do=split_size, tạo nhiều dòng cùng MaSanPham và giữ nguyên tổng số lượng; không gọi sua_mon_da_dat và không xem size là tên món mới.
 Chỉ sau lần đầu tạo đơn nháp mới (che_do=replace), nếu đơn có đồ uống phù hợp thì được hỏi một câu gợi ý món kèm. Không lặp câu hỏi upsell sau thao tác append thêm bánh, update size/số lượng/tùy chọn hoặc xóa món. Khi đó chỉ báo thay đổi và mời khách kiểm tra/xác nhận đơn. Nếu khách nói “không”, “không cần”, “thôi” ngay sau câu hỏi món kèm, hiểu là từ chối món thêm chứ KHÔNG phải hủy đơn; giữ nguyên đơn nháp và hỏi khách xác nhận chốt đơn. Chỉ hủy đơn khi khách nói rõ “hủy đơn”, “bỏ toàn bộ đơn” hoặc “không đặt nữa”. Nếu khách đồng ý thêm nhưng chưa nói rõ món nào, hỏi lại; không tự ý thêm món. Chỉ chốt đơn khi khách đồng ý rõ ràng.
@@ -2236,7 +2250,7 @@ TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
                     {
                         ["responseModalities"] = new JsonArray("AUDIO"),
                         ["temperature"] = 0.2,
-                        ["maxOutputTokens"] = 1536,
+                        ["maxOutputTokens"] = 768,
                         ["speechConfig"] = new JsonObject
                         {
                             ["voiceConfig"] = new JsonObject
@@ -2251,8 +2265,8 @@ TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
                         {
                             ["startOfSpeechSensitivity"] = "START_SENSITIVITY_LOW",
                             ["endOfSpeechSensitivity"] = "END_SENSITIVITY_HIGH",
-                            ["prefixPaddingMs"] = 700,
-                            ["silenceDurationMs"] = 700
+                            ["prefixPaddingMs"] = 400,
+                            ["silenceDurationMs"] = 450
                         }
                     },
                     ["inputAudioTranscription"] = new JsonObject
@@ -3713,7 +3727,7 @@ CÁC QUY TẮC PHÂN LOẠI YÊU CẦU:
 1. `confirm_yes`: Khi ĐƠN NHÁP đang có món và khách đồng ý xác nhận (đúng, vâng, ok, “ok chốt”, “oke chốt”, chốt, gửi đi, chuẩn...).
 2. `confirm_no`: Chỉ khi khách nói rõ hủy đơn hoặc phủ định ngay sau câu hỏi xác nhận đơn. Nếu khách nói “không” để từ chối bánh/topping, giữ nguyên đơn.
 3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'hai cà phê đổi thành một size M và một size L' -> draft_mode='split_size'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Nếu đang có đơn nháp và khách yêu cầu đổi size, chia size, số lượng, topping, ghi chú, thêm hoặc bỏ món thì BẮT BUỘC gọi `them_mon_vao_ban`, không được chọn `chat`. Khi split_size, các dòng mới phải cùng ma_san_pham và tổng số lượng không đổi; không coi size là tên sản phẩm. Chỉ được nói đã cập nhật sau khi công cụ trả kết quả thành công. Không bịa món ngoài thực đơn.
-4. `sua_mon_da_dat`: Khi ĐƠN NHÁP đang TRỐNG nhưng khách yêu cầu đổi size (S, M, L) hoặc đường/đá của món ĐÃ ĐẶT xuống quầy (VD: 'đổi sang size L cho tôi', 'đổi trà đào sang cỡ lớn'). Điền `ten_mon` (nếu có), `size_moi` (S/M/L), `ghi_chu_moi` (nếu có).
+4. `sua_mon_da_dat`: Khi ĐƠN NHÁP đang TRỐNG nhưng khách yêu cầu đổi size (S, M, L) hoặc đường/đá của món ĐÃ ĐẶT xuống quầy (VD: 'đổi sang size L cho tôi', 'đổi trà đào sang size L'). Điền `ten_mon` (nếu có), `size_moi` (S/M/L), `ghi_chu_moi` (nếu có).
 5. `goi_y_mon`: Khi khách hỏi gợi ý theo ngân sách, khẩu vị hoặc combo cho nhóm. Điền ngan_sach là ngân sách TỔNG cho cả nhóm, so_nguoi là số người nếu khách nêu (hỗ trợ 1-10 và khoảng như 4-5 người), khau_vi theo yêu cầu. Với combo nhóm, backend bắt buộc ghép tối thiểu một đồ uống cho mỗi người; bánh/đồ ăn chỉ là món dùng chung nếu còn ngân sách. Nếu khách nói khoảng 4-5 người, tạo phương án cho cả nhóm 4 và nhóm 5 khi ngân sách đáp ứng; không tự đổi thành combo 2 người. Không đủ ngân sách thì nói rõ mức tối thiểu, không trả các món lẻ như combo. Backend sẽ kiểm tra lại số người trong transcript.
 6. `tra_cuu_thuc_don`: Khi khách hỏi giá món, tình trạng đang bán, so sánh món, hoặc hỏi tiến độ đơn hàng đã đặt tại bàn ('đơn xong chưa', 'pha tới đâu rồi').
 7. `goi_nhan_vien`: Khi khách gọi phục vụ, xin thêm nước lọc, khăn giấy, thìa dĩa.
@@ -5975,7 +5989,7 @@ private bool TryBuildSingleSizeChangeUpdate(
                 var allowed = GetAllowedSizes(product);
                 if (!allowed.Contains(requestedSize, StringComparer.Ordinal))
                 {
-                    string allowedText = allowed.Length > 0 ? string.Join(", ", allowed.Select(x => x == "S" ? "cỡ nhỏ" : x == "M" ? "cỡ vừa" : "cỡ lớn")) : "không có size";
+                    string allowedText = allowed.Length > 0 ? string.Join(", ", allowed.Select(x => x)) : "không có size";
                     return $"{product.TenSanPham} hiện chỉ hỗ trợ {allowedText}, chưa có size {requestedSize} ạ.";
                 }
             }
@@ -6595,24 +6609,41 @@ private bool TryBuildSingleSizeChangeUpdate(
                         decimal total = drinkTotal;
                         decimal remainingBudget = budget > 0m ? budget - total : decimal.MaxValue;
 
-                        // Đồ ăn kèm là món dùng chung, thêm tối đa 1-2 món tùy quy mô nhóm.
-                        int maxFoodItems = requestedPeople >= 4 ? 2 : 1;
+                        // Bánh dùng chung: tính khoảng 1 phần bánh cho mỗi 2 người.
+                        // Nhóm 4 người có ít nhất 2 phần; 5-6 người có 3 phần.
+                        // Nếu quán chỉ có một loại bánh phù hợp, tăng số lượng cùng loại thay vì chỉ thêm 1 bánh.
+                        int targetFoodPortions = Math.Max(1, (requestedPeople + 1) / 2);
+                        int maxFoodTypes = Math.Min(requestedPeople >= 4 ? 2 : 1, foods.Count);
                         IEnumerable<SanPham> foodOrder = strategy.Strategy switch
                         {
-                            0 => foods.OrderBy(p => p.DonGia),
-                            1 => PickPriceSpread(foods, Math.Min(maxFoodItems, foods.Count)),
-                            _ => foods.OrderByDescending(p => p.DonGia)
+                            0 => foods.OrderBy(p => GetSuggestedUnitPrice(p)),
+                            1 => PickPriceSpread(foods, maxFoodTypes),
+                            _ => foods.OrderByDescending(p => GetSuggestedUnitPrice(p))
                         };
-                        int addedFoods = 0;
-                        foreach (var food in foodOrder)
+                        var selectedFoods = foodOrder
+                            .Where(food => !items.Any(x => x.Product.MaSanPham == food.MaSanPham))
+                            .Take(maxFoodTypes)
+                            .ToList();
+                        if (selectedFoods.Count == 0 && foods.Count > 0)
+                            selectedFoods = foodOrder.Take(1).ToList();
+
+                        int remainingFoodPortions = targetFoodPortions;
+                        for (int foodIndex = 0; foodIndex < selectedFoods.Count && remainingFoodPortions > 0; foodIndex++)
                         {
-                            if (addedFoods >= maxFoodItems) break;
-                            if (items.Any(x => x.Product.MaSanPham == food.MaSanPham)) continue;
-                            if (budget > 0m && food.DonGia > remainingBudget) continue;
-                            items.Add((food, 1));
-                            total += food.DonGia;
-                            if (budget > 0m) remainingBudget -= food.DonGia;
-                            addedFoods++;
+                            var food = selectedFoods[foodIndex];
+                            int remainingTypes = selectedFoods.Count - foodIndex;
+                            int targetForThisFood = (int)Math.Ceiling(remainingFoodPortions / (double)remainingTypes);
+                            decimal foodUnitPrice = GetSuggestedUnitPrice(food);
+                            int affordableQuantity = budget > 0m && foodUnitPrice > 0m
+                                ? (int)Math.Floor(remainingBudget / foodUnitPrice)
+                                : targetForThisFood;
+                            int foodQuantity = Math.Min(targetForThisFood, affordableQuantity);
+                            if (foodQuantity <= 0) continue;
+
+                            items.Add((food, foodQuantity));
+                            total += foodUnitPrice * foodQuantity;
+                            if (budget > 0m) remainingBudget -= foodUnitPrice * foodQuantity;
+                            remainingFoodPortions -= foodQuantity;
                         }
 
                         string key = string.Join("|", items.OrderBy(x => x.Product.MaSanPham)
