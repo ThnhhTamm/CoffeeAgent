@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -16,7 +17,7 @@ using CoffeeAgent.Models;
 namespace CoffeeAgent.Controllers
 {
     [AllowAnonymous]
-    public class DatMonController : Controller
+    public class DatMonController : Controller, IAsyncActionFilter
     {
         private readonly AppDbContext _context;
         private readonly IHubContext<CafeHub> _hubContext;
@@ -25,6 +26,13 @@ namespace CoffeeAgent.Controllers
         private static readonly HttpClient _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
 
         private static readonly ConcurrentDictionary<string, byte[]> TtsWavCache = new();
+        public sealed class SpeakRequest
+        {
+            public int MaBan { get; set; }
+            public string? QrToken { get; set; }
+            public string? Text { get; set; }
+        }
+
         private sealed record MenuItemDto(
             int MaSanPham,
             string TenSanPham,
@@ -37,21 +45,33 @@ namespace CoffeeAgent.Controllers
         private static readonly SemaphoreSlim _menuCacheLock = new(1, 1);
         private static readonly ConcurrentDictionary<int, SemaphoreSlim> TableOrderLocks = new();
 
-        private sealed record PendingRobotOrder(
-            string Token,
-            int MaBan,
-            List<PendingOrderItem> Items,
-            DateTime ExpiresAt)
+        private sealed class PendingRobotOrder
         {
-            public string TenSanPham => Items.FirstOrDefault()?.TenSanPham ?? "";
-            public int SoLuong => Items.Sum(i => i.SoLuong);
-            public string Size => Items.FirstOrDefault()?.Size ?? "M";
-            public string GhiChu => Items.FirstOrDefault()?.GhiChu ?? "";
-            public decimal TongTienDuKien => Items.Sum(i => i.DonGia * i.SoLuong);
+            // Constructor public để System.Text.Json có thể khôi phục đơn nháp từ DB.
+            public PendingRobotOrder() { }
+
+            public PendingRobotOrder(string token, int maBan, List<PendingOrderItem> items, DateTime expiresAt)
+            {
+                Token = token;
+                MaBan = maBan;
+                Items = items ?? new List<PendingOrderItem>();
+                ExpiresAt = expiresAt;
+            }
+
+            public string Token { get; set; } = string.Empty;
+            public int MaBan { get; set; }
+            public List<PendingOrderItem> Items { get; set; } = new();
+            public DateTime ExpiresAt { get; set; } = DateTime.UtcNow.AddMinutes(15);
+            public string TenSanPham => Items?.FirstOrDefault()?.TenSanPham ?? "";
+            public int SoLuong => Items?.Sum(i => i.SoLuong) ?? 0;
+            public string Size => Items?.FirstOrDefault()?.Size ?? "M";
+            public string GhiChu => Items?.FirstOrDefault()?.GhiChu ?? "";
+            public decimal TongTienDuKien => Items?.Sum(i => i.DonGia * i.SoLuong) ?? 0m;
         }
 
         private sealed class ChatTurn
         {
+            public ChatTurn() { }
             public string Role { get; set; } = "user";
             public string Text { get; set; } = "";
             public DateTime Timestamp { get; set; } = DateTime.UtcNow;
@@ -59,14 +79,19 @@ namespace CoffeeAgent.Controllers
 
         private sealed class TableConversationSession
         {
+            public TableConversationSession() { }
             public int MaBan { get; set; }
-            public List<ChatTurn> History { get; } = new();
+            public List<ChatTurn> History { get; set; } = new();
             public List<int> LastSuggestedProductIds { get; set; } = new();
+            public string PreferredDrinkType { get; set; } = "";
+            public string PreferredTaste { get; set; } = "";
+            public string PendingRecommendationQuery { get; set; } = "";
             public DateTime LastUpdatedUtc { get; set; } = DateTime.UtcNow;
         }
 
         private static readonly ConcurrentDictionary<string, PendingRobotOrder> PendingRobotOrders = new();
         private static readonly ConcurrentDictionary<int, TableConversationSession> TableSessions = new();
+        private static readonly ConcurrentDictionary<int, SemaphoreSlim> TableSessionPersistenceLocks = new();
 
         public DatMonController(
             AppDbContext context,
@@ -78,6 +103,143 @@ namespace CoffeeAgent.Controllers
             _hubContext = hubContext;
             _config = config;
             _logger = logger;
+        }
+
+        // Nạp/lưu ngữ cảnh hội thoại theo bàn qua bảng YeuCauHoTro hiện có.
+        // Cách này không yêu cầu thêm bảng hoặc migration và giúp khôi phục ngữ cảnh sau restart.
+        public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+        {
+            int maBan = ResolveTableIdFromAction(context);
+            if (maBan > 0)
+                await RestoreTableSessionAsync(maBan);
+
+            var executed = await next();
+            bool unauthorized = executed.Result is UnauthorizedResult ||
+                                executed.Result is UnauthorizedObjectResult ||
+                                executed.Result is ObjectResult objectResult && objectResult.StatusCode == StatusCodes.Status401Unauthorized;
+            if (maBan > 0 && !unauthorized && executed.Exception == null)
+                await PersistTableSessionAsync(maBan);
+        }
+
+        private static int ResolveTableIdFromAction(ActionExecutingContext context)
+        {
+            foreach (var entry in context.ActionArguments)
+            {
+                if (string.Equals(entry.Key, "maBan", StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(Convert.ToString(entry.Value, CultureInfo.InvariantCulture), out int directId) && directId > 0)
+                    return directId;
+
+                if (entry.Value == null) continue;
+                var property = entry.Value.GetType().GetProperty("MaBan");
+                if (property == null) continue;
+                if (int.TryParse(Convert.ToString(property.GetValue(entry.Value), CultureInfo.InvariantCulture), out int nestedId) && nestedId > 0)
+                    return nestedId;
+            }
+
+            if (context.RouteData.Values.TryGetValue("maBan", out var routeValue) &&
+                int.TryParse(Convert.ToString(routeValue, CultureInfo.InvariantCulture), out int routeId) && routeId > 0)
+                return routeId;
+
+            return 0;
+        }
+
+        private async Task RestoreTableSessionAsync(int maBan)
+        {
+            if (maBan <= 0) return;
+            TableSessions.TryGetValue(maBan, out var cached);
+
+            try
+            {
+                // Đọc lại bản lưu mỗi request để các worker/instance Render nhìn thấy
+                // lựa chọn và lịch sử mới nhất, thay vì giữ cache cục bộ suốt 20 phút.
+                var record = await _context.YeuCauHoTros.AsNoTracking()
+                    .Where(x => x.MaBan == maBan && x.LoaiYeuCau == "RobotSession" && x.TrangThai == "Active")
+                    .OrderByDescending(x => x.ThoiGianTao)
+                    .FirstOrDefaultAsync();
+
+                TableConversationSession? restored = null;
+                if (record != null && !string.IsNullOrWhiteSpace(record.NoiDung))
+                    restored = JsonSerializer.Deserialize<TableConversationSession>(record.NoiDung);
+
+                if (restored != null && restored.MaBan == maBan &&
+                    (DateTime.UtcNow - restored.LastUpdatedUtc).TotalMinutes <= 20)
+                {
+                    restored.History ??= new List<ChatTurn>();
+                    restored.LastSuggestedProductIds ??= new List<int>();
+                    restored.PreferredDrinkType ??= string.Empty;
+                    restored.PreferredTaste ??= string.Empty;
+                    restored.PendingRecommendationQuery ??= string.Empty;
+                    if (cached == null || restored.LastUpdatedUtc >= cached.LastUpdatedUtc)
+                        TableSessions[maBan] = restored;
+                    return;
+                }
+
+                if (cached == null || (DateTime.UtcNow - cached.LastUpdatedUtc).TotalMinutes > 20)
+                    TableSessions[maBan] = new TableConversationSession { MaBan = maBan };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể khôi phục ngữ cảnh AI cho bàn {MaBan}; tiếp tục dùng phiên RAM.", maBan);
+                TableSessions.GetOrAdd(maBan, id => new TableConversationSession { MaBan = id });
+            }
+        }
+
+        private async Task PersistTableSessionAsync(int maBan)
+        {
+            if (maBan <= 0 || !TableSessions.TryGetValue(maBan, out var session)) return;
+            bool hasSessionState;
+            lock (session)
+            {
+                hasSessionState = session.History.Count > 0 || session.LastSuggestedProductIds.Count > 0 ||
+                    !string.IsNullOrWhiteSpace(session.PreferredDrinkType) ||
+                    !string.IsNullOrWhiteSpace(session.PreferredTaste) ||
+                    !string.IsNullOrWhiteSpace(session.PendingRecommendationQuery);
+            }
+            if (!hasSessionState) return;
+
+            var gate = TableSessionPersistenceLocks.GetOrAdd(maBan, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync();
+            try
+            {
+                string json;
+                lock (session)
+                {
+                    session.LastUpdatedUtc = DateTime.UtcNow;
+                    json = JsonSerializer.Serialize(session);
+                }
+
+                var record = await _context.YeuCauHoTros
+                    .Where(x => x.MaBan == maBan && x.LoaiYeuCau == "RobotSession" && x.TrangThai == "Active")
+                    .OrderByDescending(x => x.ThoiGianTao)
+                    .FirstOrDefaultAsync();
+
+                if (record == null)
+                {
+                    _context.YeuCauHoTros.Add(new YeuCauHoTro
+                    {
+                        MaBan = maBan,
+                        LoaiYeuCau = "RobotSession",
+                        NoiDung = json,
+                        ThoiGianTao = DateTime.UtcNow,
+                        TrangThai = "Active"
+                    });
+                }
+                else
+                {
+                    record.NoiDung = json;
+                    record.ThoiGianTao = DateTime.UtcNow;
+                }
+
+                await _context.SaveChangesAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể lưu ngữ cảnh AI cho bàn {MaBan}.", maBan);
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         private string GetGeminiModel()
@@ -210,6 +372,9 @@ namespace CoffeeAgent.Controllers
                 {
                     session.History.Clear();
                     session.LastSuggestedProductIds.Clear();
+                    session.PreferredDrinkType = "";
+                    session.PreferredTaste = "";
+                    session.PendingRecommendationQuery = "";
                 }
             }
             session.LastUpdatedUtc = DateTime.UtcNow;
@@ -228,7 +393,9 @@ namespace CoffeeAgent.Controllers
                     Text = text.Trim(),
                     Timestamp = DateTime.UtcNow
                 });
-                while (session.History.Count > 10)
+                if (string.Equals(role, "user", StringComparison.OrdinalIgnoreCase))
+                    UpdateSessionPreferences(session, text);
+                while (session.History.Count > 12)
                     session.History.RemoveAt(0);
                 session.LastUpdatedUtc = DateTime.UtcNow;
             }
@@ -256,7 +423,7 @@ namespace CoffeeAgent.Controllers
             };
         }
 
-        private static bool TryResolveShortOrderItem(
+        private bool TryResolveShortOrderItem(
             string transcript,
             List<SanPham> products,
             int maBan,
@@ -309,36 +476,192 @@ namespace CoffeeAgent.Controllers
             int quantity = ParseVietnameseQuantity(match.Groups["quantity"].Value);
             var product = candidates[0];
             bool isFood = LaMonAn(product);
+            bool hasExplicitSize = Regex.IsMatch(normalized, @"\b(size\s*[sml]|co\s*(?:lon|nho|vua)|ly\s*(?:lon|nho|vua))\b");
+            string size = isFood ? "" : (TryGetExplicitSizeFromTranscript(normalized, out var requestedSize) ? requestedSize : GetDefaultSize(product));
+            bool hasPearl = normalized.Contains("tran chau", StringComparison.Ordinal);
+            string note = BuildDefaultSuggestionNote(product, normalized.Contains("it ngot", StringComparison.Ordinal));
+            string? optionError = ValidateProductOptions(product, size, hasExplicitSize, hasPearl, hasPearl, note + " " + normalized);
             orderItem = new PendingOrderItem
             {
                 MaSanPham = product.MaSanPham,
                 TenSanPham = product.TenSanPham,
-                Size = isFood ? "" : "M",
-                HasExplicitSize = false,
+                Size = size,
+                HasExplicitSize = !isFood && hasExplicitSize,
                 SoLuong = Math.Clamp(quantity, 1, 20),
                 DonGiaCoBan = product.DonGia,
-                DonGia = product.DonGia,
-                CoTranChau = false,
-                HasExplicitTopping = false,
-                GhiChu = BuildDefaultSuggestionNote(product)
+                DonGia = product.DonGia + (!isFood ? GetSizeSurcharge(product.MaSanPham, size) : 0m) + (hasPearl ? GetPearlSurcharge(product.MaSanPham) : 0m),
+                CoTranChau = hasPearl,
+                HasExplicitTopping = hasPearl,
+                GhiChu = note,
+                ValidationError = optionError
             };
             return true;
         }
 
-        private static string BuildSessionContextSummary(int maBan, List<SanPham> sanPhams, PendingRobotOrder? draft)
+        private static void UpdateSessionPreferences(TableConversationSession session, string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            string norm = NormalizeProductText(text);
+            // Tránh xem câu hỏi về menu/giá là sở thích của khách.
+            if (Regex.IsMatch(norm, @"\b(co gi|co nhung|co mon|co loai|gia bao nhieu|bao nhieu tien|menu|thuc don)\b"))
+                return;
+
+            string drink = ExtractDrinkPreference(text);
+            string taste = ExtractTastePreference(text);
+            bool directShortChoice = norm.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 4;
+            bool explicitPreferenceLanguage = Regex.IsMatch(norm,
+                @"\b(thich|muon uong|muon chon|chon|lay|uu tien|thien ve|ca hai|ket hop|so thich)\b");
+            if (!directShortChoice && !explicitPreferenceLanguage)
+                return;
+
+            if (!string.IsNullOrWhiteSpace(drink)) session.PreferredDrinkType = drink;
+            if (!string.IsNullOrWhiteSpace(taste)) session.PreferredTaste = taste;
+        }
+
+        private static string ExtractDrinkPreference(string text)
+        {
+            string norm = NormalizeProductText(text);
+            bool saysCoffee = Regex.IsMatch(norm, @"\b(ca phe|cafe|bac xiu|espresso|americano|latte|cold brew)\b");
+            bool saysTea = Regex.IsMatch(norm, @"\b(tra|matcha|hong tra|tra trai cay)\b");
+            if (Regex.IsMatch(norm, @"\b(ca hai|ca 2|ket hop|moi loai mot)\b") || (saysCoffee && saysTea))
+                return "Kết hợp cà phê và trà";
+            if (saysCoffee) return "Cà phê";
+            if (saysTea) return "Trà";
+            return string.Empty;
+        }
+
+        private static string ExtractTastePreference(string text)
+        {
+            string norm = NormalizeProductText(text);
+            if (Regex.IsMatch(norm, @"\b(khong thich ngot|khong muon ngot|it ngot|it duong|giam ngot|khong qua ngot|duong it|bot ngot)\b"))
+                return "Ít ngọt";
+            if (Regex.IsMatch(norm, @"\b(khong duong|khong ngot|khong them duong)\b"))
+                return "Không đường";
+            if (Regex.IsMatch(norm, @"\b(thich ngot|vi ngot|ngot beo|beo|dam vi)\b"))
+                return "Vị ngọt/béo";
+            return string.Empty;
+        }
+
+        private static (string DrinkType, string Taste) GetEffectivePreferences(int maBan, string text)
+        {
+            string drink = ExtractDrinkPreference(text);
+            string taste = ExtractTastePreference(text);
+            var session = GetOrCreateSession(maBan);
+            lock (session)
+            {
+                if (string.IsNullOrWhiteSpace(drink)) drink = session.PreferredDrinkType ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(taste)) taste = session.PreferredTaste ?? string.Empty;
+            }
+            return (drink, taste);
+        }
+
+        private static bool ShouldAskRecommendationPreference(string text, int maBan)
+        {
+            if (!IsRecommendationRequest(text)) return false;
+            string norm = NormalizeProductText(text);
+            bool hasExplicitDrink = !string.IsNullOrWhiteSpace(ExtractDrinkPreference(text));
+            bool hasExplicitTaste = !string.IsNullOrWhiteSpace(ExtractTastePreference(text));
+
+            // Chỉ lọc theo ngân sách đã đủ thông tin; không hỏi lại nếu khách đã nêu giới hạn giá.
+            bool hasBudget = ExtractBudgetFromText(text) > 0m;
+            bool isComboOrGroup = norm.Contains("combo") || ExtractPeopleCountOptions(text).Count > 0 || norm.Contains("nhom");
+            if (hasBudget && !isComboOrGroup) return false;
+            if (hasExplicitDrink || hasExplicitTaste) return false;
+
+            var session = GetOrCreateSession(maBan);
+            lock (session)
+            {
+                bool missingDrink = string.IsNullOrWhiteSpace(session.PreferredDrinkType);
+                bool missingTaste = string.IsNullOrWhiteSpace(session.PreferredTaste);
+                // Với combo nhóm, trước tiên cần biết nhóm thích cà phê hay trà.
+                if (isComboOrGroup) return missingDrink;
+                return missingDrink || missingTaste;
+            }
+        }
+
+        private static string BuildPreferenceQuestion(string text, int maBan)
+        {
+            string norm = NormalizeProductText(text);
+            bool group = norm.Contains("combo") || ExtractPeopleCountOptions(text).Count > 0 || norm.Contains("nhom");
+            var preferences = GetEffectivePreferences(maBan, text);
+
+            if (group)
+                return "Dạ, anh chị thích combo thiên về cà phê, trà hay kết hợp cả hai ạ?";
+
+            bool missingDrink = string.IsNullOrWhiteSpace(preferences.DrinkType);
+            bool missingTaste = string.IsNullOrWhiteSpace(preferences.Taste);
+            if (missingDrink && missingTaste)
+                return "Dạ, anh chị thích cà phê hay trà, và muốn vị ngọt nhiều hay ít ạ?";
+            if (missingDrink)
+                return "Dạ, anh chị muốn uống cà phê hay trà ạ?";
+            if (missingTaste)
+                return "Dạ, anh chị thích vị ngọt vừa, ít ngọt hay không đường ạ?";
+            return "Dạ, em sẽ dựa theo sở thích anh chị đã chọn để gợi ý món phù hợp ạ.";
+        }
+
+        private static void SetPendingRecommendationQuery(int maBan, string query)
+        {
+            var session = GetOrCreateSession(maBan);
+            lock (session)
+            {
+                session.PendingRecommendationQuery = (query ?? string.Empty).Trim();
+                session.LastUpdatedUtc = DateTime.UtcNow;
+            }
+        }
+
+        private static bool TryConsumePendingRecommendationAnswer(int maBan, string answer, out string combinedQuery)
+        {
+            combinedQuery = answer ?? string.Empty;
+            var session = GetOrCreateSession(maBan);
+            string pending;
+            lock (session) pending = session.PendingRecommendationQuery;
+            if (string.IsNullOrWhiteSpace(pending) || string.IsNullOrWhiteSpace(answer)) return false;
+
+            string normalized = NormalizeProductText(answer);
+            if (Regex.IsMatch(normalized, @"^(thoi|thoi a|khong can|bo qua|khong tu van nua|de khi khac)$"))
+            {
+                lock (session)
+                {
+                    session.PendingRecommendationQuery = "";
+                    session.LastUpdatedUtc = DateTime.UtcNow;
+                }
+                return false;
+            }
+
+            bool givesPreference = Regex.IsMatch(normalized,
+                @"\b(ca phe|cafe|bac xiu|espresso|americano|latte|tra|matcha|ca hai|ca 2|ket hop|it ngot|it duong|khong duong|ngot|thanh mat|beo|dam vi)\b");
+            if (!givesPreference) return false;
+
+            lock (session)
+            {
+                session.PendingRecommendationQuery = "";
+                session.LastUpdatedUtc = DateTime.UtcNow;
+            }
+            combinedQuery = pending + " . Sở thích khách vừa chọn: " + answer.Trim();
+            return true;
+        }
+
+        private string BuildSessionContextSummary(int maBan, List<SanPham> sanPhams, PendingRobotOrder? draft)
         {
             var session = GetOrCreateSession(maBan);
             var sb = new StringBuilder();
 
             lock (session)
             {
+                if (!string.IsNullOrWhiteSpace(session.PreferredDrinkType) || !string.IsNullOrWhiteSpace(session.PreferredTaste))
+                {
+                    sb.AppendLine($"SỞ THÍCH KHÁCH ĐÃ CUNG CẤP: Đồ uống={session.PreferredDrinkType}; Khẩu vị={session.PreferredTaste}.");
+                }
+                if (!string.IsNullOrWhiteSpace(session.PendingRecommendationQuery))
+                    sb.AppendLine($"ĐANG CHỜ KHÁCH BỔ SUNG SỞ THÍCH CHO YÊU CẦU TƯ VẤN: {session.PendingRecommendationQuery}");
+
                 if (session.LastSuggestedProductIds.Count > 0)
                 {
                     var suggestedNames = session.LastSuggestedProductIds
                         .Select((id, idx) =>
                         {
                             var sp = sanPhams.FirstOrDefault(p => p.MaSanPham == id);
-                            return sp != null ? $"Lựa chọn {idx + 1}: MaSanPham={sp.MaSanPham} ({sp.TenSanPham} - {sp.DonGia:0}đ)" : null;
+                            return sp != null ? $"Lựa chọn {idx + 1}: MaSanPham={sp.MaSanPham} ({sp.TenSanPham} - {GetSuggestedUnitPrice(sp):0}đ)" : null;
                         })
                         .Where(x => x != null)
                         .ToList();
@@ -386,60 +709,111 @@ namespace CoffeeAgent.Controllers
                    Encoding.ASCII.GetString(data, 8, 4) == "WAVE";
         }
 
-        // Lưu đơn nháp trên bộ nhớ (RAM) để tránh lỗi transaction/timestamp khi chạy PostgreSQL trên Neon.
-        private Task<bool> PersistPendingDraftAsync(PendingRobotOrder draft)
+        // Lưu đơn nháp vào YeuCauHoTro để khôi phục được sau khi Render restart.
+        // Không thay đổi schema; dùng LoaiYeuCau=RobotDraft và TrangThai=Draft.
+        private async Task<bool> PersistPendingDraftAsync(PendingRobotOrder draft)
         {
-            foreach (var oldKey in PendingRobotOrders
-                .Where(x => x.Value.MaBan == draft.MaBan)
-                .Select(x => x.Key)
-                .ToList())
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            try
             {
-                PendingRobotOrders.TryRemove(oldKey, out _);
-            }
+                var oldRecords = await _context.YeuCauHoTros
+                    .Where(x => x.MaBan == draft.MaBan && x.LoaiYeuCau == "RobotDraft")
+                    .ToListAsync();
+                if (oldRecords.Count > 0)
+                    _context.YeuCauHoTros.RemoveRange(oldRecords);
 
-            PendingRobotOrders[draft.Token] = draft;
-            return Task.FromResult(true);
-        }
-
-        private Task<bool> RemovePersistedDraftsForTableAsync(int maBan)
-        {
-            foreach (var key in PendingRobotOrders
-                .Where(x => x.Value.MaBan == maBan)
-                .Select(x => x.Key)
-                .ToList())
-            {
-                PendingRobotOrders.TryRemove(key, out _);
-            }
-
-            return Task.FromResult(true);
-        }
-
-        private Task<PendingRobotOrder?> GetActivePendingOrderForTableAsync(int maBan, string? token = null)
-        {
-            foreach (var expired in PendingRobotOrders
-                .Where(x => x.Value.ExpiresAt < DateTime.UtcNow)
-                .Select(x => x.Key).ToList())
-            {
-                PendingRobotOrders.TryRemove(expired, out _);
-            }
-
-            if (!string.IsNullOrWhiteSpace(token))
-            {
-                if (PendingRobotOrders.TryGetValue(token, out var memoryDraft) &&
-                    memoryDraft.MaBan == maBan &&
-                    memoryDraft.ExpiresAt >= DateTime.UtcNow)
+                _context.YeuCauHoTros.Add(new YeuCauHoTro
                 {
-                    return Task.FromResult<PendingRobotOrder?>(memoryDraft);
-                }
-                return Task.FromResult<PendingRobotOrder?>(null);
+                    MaBan = draft.MaBan,
+                    LoaiYeuCau = "RobotDraft",
+                    NoiDung = JsonSerializer.Serialize(draft),
+                    ThoiGianTao = DateTime.UtcNow,
+                    TrangThai = "Draft"
+                });
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                foreach (var oldKey in PendingRobotOrders.Where(x => x.Value.MaBan == draft.MaBan).Select(x => x.Key).ToList())
+                    PendingRobotOrders.TryRemove(oldKey, out _);
+                PendingRobotOrders[draft.Token] = draft;
+                return true;
             }
+            catch (Exception ex)
+            {
+                try { await transaction.RollbackAsync(); } catch { }
+                _logger.LogError(ex, "Không thể lưu đơn nháp bền vững cho bàn {MaBan}.", draft.MaBan);
+                return false;
+            }
+        }
 
-            var latest = PendingRobotOrders.Values
-                .Where(x => x.MaBan == maBan && x.ExpiresAt >= DateTime.UtcNow)
-                .OrderByDescending(x => x.ExpiresAt)
-                .FirstOrDefault();
+        private async Task<bool> RemovePersistedDraftsForTableAsync(int maBan)
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var records = await _context.YeuCauHoTros
+                    .Where(x => x.MaBan == maBan && x.LoaiYeuCau == "RobotDraft")
+                    .ToListAsync();
+                if (records.Count > 0)
+                    _context.YeuCauHoTros.RemoveRange(records);
 
-            return Task.FromResult(latest);
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                foreach (var key in PendingRobotOrders.Where(x => x.Value.MaBan == maBan).Select(x => x.Key).ToList())
+                    PendingRobotOrders.TryRemove(key, out _);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                try { await transaction.RollbackAsync(); } catch { }
+                _logger.LogError(ex, "Không thể xóa đơn nháp bền vững cho bàn {MaBan}.", maBan);
+                return false;
+            }
+        }
+
+        private async Task<PendingRobotOrder?> GetActivePendingOrderForTableAsync(int maBan, string? token = null)
+        {
+            try
+            {
+                var query = _context.YeuCauHoTros.AsNoTracking()
+                    .Where(x => x.MaBan == maBan && x.LoaiYeuCau == "RobotDraft" && x.TrangThai == "Draft")
+                    .OrderByDescending(x => x.ThoiGianTao);
+
+                var record = await query.FirstOrDefaultAsync();
+                if (record == null || string.IsNullOrWhiteSpace(record.NoiDung))
+                {
+                    foreach (var key in PendingRobotOrders.Where(x => x.Value.MaBan == maBan).Select(x => x.Key).ToList())
+                        PendingRobotOrders.TryRemove(key, out _);
+                    return null;
+                }
+
+                var restored = JsonSerializer.Deserialize<PendingRobotOrder>(record.NoiDung);
+                if (restored == null || restored.MaBan != maBan || restored.Items == null ||
+                    restored.Items.Count == 0 || restored.ExpiresAt < DateTime.UtcNow ||
+                    (!string.IsNullOrWhiteSpace(token) && !string.Equals(restored.Token, token, StringComparison.Ordinal)))
+                {
+                    if (restored == null || restored.ExpiresAt < DateTime.UtcNow)
+                        await RemovePersistedDraftsForTableAsync(maBan);
+                    foreach (var key in PendingRobotOrders.Where(x => x.Value.MaBan == maBan).Select(x => x.Key).ToList())
+                        PendingRobotOrders.TryRemove(key, out _);
+                    return null;
+                }
+
+                PendingRobotOrders[restored.Token] = restored;
+                return restored;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Không thể đọc đơn nháp từ DB cho bàn {MaBan}; thử dùng cache RAM.", maBan);
+                var memoryDraft = PendingRobotOrders.Values
+                    .Where(x => x.MaBan == maBan && x.ExpiresAt >= DateTime.UtcNow &&
+                                (string.IsNullOrWhiteSpace(token) || string.Equals(x.Token, token, StringComparison.Ordinal)))
+                    .OrderByDescending(x => x.ExpiresAt)
+                    .FirstOrDefault();
+                return memoryDraft;
+            }
         }
 
         private async Task<bool> ClearPendingOrdersForTableAsync(int maBan)
@@ -465,6 +839,59 @@ namespace CoffeeAgent.Controllers
             return Regex.IsMatch(
                 norm,
                 @"^(khong|khong dung|khong phai|sai|sai roi|chua dung|huy|huy don|bo|doi lai|noi lai|nham roi)$");
+        }
+
+        private static bool IsExplicitDraftCancellation(string text)
+        {
+            string norm = NormalizeProductText(text);
+            return Regex.IsMatch(norm,
+                @"^(huy don|huy don nhap|bo don|xoa don nhap|khong dat nua|khong mua nua|khong lay nua|dung don nay|cancel don)$");
+        }
+
+        private static bool WasAwaitingOrderConfirmation(int maBan)
+        {
+            var session = GetOrCreateSession(maBan);
+            string lastAssistant;
+            lock (session)
+                lastAssistant = session.History.LastOrDefault(x => x.Role == "assistant")?.Text ?? "";
+
+            string norm = NormalizeProductText(lastAssistant);
+            if (string.IsNullOrWhiteSpace(norm)) return false;
+            bool asksAddon = Regex.IsMatch(norm, @"(them tran chau|kem banh|goi kem|muon them|mon an kem|banh nao)");
+            bool asksConfirm = Regex.IsMatch(norm, @"(xac nhan don|chot don|gui xuong quay|kiem tra don|don nhap.*dung khong|neu dung.*xac nhan)");
+            return asksConfirm && !asksAddon;
+        }
+
+        private static bool IsNegativeConfirmationForPendingOrder(int maBan, string text)
+        {
+            if (IsExplicitDraftCancellation(text)) return true;
+            if (!IsNegativeSpeech(text)) return false;
+            return WasAwaitingOrderConfirmation(maBan);
+        }
+
+        private static bool WasAwaitingAddonChoice(int maBan)
+        {
+            var session = GetOrCreateSession(maBan);
+            string lastAssistant;
+            lock (session)
+                lastAssistant = session.History.LastOrDefault(x => x.Role == "assistant")?.Text ?? "";
+            string norm = NormalizeProductText(lastAssistant);
+            if (string.IsNullOrWhiteSpace(norm)) return false;
+            return Regex.IsMatch(norm, @"(them tran chau|kem banh|goi kem|muon them banh|topping|mon an kem)");
+        }
+
+        private static bool IsExplicitOrderConfirmation(string text)
+        {
+            string norm = NormalizeProductText(text);
+            return Regex.IsMatch(norm,
+                @"\b(chot don|xac nhan don|gui don|gui xuong quay|chot giup|xac nhan giup)\b|\b(ok|okay|oke)\s+(chot|gui|xac nhan)\b");
+        }
+
+        private static bool IsAffirmativeOrderConfirmation(int maBan, string text)
+        {
+            if (IsExplicitOrderConfirmation(text)) return true;
+            if (!IsAffirmativeSpeech(text)) return false;
+            return WasAwaitingOrderConfirmation(maBan);
         }
 
         private static int ParseVietnameseQuantity(string prefix)
@@ -513,7 +940,7 @@ namespace CoffeeAgent.Controllers
             return hasOrderVerb || startsWithQuantity;
         }
 
-        private static List<PendingOrderItem> ExtractOrderedItems(string userText, List<SanPham> allProducts)
+        private List<PendingOrderItem> ExtractOrderedItems(string userText, List<SanPham> allProducts)
         {
             var results = new List<PendingOrderItem>();
             if (string.IsNullOrWhiteSpace(userText)) return results;
@@ -558,9 +985,7 @@ namespace CoffeeAgent.Controllers
                 int quantity = ParseVietnameseQuantity(quantityPrefix);
 
                 bool hasExplicitSize = Regex.IsMatch(optionSegment, @"\b(size\s*[sml]|co\s*(?:lon|nho|vua)|ly\s*(?:lon|nho|vua))\b");
-                string size = Regex.IsMatch(optionSegment, @"\b(size\s*l|co\s*lon|ly\s*lon)\b") ? "L"
-                            : Regex.IsMatch(optionSegment, @"\b(size\s*s|co\s*nho|ly\s*nho)\b") ? "S"
-                            : "M";
+                string size = isFood ? "" : (TryGetExplicitSizeFromTranscript(optionSegment, out var parsedSize) ? parsedSize : GetDefaultSize(match.Product));
 
                 bool hasPearl = optionSegment.Contains("tran chau");
                 string sugar = optionSegment.Contains("it duong") ? "Ít đường"
@@ -572,27 +997,31 @@ namespace CoffeeAgent.Controllers
                            : optionSegment.Contains("nhieu da") ? "Nhiều đá"
                            : "Đá thường";
 
-                decimal extraSize = size == "L" ? 10000m : 0m;
-                decimal extraPearl = hasPearl ? 10000m : 0m;
+                string note = isFood ? "Phục vụ ngay" : NormalizeDrinkNoteForProduct(match.Product, $"{sugar}, {ice}");
+                string? optionError = ValidateProductOptions(match.Product, size, hasExplicitSize,
+                    !isFood && hasPearl, !isFood && hasPearl, note + " " + optionSegment);
                 results.Add(new PendingOrderItem
                 {
                     MaSanPham = match.Product.MaSanPham,
                     TenSanPham = match.Product.TenSanPham,
-                    Size = isFood ? "" : size,
+                    Size = size,
                     HasExplicitSize = !isFood && hasExplicitSize,
                     SoLuong = quantity,
                     DonGiaCoBan = match.Product.DonGia,
-                    DonGia = match.Product.DonGia + (isFood ? 0m : extraSize + extraPearl),
+                    DonGia = match.Product.DonGia + (!isFood ? GetSizeSurcharge(match.Product.MaSanPham, size) : 0m) + (!isFood && hasPearl ? GetPearlSurcharge(match.Product.MaSanPham) : 0m),
                     CoTranChau = !isFood && hasPearl,
                     HasExplicitTopping = !isFood && hasPearl,
-                    GhiChu = isFood ? "Phục vụ ngay" : $"{sugar}, {ice}"
+                    GhiChu = note,
+                    ValidationError = isFood && hasExplicitSize
+                        ? $"{match.Product.TenSanPham} không hỗ trợ chọn size ạ."
+                        : optionError
                 });
             }
 
             return results;
         }
 
-        private static List<PendingOrderItem> ExtractOrderedItemsWithAliases(string userText, List<SanPham> allProducts)
+        private List<PendingOrderItem> ExtractOrderedItemsWithAliases(string userText, List<SanPham> allProducts)
         {
             var exactItems = ExtractOrderedItems(userText, allProducts);
             if (string.IsNullOrWhiteSpace(userText) || allProducts == null || allProducts.Count == 0)
@@ -678,8 +1107,7 @@ namespace CoffeeAgent.Controllers
                     int quantity = Math.Clamp(ParseVietnameseQuantity(prefix), 1, 20);
                     bool isFood = LaMonAn(chosen);
                     bool hasExplicitSize = Regex.IsMatch(segment, @"\b(size\s*[sml]|co\s*(?:lon|nho|vua)|ly\s*(?:lon|nho|vua))\b");
-                    string size = Regex.IsMatch(segment, @"\b(size\s*l|co\s*lon|ly\s*lon)\b") ? "L"
-                                : Regex.IsMatch(segment, @"\b(size\s*s|co\s*nho|ly\s*nho)\b") ? "S" : "M";
+                    string size = isFood ? "" : (TryGetExplicitSizeFromTranscript(segment, out var parsedAliasSize) ? parsedAliasSize : GetDefaultSize(chosen));
                     bool hasPearl = !isFood && segment.Contains("tran chau", StringComparison.Ordinal);
                     string sugar = segment.Contains("it duong", StringComparison.Ordinal) ? "Ít đường"
                                  : segment.Contains("khong duong", StringComparison.Ordinal) ? "Không đường"
@@ -689,18 +1117,22 @@ namespace CoffeeAgent.Controllers
                                : "Đá thường";
 
                     decimal basePrice = chosen.DonGia;
+                    string note = isFood ? "Phục vụ ngay" : NormalizeDrinkNoteForProduct(chosen, $"{sugar}, {ice}");
+                    string? optionError = ValidateProductOptions(chosen, size, hasExplicitSize,
+                        hasPearl, hasPearl, note + " " + segment);
                     combined.Add((index, new PendingOrderItem
                     {
                         MaSanPham = chosen.MaSanPham,
                         TenSanPham = chosen.TenSanPham,
-                        Size = isFood ? "" : size,
+                        Size = size,
                         HasExplicitSize = !isFood && hasExplicitSize,
                         SoLuong = quantity,
                         DonGiaCoBan = basePrice,
-                        DonGia = basePrice + (!isFood && size == "L" ? 10000m : 0m) + (!isFood && hasPearl ? 10000m : 0m),
+                        DonGia = basePrice + (!isFood ? GetSizeSurcharge(chosen.MaSanPham, size) : 0m) + (hasPearl ? GetPearlSurcharge(chosen.MaSanPham) : 0m),
                         CoTranChau = hasPearl,
                         HasExplicitTopping = !isFood && hasPearl,
-                        GhiChu = isFood ? "Phục vụ ngay" : $"{sugar}, {ice}"
+                        GhiChu = note,
+                        ValidationError = optionError
                     }));
                 }
             }
@@ -907,42 +1339,154 @@ namespace CoffeeAgent.Controllers
     return clean;
 }
 
-        private async Task<byte[]?> SynthesizeTtsWavBytesAsync(string text)
+        private async Task<byte[]?> SynthesizeTtsWavBytesAsync(string text, CancellationToken requestAborted = default)
         {
             string cleanText = PrepareSpeechText(text);
             if (string.IsNullOrWhiteSpace(cleanText)) return null;
+            if (cleanText.Length > 1400)
+            {
+                _logger.LogWarning("Bỏ qua TTS quá dài ({Length} ký tự).", cleanText.Length);
+                return null;
+            }
 
             string cacheKey = cleanText.ToLowerInvariant();
             if (TtsWavCache.TryGetValue(cacheKey, out var cachedWav))
                 return cachedWav;
 
+            string apiKey = (_config["Gemini:ApiKey"] ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                _logger.LogWarning("Thiếu Gemini:ApiKey; không thể tạo audio TTS phía máy chủ.");
+                return null;
+            }
+
+            string model = (_config["Gemini:TtsModel"] ?? "gemini-3.8-flash-lite-tts").Trim();
+            model = model.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+                ? model.Substring("models/".Length)
+                : model;
+            if (string.IsNullOrWhiteSpace(model)) model = "gemini-3.8-flash-lite-tts";
+
+            // Live và TTS dự phòng dùng cùng voice Aoede để tránh đổi giọng giữa các chế độ.
+            string voice = (_config["Gemini:TtsVoice"] ?? "Aoede").Trim();
+            if (string.IsNullOrWhiteSpace(voice)) voice = "Aoede";
+
             try
             {
-                // Endpoint TTS ngoài chỉ nhận một đoạn ngắn; không âm thầm cắt mất phần cuối câu.
-                // Nếu nội dung dài, để giao diện đọc toàn bộ bằng Web Speech/Gemini Live.
-                if (cleanText.Length > 200) return null;
-                string fallbackUrl = $"https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q={Uri.EscapeDataString(cleanText)}";
-                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(5000));
-                using var req = new HttpRequestMessage(HttpMethod.Get, fallbackUrl);
-                req.Headers.UserAgent.ParseAdd("Mozilla/5.0");
-                using var fbRes = await _httpClient.SendAsync(req, cts.Token);
-                if (fbRes.IsSuccessStatusCode)
+                // Gemini 3.8 TTS qua Gemini API Interactions API (v1beta).
+            // Dùng đúng nguyên văn transcript để audio không tự thêm/lược câu.
+            var body = new JsonObject
+            {
+                ["model"] = model,
+                ["input"] = new JsonArray
                 {
-                    var mp3Bytes = await fbRes.Content.ReadAsByteArrayAsync();
-                    if (mp3Bytes != null && mp3Bytes.Length > 200)
+                    new JsonObject
                     {
-                        if (TtsWavCache.Count < 200)
-                            TtsWavCache[cacheKey] = mp3Bytes;
-                        return mp3Bytes;
+                        ["type"] = "user_input",
+                        ["content"] = new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["type"] = "text",
+                                ["text"] = cleanText,
+                                ["annotations"] = new JsonArray
+                                {
+                                    new JsonObject
+                                    {
+                                        ["type"] = "speech_metadata",
+                                        ["style"] = "Vietnamese café barista, warm, friendly, clear pronunciation, natural and slightly brisk pace. Read the supplied Vietnamese transcript exactly once. Do not add, omit, paraphrase, or repeat any words."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                ["response_format"] = new JsonObject { ["type"] = "audio" },
+                ["generation_config"] = new JsonObject
+                {
+                    ["speech_config"] = new JsonArray
+                    {
+                        new JsonObject { ["voice"] = voice }
                     }
                 }
+            };
+
+            const string url = "https://generativelanguage.googleapis.com/v1beta/interactions";
+            using var request = new HttpRequestMessage(HttpMethod.Post, url);
+            request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+            request.Headers.Accept.ParseAdd("application/json");
+            request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
+            timeout.CancelAfter(TimeSpan.FromSeconds(22));
+            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
+            string json = await response.Content.ReadAsStringAsync(timeout.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Gemini TTS Interactions API trả HTTP {Status}: {Body}",
+                    (int)response.StatusCode, json.Length > 500 ? json[..500] : json);
+                return null;
+            }
+
+            JsonNode? root = JsonNode.Parse(json);
+            string? audioBase64 = null;
+            if (root?["steps"] is JsonArray steps)
+            {
+                // Chọn block audio cuối cùng thuộc model_output.
+                foreach (var step in steps.Reverse())
+                {
+                    if (!string.Equals(step?["type"]?.GetValue<string>(), "model_output", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (step?["content"] is not JsonArray content) continue;
+                    foreach (var part in content.Reverse())
+                    {
+                        if (!string.Equals(part?["type"]?.GetValue<string>(), "audio", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        audioBase64 = part?["data"]?.GetValue<string>();
+                        if (!string.IsNullOrWhiteSpace(audioBase64)) break;
+                    }
+                    if (!string.IsNullOrWhiteSpace(audioBase64)) break;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(audioBase64))
+            {
+                _logger.LogWarning("Gemini TTS Interactions API không trả block audio.");
+                return null;
+            }
+
+            byte[] audio;
+            try { audio = Convert.FromBase64String(audioBase64); }
+            catch (FormatException ex)
+            {
+                _logger.LogWarning(ex, "Gemini TTS trả base64 không hợp lệ.");
+                return null;
+            }
+
+            // Unary Interactions TTS trả WAV hoàn chỉnh, phát trực tiếp được trên trình duyệt.
+            if (audio.Length < 1000 || !IsWavFile(audio))
+            {
+                _logger.LogWarning("Gemini TTS trả audio không phải WAV hợp lệ ({Length} bytes).", audio.Length);
+                return null;
+            }
+
+                if (TtsWavCache.Count >= 250)
+                {
+                    foreach (var oldKey in TtsWavCache.Keys.Take(50))
+                        TtsWavCache.TryRemove(oldKey, out _);
+                }
+                TtsWavCache[cacheKey] = audio;
+                return audio;
+            }
+            catch (OperationCanceledException)
+            {
+                _logger.LogWarning("Gemini TTS quá thời gian chờ 22 giây.");
+                return null;
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "TTS synthesis timed out or failed.");
+                _logger.LogWarning(ex, "Gemini TTS synthesis failed.");
+                return null;
             }
-
-            return null;
         }
 
         private Task<string?> SynthesizeTtsBase64Async(string text)
@@ -981,17 +1525,39 @@ namespace CoffeeAgent.Controllers
         }
 
         [HttpGet]
-        public async Task<IActionResult> Speak([FromQuery] string text)
+        public async Task<IActionResult> Speak([FromQuery] string text, [FromQuery] int maBan, [FromQuery] string? qrToken)
         {
-            if (string.IsNullOrWhiteSpace(text))
+            if (string.IsNullOrWhiteSpace(text) || text.Length > 1400)
                 return BadRequest();
 
-            var wavBytes = await SynthesizeTtsWavBytesAsync(text);
-            if (wavBytes == null || wavBytes.Length == 0)
-                return StatusCode(503);
+            var access = await ValidateTableQrAccessAsync(maBan, qrToken);
+            if (!access.IsValid)
+                return Unauthorized(new { message = access.ErrorMessage });
 
-            string mime = IsWavFile(wavBytes) ? "audio/wav" : "audio/mpeg";
-            return File(wavBytes, mime);
+            var audio = await SynthesizeTtsWavBytesAsync(text, HttpContext.RequestAborted);
+            if (audio == null || audio.Length == 0)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+            return File(audio, "audio/wav");
+        }
+
+        [HttpPost]
+        [RequestSizeLimit(64 * 1024)]
+        public async Task<IActionResult> Speak([FromBody] SpeakRequest? request)
+        {
+            if (request == null || string.IsNullOrWhiteSpace(request.Text) || request.Text.Length > 1400)
+                return BadRequest(new { success = false, message = "Nội dung cần đọc không hợp lệ." });
+
+            var access = await ValidateTableQrAccessAsync(request.MaBan, request.QrToken);
+            if (!access.IsValid)
+                return Unauthorized(new { success = false, message = access.ErrorMessage });
+
+            var audio = await SynthesizeTtsWavBytesAsync(request.Text, HttpContext.RequestAborted);
+            if (audio == null || audio.Length == 0)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                    new { success = false, message = "Dịch vụ giọng đọc hiện chưa sẵn sàng." });
+
+            return File(audio, "audio/wav");
         }
 
         private static string BuildVoiceToolReply(string action, object result, string? tenBan = null, bool includeOrderUpsell = true)
@@ -1243,7 +1809,7 @@ namespace CoffeeAgent.Controllers
                     _ => "theo số người anh chị yêu cầu"
                 };
                 return NormalizeRobotAddress(
-                    $"Dạ, em có {combos.Count} phương án combo {groupText}. Chi tiết món và tổng tiền nằm trên từng thẻ, anh chị chọn phương án phù hợp ạ.");
+                    $"Dạ, em có {combos.Count} phương án kết hợp món {groupText}. Đây là gợi ý theo thực đơn hiện tại; tổng tiền nằm trên từng thẻ để anh chị chọn ạ.");
             }
 
             var items = node?["items"] as JsonArray;
@@ -1342,17 +1908,24 @@ namespace CoffeeAgent.Controllers
                 return name + sizeText;
             }
 
+            bool changedIncludesDrink = changedItems?.Any(item =>
+                !string.IsNullOrWhiteSpace(item?["size"]?.GetValue<string>())) == true;
+            string nextStep = includeUpsell && changedIncludesDrink
+                ? " Anh chị có muốn thêm bánh hoặc topping không ạ?"
+                : " Anh chị kiểm tra lại, nếu đúng thì nói chốt đơn giúp em ạ.";
+            string Finish(string text) => text + nextStep;
+
             if (change != null)
             {
                 var first = changedItems?.FirstOrDefault();
                 if (mode == "remove")
                 {
                     int removed = change["removedQuantity"]?.GetValue<int>() ?? 1;
-                    string quantityText = removed > 1 ? $"{removed} phần" : "1";
+                    string quantityText = removed > 1 ? $"{removed} phần" : "1 phần";
                     string removedName = ItemLabel(first);
-                    return total > 0m
+                    return Finish(total > 0m
                         ? $"Dạ, em đã bớt {quantityText} {removedName} ạ.{totalText}"
-                        : $"Dạ, em đã bớt {quantityText} {removedName} khỏi đơn ạ.";
+                        : $"Dạ, em đã bớt {quantityText} {removedName} khỏi đơn ạ.");
                 }
 
                 if (mode == "split_size")
@@ -1361,28 +1934,27 @@ namespace CoffeeAgent.Controllers
                     {
                         int qty = item?["soLuong"]?.GetValue<int>() ?? 1;
                         string sizeLabel = GetSizeDisplayName(item?["size"]?.GetValue<string>());
-                        return string.IsNullOrWhiteSpace(sizeLabel) ? "" : $"{qty} {sizeLabel}";
+                        return string.IsNullOrWhiteSpace(sizeLabel) ? "" : $"{qty} ly {sizeLabel}";
                     }).Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? new List<string>();
-                    string detail = parts.Count > 0 ? $" thành {string.Join(" và ", parts)}" : "";
-                    return $"Dạ, em đã chia size{detail} ạ.{totalText}";
+                    string detail = parts.Count > 0 ? string.Join(" và ", parts) : "các size theo yêu cầu";
+                    return Finish($"Dạ, em đã chia thành {detail} ạ.{totalText}");
                 }
 
                 if (mode == "update")
                 {
                     string changedName = ItemLabel(first);
-                    return first == null
+                    return Finish(first == null
                         ? $"Dạ, em đã cập nhật đơn theo yêu cầu ạ.{totalText}"
-                        : $"Dạ, em đã cập nhật {changedName} ạ.{totalText}";
+                        : $"Dạ, em đã cập nhật {changedName} ạ.{totalText}");
                 }
 
                 if (mode == "replace")
                 {
                     string oldName = change["oldProductName"]?.GetValue<string>() ?? "món cũ";
                     string newName = ItemLabel(first);
-                    return $"Dạ, em đã đổi {oldName} thành {newName} ạ.{totalText}";
+                    return Finish($"Dạ, em đã đổi {oldName} thành {newName} ạ.{totalText}");
                 }
 
-                // Chỉ xác nhận món vừa thêm, không đọc lại toàn bộ đơn nháp.
                 var added = changedItems?.Select(item =>
                 {
                     int qty = item?["soLuong"]?.GetValue<int>() ?? 1;
@@ -1391,13 +1963,13 @@ namespace CoffeeAgent.Controllers
                 string addedText = added.Count switch
                 {
                     0 => "món theo yêu cầu",
-                    <= 4 => string.Join(", ", added),
+                    <= 3 => string.Join(", ", added),
                     _ => $"{added.Count} món theo yêu cầu"
                 };
-                return $"Dạ, em đã thêm {addedText} vào đơn ạ.{totalText}";
+                return Finish($"Dạ, em đã thêm {addedText} vào đơn ạ.{totalText}");
             }
 
-            return $"Dạ, em đã cập nhật đơn nháp theo yêu cầu ạ.{totalText}";
+            return Finish($"Dạ, em đã cập nhật đơn nháp theo yêu cầu ạ.{totalText}");
         }
 
         private static string BuildLiveSuggestedItemsReply(List<object> suggestedItems, object? suggestionResult = null)
@@ -1611,7 +2183,7 @@ namespace CoffeeAgent.Controllers
                 var activeDraft = await GetActivePendingOrderForTableAsync(auth.Ban.MaBan);
                 string tableContext = BuildSessionContextSummary(auth.Ban.MaBan, products, activeDraft);
                 string menu = string.Join("\n", products.Select(p =>
-                    $"{p.MaSanPham}|{p.TenSanPham}|{p.DanhMuc?.TenDanhMuc}|{(LaMonAn(p) ? "Đồ ăn/bánh" : "Đồ uống")}|{p.DonGia:0}đ"));
+                    $"{p.MaSanPham}|{p.TenSanPham}|{p.DanhMuc?.TenDanhMuc}|{(LaMonAn(p) ? "Đồ ăn/bánh" : "Đồ uống")}|{GetSuggestedUnitPrice(p):0}đ"));
                 var customVocabulary = new JsonArray();
                 foreach (string phrase in products.Select(p => p.TenSanPham)
                     .Concat(new[] { "bạc xỉu", "trà sữa", "trà đào", "trà vải", "cà phê", "cappuccino", "matcha", "trân châu", "ít đường", "ít đá", "không đường", "size S", "size M", "size L", "gọi nhân viên", "nhân viên", "phục vụ", "gọi phục vụ", "tính tiền", "thanh toán", "thu ngân", "lấy hóa đơn", "in hóa đơn", "nước lọc", "khăn giấy", "ống hút", "thìa", "đũa" })
@@ -1625,7 +2197,7 @@ namespace CoffeeAgent.Controllers
                 string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
 Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Giọng nói là giọng nữ Việt Nam, ấm áp, rõ chữ, nhịp nhanh vừa phải và liền mạch; không kéo dài nguyên âm hoặc ngắt nghỉ giữa cụm từ. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định 1 câu ngắn khoảng 6-14 từ; tối đa 2 câu khi cần hỏi lại. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào yêu cầu, không nhắc lại câu khách, không giải thích quy trình, không tự thêm lời mời/upsell. Khi gợi ý theo ngân sách, nêu đủ 3-4 món mà giao diện hiển thị; khi gợi ý combo, nêu 2-3 phương án và tổng giá từng phương án. Câu hỏi tư vấn, gợi ý theo ngân sách, ít ngọt hoặc combo phải ưu tiên công cụ goi_y_mon; tra_cuu_thuc_don chỉ dùng để tra món cụ thể, giá món cụ thể, xem menu hoặc xem hóa đơn. Khi khách yêu cầu xem/mở menu/thực đơn, phải thực hiện action OPEN_MENU để mở tab Thực đơn, không chỉ đọc tên các danh mục. Khi xác nhận thao tác, chỉ đọc đúng trường reply_to_customer một lần; không đọc các trường dữ liệu khác trong kết quả công cụ. Sau khi đã gọi công cụ, không tự tạo câu trả lời thứ hai, không tự thêm câu hỏi/kết thúc ngoài reply_to_customer. Nếu giao diện có 3-4 thẻ gợi ý, câu trả lời phải nêu đủ đúng tên các thẻ đó; không bỏ sót và không tự thêm món ngoài thẻ. Mọi câu đều mở đầu bằng ""Dạ,"" và kết thúc tự nhiên bằng ""ạ"". Nói với nhịp nhanh vừa phải như nhân viên nhận order, không đọc chậm từng chữ.
 Tên món tiếng Anh phải đọc rõ và giữ nguyên: ""Cheesecake"" đọc gần như ""chiiz-keik"", không tự đổi tên món hoặc nuốt âm cuối. THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping. Nếu khách gọi tên một món cụ thể, phải tra đúng tên/cụm từ đó; chỉ được giới thiệu món khớp với kết quả công cụ. Nếu không có món khớp, nói rõ chưa tìm thấy và hỏi khách muốn xem món khác hay không; tuyệt đối không thay bằng món không liên quan. Thẻ món hiển thị phải trùng hoàn toàn với tên món được nói.
-Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn M cho đồ uống; món ăn/bánh không có size.
+Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn đúng size mặc định được liệt kê trong TÙY CHỌN THEO TỪNG SẢN PHẨM; không tự áp dụng size M nếu món không hỗ trợ. Món ăn/bánh không có size.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
 Khi khách thêm món vào đơn nháp, dùng che_do=append. Khi gọi món lần đầu, dùng replace. Khi sửa đơn nháp, dùng update hoặc remove phù hợp. Nếu khách nói bỏ món kèm size (ví dụ “bỏ một bạc xỉu size M”), bắt buộc truyền đúng size M; không được bỏ size L cùng mã sản phẩm. Nếu khách không nêu size thì bỏ theo mã món và số lượng, không tự lấy size M mặc định để lọc. Nếu khách chia cùng một sản phẩm thành nhiều size (ví dụ 2 ly thành 1 size M và 1 size L), dùng them_mon_vao_ban với che_do=split_size, tạo nhiều dòng cùng MaSanPham và giữ nguyên tổng số lượng; không gọi sua_mon_da_dat và không xem size là tên món mới.
 Chỉ sau lần đầu tạo đơn nháp mới (che_do=replace), nếu đơn có đồ uống phù hợp thì được hỏi một câu gợi ý món kèm. Không lặp câu hỏi upsell sau thao tác append thêm bánh, update size/số lượng/tùy chọn hoặc xóa món. Khi đó chỉ báo thay đổi và mời khách kiểm tra/xác nhận đơn. Nếu khách nói “không”, “không cần”, “thôi” ngay sau câu hỏi món kèm, hiểu là từ chối món thêm chứ KHÔNG phải hủy đơn; giữ nguyên đơn nháp và hỏi khách xác nhận chốt đơn. Chỉ hủy đơn khi khách nói rõ “hủy đơn”, “bỏ toàn bộ đơn” hoặc “không đặt nữa”. Nếu khách đồng ý thêm nhưng chưa nói rõ món nào, hỏi lại; không tự ý thêm món. Chỉ chốt đơn khi khách đồng ý rõ ràng.
@@ -1646,8 +2218,10 @@ Chỉ nói rằng thao tác đã thành công sau khi nhận kết quả công c
 NGỮ CẢNH BÀN:
 {tableContext}
 
-THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
-{menu}";
+THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá theo size mặc định):
+{menu}
+TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
+{BuildProductOptionsContext(products)}";
 
                 string model = GetGeminiLiveModel();
                 var setup = new JsonObject
@@ -1660,7 +2234,6 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                         ["maxOutputTokens"] = 1536,
                         ["speechConfig"] = new JsonObject
                         {
-                            ["languageCode"] = "vi-VN",
                             ["voiceConfig"] = new JsonObject
                             {
                                 ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = "Aoede" } // Giọng nữ theo danh sách voice Gemini Live.
@@ -1787,6 +2360,54 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 string orderQuery = !string.IsNullOrWhiteSpace(req.UserTranscript)
                     ? req.UserTranscript.Trim()
                     : (args["tu_khoa"]?.GetValue<string>() ?? string.Empty).Trim();
+                if (TryConsumePendingRecommendationAnswer(req.MaBan, orderQuery, out var resumedRecommendationQuery))
+                    orderQuery = resumedRecommendationQuery;
+
+                if (IsRecommendationRequest(orderQuery) && ShouldAskRecommendationPreference(orderQuery, req.MaBan))
+                {
+                    string preferenceReply = BuildPreferenceQuestion(orderQuery, req.MaBan);
+                    SetPendingRecommendationQuery(req.MaBan, orderQuery);
+                    AppendSessionTurn(req.MaBan, "user", orderQuery);
+                    AppendSessionTurn(req.MaBan, "assistant", preferenceReply);
+                    var preferenceDraft = await GetActivePendingOrderForTableAsync(req.MaBan);
+                    return Ok(new
+                    {
+                        success = true,
+                        action = "ASK_PREFERENCE",
+                        reply = preferenceReply,
+                        toolResult = new { success = true, message = preferenceReply },
+                        pendingOrder = BuildPendingOrderPayload(preferenceDraft),
+                        suggestedItems
+                    });
+                }
+
+                if (WasAwaitingAddonChoice(req.MaBan) && IsAffirmativeSpeech(orderQuery) && !IsExplicitOrderConfirmation(orderQuery))
+                {
+                    const string askAddonNameReply = "Dạ, anh chị muốn thêm bánh hay topping nào ạ?";
+                    AppendSessionTurn(req.MaBan, "user", orderQuery);
+                    AppendSessionTurn(req.MaBan, "assistant", askAddonNameReply);
+                    var addonDraft = await GetActivePendingOrderForTableAsync(req.MaBan);
+                    return Ok(new { success = true, action = "ASK_ADDON_DETAIL", reply = askAddonNameReply, pendingOrder = BuildPendingOrderPayload(addonDraft), suggestedItems });
+                }
+
+                // Từ chối gợi ý bánh/topping không đồng nghĩa với hủy đơn nháp.
+                if (requestedTool.Equals("huy_don_nhap", StringComparison.OrdinalIgnoreCase) &&
+                    !IsNegativeConfirmationForPendingOrder(req.MaBan, orderQuery))
+                {
+                    string keepReply = "Dạ, em giữ nguyên đơn và không thêm món kèm. Anh chị kiểm tra lại, nếu đúng thì nói chốt đơn giúp em ạ.";
+                    AppendSessionTurn(req.MaBan, "user", orderQuery);
+                    AppendSessionTurn(req.MaBan, "assistant", keepReply);
+                    var keepDraft = await GetActivePendingOrderForTableAsync(req.MaBan);
+                    return Ok(new
+                    {
+                        success = true,
+                        action = "NONE",
+                        reply = keepReply,
+                        toolResult = new { success = true, message = "Đơn nháp được giữ nguyên." },
+                        pendingOrder = BuildPendingOrderPayload(keepDraft),
+                        suggestedItems
+                    });
+                }
 
                 if (IsMenuBrowseRequest(orderQuery))
                 {
@@ -1810,7 +2431,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     requestedTool = "yeu_cau_thanh_toan";
                     args = new JsonObject { ["phuong_thuc"] = "Tại bàn" };
                 }
-                else if (IsAffirmativeSpeech(orderQuery) &&
+                else if (IsAffirmativeOrderConfirmation(req.MaBan, orderQuery) &&
                          await GetActivePendingOrderForTableAsync(req.MaBan) != null)
                 {
                     // Các cách nói xác nhận tự nhiên như "Ok chốt" phải ưu tiên chốt đơn.
@@ -2214,6 +2835,29 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
             }
         }
 
+        // Lưu cả hội thoại Live không gọi tool để ngữ cảnh vẫn còn sau khi Live reconnect/Render restart.
+        [HttpPost]
+        public async Task<IActionResult> LuuHoiThoaiLive([FromBody] RobotLiveConversationRequest? request)
+        {
+            if (request == null || request.MaBan <= 0 ||
+                string.IsNullOrWhiteSpace(request.UserText) || string.IsNullOrWhiteSpace(request.AssistantText))
+                return BadRequest(new { success = false, message = "Thiếu nội dung hội thoại." });
+
+            var auth = await ValidateTableQrAccessAsync(request.MaBan, request.QrToken);
+            if (!auth.IsValid || auth.Ban == null)
+                return Unauthorized(new { success = false, message = auth.ErrorMessage });
+
+            // Chỉ giữ phần gần nhất để không làm phình lịch sử lưu ở mỗi bàn.
+            string userText = request.UserText.Trim();
+            string assistantText = request.AssistantText.Trim();
+            if (userText.Length > 2000) userText = userText[^2000..];
+            if (assistantText.Length > 2000) assistantText = assistantText[^2000..];
+
+            AppendSessionTurn(request.MaBan, "user", userText);
+            AppendSessionTurn(request.MaBan, "assistant", assistantText);
+            return Ok(new { success = true });
+        }
+
         // 1. Mở trang đặt món từ QR: /DatMon?maBan=2&token=...
         public async Task<IActionResult> Index(int? id, [FromQuery] int? maBan, [FromQuery] string? token)
         {
@@ -2330,17 +2974,21 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     {
                         var sp = products[item.MaSanPham];
                         bool isFood = LaMonAn(sp);
-                        string size = "";
-                        if (!isFood)
-                        {
-                            string requestedSize = (item.Size ?? "").Trim().ToUpperInvariant();
-                            size = requestedSize is "S" or "M" or "L" ? requestedSize : "M";
-                        }
-
+                        string rawSize = (item.Size ?? "").Trim().ToUpperInvariant();
+                        bool hasExplicitSize = !isFood && !string.IsNullOrWhiteSpace(rawSize);
+                        string size = isFood ? "" : (rawSize is "S" or "M" or "L" ? rawSize : GetDefaultSize(sp));
                         bool hasPearl = !isFood && item.CoTranChau;
-                        decimal donGia = sp.DonGia + (!isFood && size == "L" ? 10000m : 0m) + (hasPearl ? 10000m : 0m);
+                        string requestedNote = (item.GhiChu ?? "").Trim();
+                        string? optionError = ValidateProductOptions(sp, size, hasExplicitSize, hasPearl, hasPearl, requestedNote);
+                        if (optionError != null)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest(new { success = false, message = optionError, invalidProductId = sp.MaSanPham });
+                        }
+                        decimal donGia = sp.DonGia + (!isFood ? GetSizeSurcharge(sp.MaSanPham, size) : 0m)
+                            + (hasPearl ? GetPearlSurcharge(sp.MaSanPham) : 0m);
 
-                        string note = (item.GhiChu ?? "").Trim();
+                        string note = requestedNote;
                         note = Regex.Replace(note, @"(^|,\s*)Size\s*[SML]\s*(,\s*)?", "", RegexOptions.IgnoreCase).Trim(' ', ',');
                         note = NormalizeDrinkNoteForProduct(sp, note);
                         if (hasPearl && !note.Contains("trân châu", StringComparison.OrdinalIgnoreCase))
@@ -2406,20 +3054,24 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                     return BadRequest(new { success = false, reply = "Dạ, có món trong combo hiện không còn bán nên em chưa thêm combo ạ." });
 
                 bool isFood = LaMonAn(product);
-                string size = isFood ? "" : (requested.Size ?? "M").Trim().ToUpperInvariant();
-                if (!isFood && size is not ("S" or "M" or "L")) size = "M";
+                string requestedSize = (requested.Size ?? "").Trim().ToUpperInvariant();
+                bool hasExplicitSize = !isFood && !string.IsNullOrWhiteSpace(requestedSize);
+                string size = isFood ? "" : (requestedSize is "S" or "M" or "L" ? requestedSize : GetDefaultSize(product));
                 string note = isFood
                     ? (string.IsNullOrWhiteSpace(requested.GhiChu) ? "Phục vụ ngay" : requested.GhiChu.Trim())
                     : NormalizeDrinkNoteForProduct(product,
                         string.IsNullOrWhiteSpace(requested.GhiChu) ? BuildDefaultSuggestionNote(product) : requested.GhiChu);
-                decimal actualPrice = product.DonGia + (!isFood && size == "L" ? 10000m : 0m);
+                string? optionError = ValidateProductOptions(product, size, hasExplicitSize, false, false, note);
+                if (optionError != null)
+                    return BadRequest(new { success = false, reply = "Dạ, " + optionError });
+                decimal actualPrice = product.DonGia + (!isFood ? GetSizeSurcharge(product.MaSanPham, size) : 0m);
 
                 pendingItems.Add(new PendingOrderItem
                 {
                     MaSanPham = product.MaSanPham,
                     TenSanPham = product.TenSanPham,
                     Size = size,
-                    HasExplicitSize = !isFood,
+                    HasExplicitSize = hasExplicitSize,
                     SoLuong = requested.SoLuong,
                     DonGiaCoBan = product.DonGia,
                     DonGia = actualPrice,
@@ -2482,6 +3134,8 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
             var ban = auth.Ban;
             int maBan = ban.MaBan;
             string tenBanHienThi = ban.TenBan;
+            if (TryConsumePendingRecommendationAnswer(maBan, msg, out var resumedRecommendationMessage))
+                msg = resumedRecommendationMessage;
 
             if (IsPaymentRequest(msg))
             {
@@ -2545,6 +3199,24 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 });
             }
 
+            if (IsRecommendationRequest(msg) && ShouldAskRecommendationPreference(msg, maBan))
+            {
+                string preferenceReply = BuildPreferenceQuestion(msg, maBan);
+                SetPendingRecommendationQuery(maBan, msg);
+                AppendSessionTurn(maBan, "user", msg);
+                AppendSessionTurn(maBan, "assistant", preferenceReply);
+                return Ok(new
+                {
+                    transcript = msg,
+                    reply = preferenceReply,
+                    audioBase64 = await SynthesizeTtsBase64Async(preferenceReply),
+                    action = "ASK_PREFERENCE",
+                    shouldListenNext = true,
+                    suggestedItems = Array.Empty<object>(),
+                    pendingOrder = BuildPendingOrderPayload(pendingDraft)
+                });
+            }
+
             if (IsRecommendationRequest(msg))
             {
                 var suggestionItems = new List<object>();
@@ -2574,15 +3246,27 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
 
             if (pendingDraft != null)
             {
-                if (IsAffirmativeSpeech(msg))
+                if (WasAwaitingAddonChoice(maBan) && IsAffirmativeSpeech(msg) && !IsExplicitOrderConfirmation(msg))
+                {
+                    const string askAddonNameReply = "Dạ, anh chị muốn thêm bánh hay topping nào ạ?";
+                    AppendSessionTurn(maBan, "user", msg);
+                    AppendSessionTurn(maBan, "assistant", askAddonNameReply);
+                    return Ok(new { transcript = msg, reply = askAddonNameReply, audioBase64 = await SynthesizeTtsBase64Async(askAddonNameReply), action = "ASK_ADDON_DETAIL", shouldListenNext = true, suggestedItems = Array.Empty<object>(), pendingOrder = BuildPendingOrderPayload(pendingDraft) });
+                }
+
+                if (IsAffirmativeOrderConfirmation(maBan, msg))
                 {
                     AppendSessionTurn(maBan, "user", msg);
                     return await ThucThiChotDonBanNhap(pendingDraft, sanPhams, msg);
                 }
-                if (IsNegativeSpeech(msg))
+                if (IsNegativeConfirmationForPendingOrder(maBan, msg))
                 {
                     AppendSessionTurn(maBan, "user", msg);
-                    await ClearPendingOrdersForTableAsync(maBan);
+                    if (!await ClearPendingOrdersForTableAsync(maBan))
+                    {
+                        const string clearError = "Dạ, em chưa thể hủy đơn do lỗi lưu dữ liệu. Đơn nháp vẫn được giữ nguyên ạ.";
+                        return Ok(new { transcript = msg, reply = clearError, audioBase64 = await SynthesizeTtsBase64Async(clearError), action = "NONE", shouldListenNext = true, pendingOrder = BuildPendingOrderPayload(pendingDraft) });
+                    }
                     string cancelReply = "Dạ không sao ạ, em đã hủy đơn nháp vừa rồi. Anh chị muốn đổi sang món gì thì nói hoặc nhắn lại giúp em nhé!";
                     AppendSessionTurn(maBan, "assistant", cancelReply);
                     return Ok(new
@@ -2596,6 +3280,23 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                         pendingOrder = (object?)null
                     });
                 }
+            }
+
+            if (pendingDraft != null && IsNegativeSpeech(msg) && !IsNegativeConfirmationForPendingOrder(maBan, msg))
+            {
+                const string keepDraftReply = "Dạ, em giữ nguyên đơn và không thêm món kèm. Anh chị kiểm tra lại, nếu đúng thì nói chốt đơn giúp em ạ.";
+                AppendSessionTurn(maBan, "user", msg);
+                AppendSessionTurn(maBan, "assistant", keepDraftReply);
+                return Ok(new
+                {
+                    transcript = msg,
+                    reply = keepDraftReply,
+                    audioBase64 = await SynthesizeTtsBase64Async(keepDraftReply),
+                    action = "NONE",
+                    shouldListenNext = true,
+                    suggestedItems = Array.Empty<object>(),
+                    pendingOrder = BuildPendingOrderPayload(pendingDraft)
+                });
             }
 
             string normMsg = NormalizeProductText(msg);
@@ -2721,7 +3422,14 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                         if (!isFood && size is not ("S" or "M" or "L")) size = "M";
 
                         bool hasPearl = !isFood && item.CoTranChau;
-                        decimal donGia = sp.DonGia + (!isFood && size == "L" ? 10000m : 0m) + (hasPearl ? 10000m : 0m);
+                        string? optionError = ValidateProductOptions(sp, size, item.HasExplicitSize, hasPearl, item.HasExplicitTopping, item.GhiChu);
+                        if (optionError != null)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest(new { success = false, reply = "Dạ, " + optionError + " Đơn nháp vẫn được giữ nguyên ạ.", action = "NONE", pendingOrder = BuildPendingOrderPayload(currentDraft) });
+                        }
+                        decimal donGia = sp.DonGia + (!isFood ? GetSizeSurcharge(sp.MaSanPham, size) : 0m)
+                            + (hasPearl ? GetPearlSurcharge(sp.MaSanPham) : 0m);
 
                         string note = isFood
                             ? (string.IsNullOrWhiteSpace(item.GhiChu) ? "Phục vụ ngay" : item.GhiChu.Trim())
@@ -2951,7 +3659,7 @@ THỰC ĐƠN (MaSanPham|Tên|Danh mục|Loại|Giá):
                 string sessionContext = BuildSessionContextSummary(resolvedMaBan, sanPhams, existingDraft);
 
                 string menuCompact = string.Join("\n", sanPhams.Select(s =>
-                    $"{s.MaSanPham}|{s.TenSanPham}|{s.DanhMuc?.TenDanhMuc}|{(LaMonAn(s) ? "Food" : "Drink")}|{s.DonGia:0}"));
+                    $"{s.MaSanPham}|{s.TenSanPham}|{s.DanhMuc?.TenDanhMuc}|{(LaMonAn(s) ? "Food" : "Drink")}|{GetSuggestedUnitPrice(s):0}"));
 
                 string singleStepPrompt = $@"Bạn là Bé Phin AI – nhân viên Barista ảo thông minh, bán hàng tinh tế tại {tenBan} (CoffeeHub). Luôn xưng em, gọi khách là anh chị; không xưng mình/bạn.
 Nghe file âm thanh của khách kết hợp NGỮ CẢNH PHIÊN BÀN và THỰC ĐƠN để trả về DUY NHẤT 1 JSON hợp lệ (không markdown):
@@ -2983,7 +3691,7 @@ NGỮ CẢNH PHIÊN BÀN HIỆN TẠI:
 
 CÁC QUY TẮC PHÂN LOẠI YÊU CẦU:
 1. `confirm_yes`: Khi ĐƠN NHÁP đang có món và khách đồng ý xác nhận (đúng, vâng, ok, “ok chốt”, “oke chốt”, chốt, gửi đi, chuẩn...).
-2. `confirm_no`: Khi ĐƠN NHÁP đang có món và khách hủy toàn bộ (không, sai rồi, hủy đơn...).
+2. `confirm_no`: Chỉ khi khách nói rõ hủy đơn hoặc phủ định ngay sau câu hỏi xác nhận đơn. Nếu khách nói “không” để từ chối bánh/topping, giữ nguyên đơn.
 3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'hai cà phê đổi thành một size M và một size L' -> draft_mode='split_size'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Nếu đang có đơn nháp và khách yêu cầu đổi size, chia size, số lượng, topping, ghi chú, thêm hoặc bỏ món thì BẮT BUỘC gọi `them_mon_vao_ban`, không được chọn `chat`. Khi split_size, các dòng mới phải cùng ma_san_pham và tổng số lượng không đổi; không coi size là tên sản phẩm. Chỉ được nói đã cập nhật sau khi công cụ trả kết quả thành công. Không bịa món ngoài thực đơn.
 4. `sua_mon_da_dat`: Khi ĐƠN NHÁP đang TRỐNG nhưng khách yêu cầu đổi size (S, M, L) hoặc đường/đá của món ĐÃ ĐẶT xuống quầy (VD: 'đổi sang size L cho tôi', 'đổi trà đào sang cỡ lớn'). Điền `ten_mon` (nếu có), `size_moi` (S/M/L), `ghi_chu_moi` (nếu có).
 5. `goi_y_mon`: Khi khách hỏi gợi ý theo ngân sách, khẩu vị hoặc combo cho nhóm. Điền ngan_sach là ngân sách TỔNG cho cả nhóm, so_nguoi là số người nếu khách nêu (hỗ trợ 1-10 và khoảng như 4-5 người), khau_vi theo yêu cầu. Với combo nhóm, backend bắt buộc ghép tối thiểu một đồ uống cho mỗi người; bánh/đồ ăn chỉ là món dùng chung nếu còn ngân sách. Nếu khách nói khoảng 4-5 người, tạo phương án cho cả nhóm 4 và nhóm 5 khi ngân sách đáp ứng; không tự đổi thành combo 2 người. Không đủ ngân sách thì nói rõ mức tối thiểu, không trả các món lẻ như combo. Backend sẽ kiểm tra lại số người trong transcript.
@@ -2998,8 +3706,10 @@ QUY TẮC ĐỒNG BỘ GỢI Ý VỚI THỰC ĐƠN:
 8. `yeu_cau_thanh_toan`: Khi khách yêu cầu tính tiền / thanh toán.
 9. Nếu âm thanh không có tiếng người nói rõ: transcript="""", tool=""chat"".
 
-THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
-{menuCompact}";
+THỰC ĐƠN (giá theo size mặc định):
+{menuCompact}
+TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
+{BuildProductOptionsContext(sanPhams)}";
 
                 var payload = new JsonObject
                 {
@@ -3139,10 +3849,20 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 var ai = JsonNode.Parse(jsonText);
 
                 string transcript = (ai?["transcript"]?.GetValue<string>() ?? "").Trim();
+                if (TryConsumePendingRecommendationAnswer(resolvedMaBan, transcript, out var resumedRecommendationTranscript))
+                    transcript = resumedRecommendationTranscript;
                 string toolName = (ai?["tool"]?.GetValue<string>() ?? "chat").Trim().ToLowerInvariant();
                 string draftMode = (ai?["draft_mode"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
                 string reply = NormalizeRobotAddress(Regex.Replace((ai?["reply"]?.GetValue<string>() ?? "").Trim(), @"[*#_`]", ""));
                 string normalizedTranscript = NormalizeProductText(transcript);
+                if (IsRecommendationRequest(transcript) && ShouldAskRecommendationPreference(transcript, resolvedMaBan))
+                {
+                    string preferenceReply = BuildPreferenceQuestion(transcript, resolvedMaBan);
+                    SetPendingRecommendationQuery(resolvedMaBan, transcript);
+                    AppendSessionTurn(resolvedMaBan, "user", transcript);
+                    AppendSessionTurn(resolvedMaBan, "assistant", preferenceReply);
+                    return Ok(new { transcript, reply = preferenceReply, audioBase64 = await SynthesizeTtsBase64Async(preferenceReply), action = "ASK_PREFERENCE", shouldListenNext = true, suggestedItems = Array.Empty<object>(), pendingOrder = BuildPendingOrderPayload(existingDraft) });
+                }
                 if (IsPaymentRequest(transcript)) toolName = "yeu_cau_thanh_toan";
                 else if (IsRecommendationRequest(transcript)) toolName = "goi_y_mon";
 
@@ -3312,14 +4032,27 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                     });
                 }
 
-                if (existingDraft != null && (toolName == "confirm_yes" || IsAffirmativeSpeech(transcript)))
+                if (existingDraft != null && WasAwaitingAddonChoice(resolvedMaBan) && IsAffirmativeSpeech(transcript) && !IsExplicitOrderConfirmation(transcript))
+                {
+                    const string askAddonNameReply = "Dạ, anh chị muốn thêm bánh hay topping nào ạ?";
+                    AppendSessionTurn(resolvedMaBan, "assistant", askAddonNameReply);
+                    return Ok(new { transcript, reply = askAddonNameReply, audioBase64 = await SynthesizeTtsBase64Async(askAddonNameReply), action = "ASK_ADDON_DETAIL", shouldListenNext = true, pendingOrder = BuildPendingOrderPayload(existingDraft), suggestedItems = Array.Empty<object>() });
+                }
+
+                if (existingDraft != null && (IsAffirmativeOrderConfirmation(resolvedMaBan, transcript) ||
+                    (toolName == "confirm_yes" && (IsExplicitOrderConfirmation(transcript) || WasAwaitingOrderConfirmation(resolvedMaBan)))))
                 {
                     return await ThucThiChotDonBanNhap(existingDraft, sanPhams, transcript);
                 }
 
-                if (existingDraft != null && (toolName == "confirm_no" || IsNegativeSpeech(transcript)))
+                if (existingDraft != null && IsNegativeConfirmationForPendingOrder(resolvedMaBan, transcript))
                 {
-                    await ClearPendingOrdersForTableAsync(resolvedMaBan);
+                    if (!await ClearPendingOrdersForTableAsync(resolvedMaBan))
+                    {
+                        string keepReply = "Dạ, em chưa thể hủy đơn do lỗi lưu dữ liệu. Đơn nháp vẫn được giữ nguyên ạ.";
+                        AppendSessionTurn(resolvedMaBan, "assistant", keepReply);
+                        return Ok(new { transcript, reply = keepReply, audioBase64 = await SynthesizeTtsBase64Async(keepReply), action = "NONE", shouldListenNext = true, pendingOrder = BuildPendingOrderPayload(existingDraft) });
+                    }
                     string cancelReply = "Dạ không sao ạ, em đã hủy đơn nháp vừa rồi. Anh chị muốn gọi món gì thì nói lại giúp em nhé!";
                     AppendSessionTurn(resolvedMaBan, "assistant", cancelReply);
                     return Ok(new
@@ -3333,6 +4066,16 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                         pendingOrder = (object?)null
                     });
                 }
+
+                if (existingDraft != null && IsNegativeSpeech(transcript) && !IsNegativeConfirmationForPendingOrder(resolvedMaBan, transcript))
+                {
+                    const string keepDraftReply = "Dạ, em giữ nguyên đơn và không thêm món kèm. Anh chị kiểm tra lại, nếu đúng thì nói chốt đơn giúp em ạ.";
+                    AppendSessionTurn(resolvedMaBan, "assistant", keepDraftReply);
+                    return Ok(new { transcript, reply = keepDraftReply, audioBase64 = await SynthesizeTtsBase64Async(keepDraftReply), action = "NONE", shouldListenNext = true, pendingOrder = BuildPendingOrderPayload(existingDraft), suggestedItems = Array.Empty<object>() });
+                }
+
+                if (toolName == "confirm_no" && !IsNegativeConfirmationForPendingOrder(resolvedMaBan, transcript))
+                    toolName = "chat";
 
                 if (toolName == "them_mon_vao_ban")
                 {
@@ -3453,7 +4196,7 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                                     HasExplicitSize = true,
                                     SoLuong = existingDraft.Items.Where(x => x.MaSanPham == targetDraftItem.MaSanPham).Sum(x => x.SoLuong),
                                     DonGiaCoBan = targetDraftItem.DonGiaCoBan,
-                                    DonGia = targetProduct.DonGia + (directSize == "L" ? 10000m : 0m) + (targetDraftItem.CoTranChau ? 10000m : 0m),
+                                    DonGia = targetProduct.DonGia + GetSizeSurcharge(targetProduct.MaSanPham, directSize) + (targetDraftItem.CoTranChau ? GetPearlSurcharge(targetProduct.MaSanPham) : 0m),
                                     CoTranChau = targetDraftItem.CoTranChau,
                                     HasExplicitTopping = false,
                                     GhiChu = note
@@ -3751,7 +4494,7 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                                 tenSanPham = sp.TenSanPham,
                                 giaBan = sp.DonGia,
                                 hinhAnh = ResolveApiImage(sp.HinhAnh),
-                                size = isFood ? "" : "M",
+                                size = isFood ? "" : GetDefaultSize(sp),
                                 ghiChu = BuildDefaultSuggestionNote(sp)
                             });
                         }
@@ -3910,7 +4653,8 @@ THỰC ĐƠN (MaSanPham|Ten|DanhMuc|Loai|Gia):
                 string clientAction = "NONE";
 
                 string menuContext = string.Join("\n", sanPhams.Select(s =>
-                    $"- MaSanPham={s.MaSanPham} | Ten='{s.TenSanPham}' | DanhMuc='{s.DanhMuc?.TenDanhMuc}' | Loai='{(LaMonAn(s) ? "DoAn/Banh" : "DoUong")}' | Gia={s.DonGia:0}đ"));
+                    $"- MaSanPham={s.MaSanPham} | Ten='{s.TenSanPham}' | DanhMuc='{s.DanhMuc?.TenDanhMuc}' | Loai='{(LaMonAn(s) ? "DoAn/Banh" : "DoUong")}' | GiaTheoSizeMacDinh={GetSuggestedUnitPrice(s):0}đ"));
+                string productOptionsContext = BuildProductOptionsContext(sanPhams);
 
                 string systemPrompt = $@"Bạn là Bé Phin AI – nhân viên Barista ảo thông minh, bán hàng tinh tế của quán CoffeeHub, đang phục vụ tại {tenBan}.
 Bạn có các công cụ nghiệp vụ sau để phục vụ khách từ đầu đến cuối:
@@ -3935,9 +4679,12 @@ Quy tắc giao tiếp:
 NGỮ CẢNH PHIÊN BÀN:
 {sessionContext}
 
-THỰC ĐƠN ĐANG BÁN:
-{menuContext}";
-
+THỰC ĐƠN ĐANG BÁN (giá theo size mặc định):
+{menuContext}
+TÙY CHỌN HỢP LỆ THEO TỪNG SẢN PHẨM:
+{productOptionsContext}
+NGỮ CẢNH BÀN:
+";
                 var toolsDeclaration = BuildGeminiToolsDeclaration();
 
                 var contents = new JsonArray
@@ -4123,7 +4870,7 @@ THỰC ĐƠN ĐANG BÁN:
             }
         }
 
-        private static List<PendingOrderItem> ParseAiOrderItems(JsonArray? itemsArray, List<SanPham> sanPhams)
+        private List<PendingOrderItem> ParseAiOrderItems(JsonArray? itemsArray, List<SanPham> sanPhams)
         {
             var result = new List<PendingOrderItem>();
             if (itemsArray == null) return result;
@@ -4138,8 +4885,9 @@ THỰC ĐƠN ĐANG BÁN:
                 bool isFood = LaMonAn(sp);
                 string? rawSize = itemNode?["size"]?.GetValue<string>();
                 bool hasExplicitSize = !isFood && !string.IsNullOrWhiteSpace(rawSize);
-                string size = isFood ? "" : (rawSize ?? "M").Trim().ToUpperInvariant();
-                if (!isFood && size is not ("S" or "M" or "L")) size = "M";
+                bool aiRequestedSizeForFood = isFood && !string.IsNullOrWhiteSpace(rawSize);
+                string size = isFood ? "" : (rawSize ?? GetDefaultSize(sp)).Trim().ToUpperInvariant();
+                if (!isFood && size is not ("S" or "M" or "L")) size = GetDefaultSize(sp);
 
                 string rawNote = (itemNode?["ghi_chu"]?.GetValue<string>() ?? "").Trim();
                 JsonNode? toppingNode = itemNode?["co_tran_chau"];
@@ -4155,8 +4903,11 @@ THỰC ĐƠN ĐANG BÁN:
                 if (!isFood) note = NormalizeDrinkNoteForProduct(sp, note);
 
                 decimal basePrice = sp.DonGia;
-                decimal actualPrice = basePrice + (!isFood && size == "L" ? 10000m : 0m)
-                    + (!isFood && hasPearl ? 10000m : 0m);
+                decimal actualPrice = basePrice + (!isFood ? GetSizeSurcharge(sp.MaSanPham, size) : 0m)
+                    + (!isFood && hasPearl ? GetPearlSurcharge(sp.MaSanPham) : 0m);
+                string? optionError = aiRequestedSizeForFood
+                    ? $"{sp.TenSanPham} không hỗ trợ chọn size ạ."
+                    : ValidateProductOptions(sp, size, hasExplicitSize, hasPearl, hasExplicitTopping, rawNote);
 
                 result.Add(new PendingOrderItem
                 {
@@ -4169,7 +4920,8 @@ THỰC ĐƠN ĐANG BÁN:
                     DonGia = actualPrice,
                     CoTranChau = hasPearl,
                     HasExplicitTopping = hasExplicitTopping,
-                    GhiChu = note
+                    GhiChu = note,
+                    ValidationError = optionError
                 });
             }
 
@@ -4210,6 +4962,10 @@ THỰC ĐƠN ĐANG BÁN:
             string mode,
             PendingRobotOrder? existingDraft)
         {
+            var invalidOption = incomingItems?.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.ValidationError));
+            if (invalidOption != null)
+                return (new { success = false, message = invalidOption.ValidationError }, "NONE");
+
             var workingItems = existingDraft != null
                 ? existingDraft.Items.Select(x => new PendingOrderItem
                 {
@@ -4218,11 +4974,12 @@ THỰC ĐƠN ĐANG BÁN:
                     Size = GetPendingItemSize(x),
                     HasExplicitSize = x.HasExplicitSize || (ExtractSizeFromOrderNote(x.GhiChu) is "S" or "M" or "L"),
                     SoLuong = x.SoLuong,
-                    DonGiaCoBan = x.DonGiaCoBan > 0m ? x.DonGiaCoBan : Math.Max(0m, x.DonGia - (GetPendingItemSize(x) == "L" ? 10000m : 0m) - (x.CoTranChau ? 10000m : 0m)),
+                    DonGiaCoBan = x.DonGiaCoBan > 0m ? x.DonGiaCoBan : Math.Max(0m, x.DonGia - GetSizeSurcharge(x.MaSanPham, GetPendingItemSize(x)) - (x.CoTranChau ? GetPearlSurcharge(x.MaSanPham) : 0m)),
                     DonGia = x.DonGia,
                     CoTranChau = x.CoTranChau,
                     HasExplicitTopping = false,
-                    GhiChu = CleanOrderNoteSizePrefix(x.GhiChu)
+                    GhiChu = CleanOrderNoteSizePrefix(x.GhiChu),
+                    ValidationError = x.ValidationError
                 }).ToList()
                 : new List<PendingOrderItem>();
 
@@ -4354,7 +5111,7 @@ THỰC ĐƠN ĐANG BÁN:
                                 HasExplicitSize = true,
                                 SoLuong = totalQuantity,
                                 DonGiaCoBan = target.DonGiaCoBan,
-                                DonGia = target.DonGiaCoBan + (update.Size == "L" ? 10000m : 0m) + (pearl ? 10000m : 0m),
+                                DonGia = target.DonGiaCoBan + GetSizeSurcharge(update.MaSanPham, update.Size) + (pearl ? GetPearlSurcharge(update.MaSanPham) : 0m),
                                 CoTranChau = pearl,
                                 HasExplicitTopping = update.HasExplicitTopping,
                                 GhiChu = note
@@ -4371,7 +5128,7 @@ THỰC ĐƠN ĐANG BÁN:
                         if (update.HasExplicitTopping)
                             defaultTarget.CoTranChau = update.CoTranChau;
                         if (update.HasExplicitTopping)
-                            defaultTarget.DonGia = defaultTarget.DonGiaCoBan + (defaultTarget.Size == "L" ? 10000m : 0m) + (defaultTarget.CoTranChau ? 10000m : 0m);
+                            defaultTarget.DonGia = defaultTarget.DonGiaCoBan + GetSizeSurcharge(defaultTarget.MaSanPham, defaultTarget.Size) + (defaultTarget.CoTranChau ? GetPearlSurcharge(defaultTarget.MaSanPham) : 0m);
                         if (!string.IsNullOrWhiteSpace(update.GhiChu))
                             defaultTarget.GhiChu = update.GhiChu;
                         if (!recentlyUpdatedItems.Contains(defaultTarget)) recentlyUpdatedItems.Add(defaultTarget);
@@ -4508,8 +5265,8 @@ THỰC ĐƠN ĐANG BÁN:
                         draftTarget.Size = nextDraftSize;
                         draftTarget.CoTranChau = keepPearl;
                         draftTarget.DonGia = replacementProduct.DonGia
-                            + (!newIsFood && nextDraftSize == "L" ? 10000m : 0m)
-                            + (keepPearl ? 10000m : 0m);
+                            + (!newIsFood ? GetSizeSurcharge(replacementProduct.MaSanPham, nextDraftSize) : 0m)
+                            + (keepPearl ? GetPearlSurcharge(replacementProduct.MaSanPham) : 0m);
                         draftTarget.HasExplicitSize = !newIsFood && !string.IsNullOrWhiteSpace(nextDraftSize);
                         draftTarget.GhiChu = nextCustomNote;
 
@@ -4594,8 +5351,8 @@ THỰC ĐƠN ĐANG BÁN:
                     (oldNote.Contains("trân châu", StringComparison.OrdinalIgnoreCase) ||
                      ghiChuMoi.Contains("trân châu", StringComparison.OrdinalIgnoreCase));
                 decimal newUnitPrice = effectiveProduct.DonGia
-                    + (!isNewProductFood && finalSize == "L" ? 10000m : 0m)
-                    + (hasPearl ? 10000m : 0m);
+                    + (!isNewProductFood ? GetSizeSurcharge(effectiveProduct.MaSanPham, finalSize) : 0m)
+                    + (hasPearl ? GetPearlSurcharge(effectiveProduct.MaSanPham) : 0m);
 
                 string cleanOldNote = Regex.Replace(oldNote, @"(^|,\s*)Size\s*[SML]\s*(,\s*)?", "", RegexOptions.IgnoreCase).Trim(' ', ',');
                 string finalSubNote = !string.IsNullOrWhiteSpace(ghiChuMoi)
@@ -4656,7 +5413,7 @@ THỰC ĐƠN ĐANG BÁN:
             return sizeOptions.Count >= 2;
         }
 
-        private static bool TryBuildSingleSizeChangeUpdate(
+        private bool TryBuildSingleSizeChangeUpdate(
             string? text,
             PendingRobotOrder? draft,
             List<SanPham> products,
@@ -4710,7 +5467,7 @@ THỰC ĐƠN ĐANG BÁN:
             string currentSize = GetPendingItemSize(target);
             decimal basePrice = target.DonGiaCoBan > 0m
                 ? target.DonGiaCoBan
-                : Math.Max(0m, target.DonGia - (currentSize == "L" ? 10000m : 0m) - (target.CoTranChau ? 10000m : 0m));
+                : Math.Max(0m, target.DonGia - GetSizeSurcharge(target.MaSanPham, currentSize) - (target.CoTranChau ? GetPearlSurcharge(target.MaSanPham) : 0m));
             string note = CleanOrderNoteSizePrefix(target.GhiChu);
 
             update = new PendingOrderItem
@@ -4721,7 +5478,7 @@ THỰC ĐƠN ĐANG BÁN:
                 HasExplicitSize = true,
                 SoLuong = quantity,
                 DonGiaCoBan = basePrice,
-                DonGia = basePrice + (size == "L" ? 10000m : 0m) + (target.CoTranChau ? 10000m : 0m),
+                DonGia = basePrice + GetSizeSurcharge(target.MaSanPham, size) + (target.CoTranChau ? GetPearlSurcharge(target.MaSanPham) : 0m),
                 CoTranChau = target.CoTranChau,
                 HasExplicitTopping = false,
                 GhiChu = note
@@ -4729,7 +5486,7 @@ THỰC ĐƠN ĐANG BÁN:
             return true;
         }
 
-        private static bool TryBuildSizeDistributionUpdates(
+        private bool TryBuildSizeDistributionUpdates(
             string? text,
             PendingRobotOrder? draft,
             out List<PendingOrderItem> updates,
@@ -4792,7 +5549,7 @@ THỰC ĐƠN ĐANG BÁN:
             customNote = string.IsNullOrWhiteSpace(customNote) ? "Đường thường, Đá thường" : customNote;
             decimal basePrice = sourceItem.DonGiaCoBan > 0m
                 ? sourceItem.DonGiaCoBan
-                : Math.Max(0m, sourceItem.DonGia - (GetPendingItemSize(sourceItem) == "L" ? 10000m : 0m) - (sourceItem.CoTranChau ? 10000m : 0m));
+                : Math.Max(0m, sourceItem.DonGia - GetSizeSurcharge(sourceItem.MaSanPham, GetPendingItemSize(sourceItem)) - (sourceItem.CoTranChau ? GetPearlSurcharge(sourceItem.MaSanPham) : 0m));
 
             foreach (var option in parsedOptions)
             {
@@ -4804,7 +5561,7 @@ THỰC ĐƠN ĐANG BÁN:
                     HasExplicitSize = true,
                     SoLuong = option.Quantity,
                     DonGiaCoBan = basePrice,
-                    DonGia = basePrice + (option.Size == "L" ? 10000m : 0m) + (sourceItem.CoTranChau ? 10000m : 0m),
+                    DonGia = basePrice + GetSizeSurcharge(sourceItem.MaSanPham, option.Size) + (sourceItem.CoTranChau ? GetPearlSurcharge(sourceItem.MaSanPham) : 0m),
                     CoTranChau = sourceItem.CoTranChau,
                     HasExplicitTopping = false,
                     GhiChu = customNote
@@ -5028,13 +5785,16 @@ THỰC ĐƠN ĐANG BÁN:
                    Regex.IsMatch(normalized, @"\b(banh|do an|an vat|mon an)\b");
         }
 
-        private static bool IsHotDrinkProduct(SanPham product)
+        private bool IsHotDrinkProduct(SanPham product)
         {
+            if (LaMonAn(product)) return false;
+            string? configured = _config[$"CoffeeAgent:ProductOptions:{product.MaSanPham}:IsHot"];
+            if (bool.TryParse(configured, out bool isHot)) return isHot;
             string name = NormalizeProductText(product.TenSanPham);
-            return !LaMonAn(product) && (name.Contains("nong") || name.Contains("hot"));
+            return name.Contains("nong") || name.Contains("hot");
         }
 
-        private static string NormalizeDrinkNoteForProduct(SanPham product, string? note)
+        private string NormalizeDrinkNoteForProduct(SanPham product, string? note)
         {
             if (LaMonAn(product))
                 return string.IsNullOrWhiteSpace(note) ? "Phục vụ ngay" : note.Trim();
@@ -5049,11 +5809,178 @@ THỰC ĐƠN ĐANG BÁN:
             return value;
         }
 
-        private static string BuildDefaultSuggestionNote(SanPham product, bool preferLightSweet = false)
+        private string BuildDefaultSuggestionNote(
+            SanPham product,
+            bool preferLightSweet = false,
+            string? preferredTaste = null)
         {
             if (LaMonAn(product)) return "Phục vụ ngay";
-            string sugar = preferLightSweet ? "Ít đường" : "Đường thường";
+            string sugar = string.Equals(preferredTaste, "Không đường", StringComparison.OrdinalIgnoreCase)
+                ? "Không đường"
+                : (preferLightSweet || string.Equals(preferredTaste, "Ít ngọt", StringComparison.OrdinalIgnoreCase)
+                    ? "Ít đường" : "Đường thường");
             return NormalizeDrinkNoteForProduct(product, sugar + ", Đá thường");
+        }
+
+        // Cấu hình tùy chọn theo mã sản phẩm trong appsettings/Environment Variables.
+        // Nếu chưa cấu hình, dùng mặc định tương thích với cách tính giá hiện tại.
+        private string[] GetAllowedSizes(SanPham product)
+        {
+            if (LaMonAn(product)) return Array.Empty<string>();
+            string path = $"CoffeeAgent:ProductOptions:{product.MaSanPham}:AllowedSizes";
+            var configured = _config.GetSection(path).GetChildren()
+                .Select(x => (x.Value ?? string.Empty).Trim().ToUpperInvariant())
+                .Where(x => x is "S" or "M" or "L")
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (configured.Length == 0)
+            {
+                string inline = _config[$"CoffeeAgent:ProductOptions:{product.MaSanPham}:Sizes"] ?? string.Empty;
+                configured = inline.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Select(x => x.Trim().ToUpperInvariant())
+                    .Where(x => x is "S" or "M" or "L")
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+            }
+            return configured.Length > 0 ? configured : new[] { "S", "M", "L" };
+        }
+
+        private string GetDefaultSize(SanPham product)
+        {
+            var allowed = GetAllowedSizes(product);
+            if (allowed.Length == 0) return string.Empty;
+            string configuredDefault = (_config[$"CoffeeAgent:ProductOptions:{product.MaSanPham}:DefaultSize"] ?? "")
+                .Trim().ToUpperInvariant();
+            if (!string.IsNullOrWhiteSpace(configuredDefault) && allowed.Contains(configuredDefault, StringComparer.Ordinal))
+                return configuredDefault;
+            return allowed.Contains("M", StringComparer.Ordinal) ? "M" : allowed[0];
+        }
+
+        private decimal GetSuggestedUnitPrice(SanPham product)
+        {
+            if (LaMonAn(product)) return product.DonGia;
+            string defaultSize = GetDefaultSize(product);
+            return product.DonGia + GetSizeSurcharge(product.MaSanPham, defaultSize);
+        }
+
+        private decimal GetSizeSurcharge(int maSanPham, string? size)
+        {
+            string normalized = (size ?? string.Empty).Trim().ToUpperInvariant();
+            string? configured = _config[$"CoffeeAgent:ProductOptions:{maSanPham}:SizeSurcharge:{normalized}"];
+            if (decimal.TryParse(configured, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal amount))
+                return Math.Max(0m, amount);
+            return normalized == "L" ? 10000m : 0m;
+        }
+
+        private decimal GetPearlSurcharge(int maSanPham)
+        {
+            string? configured = _config[$"CoffeeAgent:ProductOptions:{maSanPham}:PearlSurcharge"];
+            return decimal.TryParse(configured, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal amount)
+                ? Math.Max(0m, amount) : 10000m;
+        }
+
+        private bool SupportsPearl(SanPham product)
+        {
+            if (LaMonAn(product)) return false;
+            string? configured = _config[$"CoffeeAgent:ProductOptions:{product.MaSanPham}:SupportsPearl"];
+            if (bool.TryParse(configured, out bool enabled)) return enabled;
+            string name = NormalizeProductText(product.TenSanPham);
+            // Mặc định không gợi ý trân châu cho cà phê đen, espresso/americano hoặc đồ uống nóng.
+            return !IsHotDrinkProduct(product) &&
+                   !Regex.IsMatch(name, @"\b(ca phe den|espresso|americano|cold brew khong sua)\b");
+        }
+
+        private bool SupportsSugar(SanPham product)
+        {
+            if (LaMonAn(product)) return false;
+            string? configured = _config[$"CoffeeAgent:ProductOptions:{product.MaSanPham}:SupportsSugar"];
+            return !bool.TryParse(configured, out bool enabled) || enabled;
+        }
+
+        private bool SupportsIce(SanPham product)
+        {
+            if (LaMonAn(product)) return false;
+            string? configured = _config[$"CoffeeAgent:ProductOptions:{product.MaSanPham}:SupportsIce"];
+            if (bool.TryParse(configured, out bool enabled)) return enabled;
+            return !IsHotDrinkProduct(product);
+        }
+
+        private string BuildProductOptionsContext(IEnumerable<SanPham> products)
+        {
+            var lines = new List<string>();
+            foreach (var product in products.Where(p => p.DangBan))
+            {
+                if (LaMonAn(product))
+                {
+                    lines.Add($"- {product.TenSanPham}: món ăn/bánh, không chọn size, không đường/đá, giá {product.DonGia:0}đ.");
+                    continue;
+                }
+
+                string sizes = string.Join(", ", GetAllowedSizes(product).Select(size =>
+                    $"{size} ({(product.DonGia + GetSizeSurcharge(product.MaSanPham, size)).ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))}đ)"));
+                string defaultSize = GetDefaultSize(product);
+                string options = $"size: {sizes}; mặc định: {defaultSize}; điều chỉnh đường: {(SupportsSugar(product) ? "có" : "không")}; đá: {(SupportsIce(product) ? "có" : "không")}; trân châu: {(SupportsPearl(product) ? "có" : "không")}";
+                if (SupportsPearl(product))
+                    options += $" (+{GetPearlSurcharge(product.MaSanPham).ToString("N0", CultureInfo.GetCultureInfo("vi-VN"))}đ)";
+                lines.Add($"- {product.TenSanPham}: {options}.");
+            }
+            return string.Join("\n", lines);
+        }
+
+        private string? ValidateProductOptions(
+            SanPham product,
+            string? size,
+            bool hasExplicitSize,
+            bool hasPearl,
+            bool hasExplicitTopping,
+            string? note)
+        {
+            bool isFood = LaMonAn(product);
+            if (isFood && hasExplicitSize)
+                return $"{product.TenSanPham} không hỗ trợ chọn size ạ.";
+
+            if (!isFood && hasExplicitSize)
+            {
+                string requestedSize = (size ?? string.Empty).Trim().ToUpperInvariant();
+                var allowed = GetAllowedSizes(product);
+                if (!allowed.Contains(requestedSize, StringComparer.Ordinal))
+                {
+                    string allowedText = allowed.Length > 0 ? string.Join(", ", allowed.Select(x => x == "S" ? "cỡ nhỏ" : x == "M" ? "cỡ vừa" : "cỡ lớn")) : "không có size";
+                    return $"{product.TenSanPham} hiện chỉ hỗ trợ {allowedText}, chưa có size {requestedSize} ạ.";
+                }
+            }
+
+            if (hasPearl && hasExplicitTopping && !SupportsPearl(product))
+                return $"{product.TenSanPham} chưa hỗ trợ thêm trân châu ạ.";
+
+            string normalizedNote = NormalizeProductText(note);
+            bool asksSugar = Regex.IsMatch(normalizedNote, @"\b(it duong|nhieu duong|khong duong|giam duong|duong it)\b");
+            bool asksIce = Regex.IsMatch(normalizedNote, @"\b(it da|nhieu da|khong da|bo da|khong lay da)\b");
+            if (asksSugar && !SupportsSugar(product))
+                return $"{product.TenSanPham} không hỗ trợ điều chỉnh lượng đường ạ.";
+            if (asksIce && !SupportsIce(product))
+                return $"{product.TenSanPham} là món nóng nên không có tùy chọn đá ạ.";
+            return null;
+        }
+
+        private static bool IsCoffeeDrink(SanPham product)
+        {
+            string text = NormalizeProductText(product.TenSanPham + " " + (product.DanhMuc?.TenDanhMuc ?? string.Empty));
+            return Regex.IsMatch(text, @"\b(ca phe|cafe|bac xiu|espresso|americano|latte|cold brew)\b");
+        }
+
+        private static bool IsTeaDrink(SanPham product)
+        {
+            string text = NormalizeProductText(product.TenSanPham + " " + (product.DanhMuc?.TenDanhMuc ?? string.Empty));
+            return Regex.IsMatch(text, @"\b(tra|matcha|hong tra|oolong|tra trai cay)\b");
+        }
+
+        private static bool IsNaturallyLighterDrink(SanPham product)
+        {
+            if (LaMonAn(product)) return false;
+            string text = NormalizeProductText(product.TenSanPham);
+            if (Regex.IsMatch(text, @"\b(tra sua|tran chau|socola|kem|sua dac|da xay)\b")) return false;
+            return IsTeaDrink(product) || Regex.IsMatch(text, @"\b(ca phe den|den da|den nong|americano|espresso|chanh|quat|dao|vai)\b");
         }
 
         private static List<SanPham> PickPriceSpread(IEnumerable<SanPham> source, int take = 4)
@@ -5415,9 +6342,9 @@ THỰC ĐƠN ĐANG BÁN:
                 {
                     maSanPham = sp.MaSanPham,
                     tenSanPham = sp.TenSanPham,
-                    giaBan = sp.DonGia,
+                    giaBan = GetSuggestedUnitPrice(sp),
                     hinhAnh = ResolveApiImage(sp.HinhAnh),
-                    size = isFood ? "" : "M",
+                    size = isFood ? "" : GetDefaultSize(sp),
                     ghiChu = BuildDefaultSuggestionNote(sp)
                 });
             }
@@ -5430,7 +6357,7 @@ THỰC ĐƠN ĐANG BÁN:
                     maSanPham = s.MaSanPham,
                     tenSanPham = s.TenSanPham,
                     DanhMuc = s.DanhMuc?.TenDanhMuc ?? "",
-                    Gia = s.DonGia,
+                    Gia = GetSuggestedUnitPrice(s),
                     Loai = LaMonAn(s) ? "Bánh / Đồ ăn kèm" : "Đồ uống"
                 })
             }, "SUGGEST_ITEMS");
@@ -5444,7 +6371,11 @@ THỰC ĐƠN ĐANG BÁN:
         {
             string keyword = args["tu_khoa"]?.GetValue<string>() ?? "";
             string rawTaste = args["khau_vi"]?.GetValue<string>() ?? "";
-            string intentText = NormalizeProductText($"{keyword} {rawTaste}");
+            string combinedInput = $"{keyword} {rawTaste}".Trim();
+            var rememberedPreferences = GetEffectivePreferences(maBan, combinedInput);
+            string drinkPreference = rememberedPreferences.DrinkType;
+            string tastePreference = rememberedPreferences.Taste;
+            string intentText = NormalizeProductText(combinedInput + " " + drinkPreference + " " + tastePreference);
             decimal budget = args["ngan_sach"]?.GetValue<decimal>() ?? 0m;
             decimal parsedBudget = ExtractBudgetFromText($"{keyword} {rawTaste}");
             if (parsedBudget > 0m) budget = parsedBudget;
@@ -5464,9 +6395,11 @@ THỰC ĐƠN ĐANG BÁN:
             if (wantCombo && peopleCountOptions.Count == 0) peopleCountOptions.Add(2);
             int peopleCount = peopleCountOptions.Count > 0 ? peopleCountOptions.Max() : 1;
             bool wantLightSweet = intentText.Contains("it ngot") || intentText.Contains("it duong") ||
-                                  intentText.Contains("khong ngot") || intentText.Contains("thanh mat");
-            bool wantCoffee = intentText.Contains("ca phe") || intentText.Contains("cafe") ||
-                              intentText.Contains("bac xiu") || intentText.Contains("latte");
+                                  intentText.Contains("khong ngot") || intentText.Contains("khong duong") ||
+                                  intentText.Contains("thanh mat") || tastePreference == "Ít ngọt" || tastePreference == "Không đường";
+            bool preferCoffee = drinkPreference == "Cà phê";
+            bool preferTea = drinkPreference == "Trà";
+            bool preferMixedDrinks = drinkPreference == "Kết hợp cà phê và trà";
             bool followupFood = IsFollowupFoodSuggestionRequest($"{keyword} {rawTaste}");
 
             string keywordForProducts = Regex.Replace(NormalizeProductText(keyword),
@@ -5496,10 +6429,18 @@ THỰC ĐƠN ĐANG BÁN:
                 if (asksDrink && !asksFood) typeFiltered = typeFiltered.Where(p => !LaMonAn(p));
                 else if (asksFood && !asksDrink) typeFiltered = typeFiltered.Where(LaMonAn);
                 else if (wantLightSweet && !asksFood) typeFiltered = typeFiltered.Where(p => !LaMonAn(p));
+
+                // Sở thích trong câu hiện tại được ưu tiên; nếu không có thì dùng sở thích đã nhớ.
+                if (preferCoffee)
+                    typeFiltered = typeFiltered.Where(IsCoffeeDrink);
+                else if (preferTea)
+                    typeFiltered = typeFiltered.Where(IsTeaDrink);
+                else if (preferMixedDrinks)
+                    typeFiltered = typeFiltered.Where(p => IsCoffeeDrink(p) || IsTeaDrink(p));
             }
 
             var withinBudget = typeFiltered
-                .Where(p => budget <= 0m || p.DonGia <= budget)
+                .Where(p => budget <= 0m || GetSuggestedUnitPrice(p) <= budget)
                 .ToList();
 
             if (followupFood && withinBudget.Count == 0)
@@ -5557,7 +6498,23 @@ THỰC ĐƠN ĐANG BÁN:
             if (wantCombo)
             {
                 if (peopleCountOptions.Count == 0) peopleCountOptions.Add(2);
-                var drinks = withinBudget.Where(p => !LaMonAn(p)).OrderBy(p => p.DonGia).ThenBy(p => p.TenSanPham).ToList();
+                var allAvailableDrinks = withinBudget.Where(p => !LaMonAn(p)).ToList();
+                var drinks = allAvailableDrinks;
+                if (preferCoffee) drinks = allAvailableDrinks.Where(IsCoffeeDrink).ToList();
+                else if (preferTea) drinks = allAvailableDrinks.Where(IsTeaDrink).ToList();
+                else if (preferMixedDrinks)
+                {
+                    var mixedPool = allAvailableDrinks.Where(p => IsCoffeeDrink(p) || IsTeaDrink(p)).ToList();
+                    if (mixedPool.Count > 0) drinks = mixedPool;
+                }
+
+                if (wantLightSweet)
+                {
+                    var lighterPool = drinks.Where(IsNaturallyLighterDrink).ToList();
+                    if (lighterPool.Count >= Math.Min(peopleCountOptions.DefaultIfEmpty(2).Min(), drinks.Count))
+                        drinks = lighterPool;
+                }
+                drinks = drinks.OrderBy(GetSuggestedUnitPrice).ThenBy(p => p.TenSanPham).ToList();
                 var foods = withinBudget.Where(LaMonAn).OrderBy(p => p.DonGia).ThenBy(p => p.TenSanPham).ToList();
                 var candidateCombos = new List<(List<(SanPham Product, int Quantity)> Items, decimal Total, int PeopleCount, int Strategy, string Name, string Key)>();
 
@@ -5566,9 +6523,9 @@ THỰC ĐƠN ĐANG BÁN:
                     if (drinks.Count == 0) continue;
                     var strategySeeds = new List<(string Label, List<SanPham> Seed, int Strategy)>
                     {
-                        ("tiết kiệm", drinks.OrderBy(p => p.DonGia).Take(requestedPeople).ToList(), 0),
+                        ("tiết kiệm", drinks.OrderBy(GetSuggestedUnitPrice).ThenBy(p => p.TenSanPham).Take(requestedPeople).ToList(), 0),
                         ("đa dạng", PickPriceSpread(drinks, requestedPeople), 1),
-                        ("nhiều lựa chọn", drinks.OrderByDescending(p => p.DonGia).ThenBy(p => p.TenSanPham).Take(requestedPeople).ToList(), 2)
+                        ("nhiều lựa chọn", drinks.OrderByDescending(GetSuggestedUnitPrice).ThenBy(p => p.TenSanPham).Take(requestedPeople).ToList(), 2)
                     };
 
                     foreach (var strategy in strategySeeds)
@@ -5582,7 +6539,18 @@ THỰC ĐƠN ĐANG BÁN:
                         }
                         if (drinkSelection.Count != requestedPeople) continue;
 
-                        decimal drinkTotal = drinkSelection.Sum(p => p.DonGia);
+                        if (preferMixedDrinks && requestedPeople >= 2)
+                        {
+                            var coffeeChoice = drinks.Where(IsCoffeeDrink).OrderBy(p => p.DonGia).FirstOrDefault();
+                            var teaChoice = drinks.Where(IsTeaDrink).OrderBy(p => p.DonGia).FirstOrDefault();
+                            if (coffeeChoice != null && teaChoice != null)
+                            {
+                                if (!drinkSelection.Any(IsCoffeeDrink)) drinkSelection[0] = coffeeChoice;
+                                if (!drinkSelection.Any(IsTeaDrink)) drinkSelection[drinkSelection.Count - 1] = teaChoice;
+                            }
+                        }
+
+                        decimal drinkTotal = drinkSelection.Sum(GetSuggestedUnitPrice);
                         if (budget > 0m && drinkTotal > budget) continue;
 
                         var items = drinkSelection
@@ -5615,7 +6583,7 @@ THỰC ĐƠN ĐANG BÁN:
                         string key = string.Join("|", items.OrderBy(x => x.Product.MaSanPham)
                             .Select(x => $"{x.Product.MaSanPham}:{x.Quantity}"));
                         candidateCombos.Add((items, total, requestedPeople, strategy.Strategy,
-                            $"Combo {requestedPeople} người – {strategy.Label}", key));
+                            $"Phương án kết hợp {requestedPeople} người – {strategy.Label}", key));
                     }
                 }
 
@@ -5650,13 +6618,16 @@ THỰC ĐƠN ĐANG BÁN:
 
                 if (comboOptions.Count == 0)
                 {
-                    var activeDrinks = sanPhams.Where(p => p.DangBan && !LaMonAn(p))
-                        .OrderBy(p => p.DonGia).ToList();
+                    var activeDrinksQuery = sanPhams.Where(p => p.DangBan && !LaMonAn(p));
+                    if (preferCoffee) activeDrinksQuery = activeDrinksQuery.Where(IsCoffeeDrink);
+                    else if (preferTea) activeDrinksQuery = activeDrinksQuery.Where(IsTeaDrink);
+                    else if (preferMixedDrinks) activeDrinksQuery = activeDrinksQuery.Where(p => IsCoffeeDrink(p) || IsTeaDrink(p));
+                    var activeDrinks = activeDrinksQuery.OrderBy(GetSuggestedUnitPrice).ToList();
                     int targetPeople = peopleCountOptions.Distinct().DefaultIfEmpty(2).Min();
                     decimal minimumDrinkTotal = activeDrinks.Count == 0
                         ? 0m
-                        : activeDrinks.Take(targetPeople).Sum(p => p.DonGia) +
-                          Math.Max(0, targetPeople - activeDrinks.Count) * activeDrinks.First().DonGia;
+                        : activeDrinks.Take(targetPeople).Sum(GetSuggestedUnitPrice) +
+                          Math.Max(0, targetPeople - activeDrinks.Count) * GetSuggestedUnitPrice(activeDrinks.First());
                     string groupText = peopleCountOptions.Count > 1
                         ? $"nhóm {peopleCountOptions.Min()} đến {peopleCountOptions.Max()} người"
                         : $"nhóm {targetPeople} người";
@@ -5693,10 +6664,10 @@ THỰC ĐƠN ĐANG BÁN:
                     {
                         maSanPham = product.MaSanPham,
                         tenSanPham = product.TenSanPham,
-                        giaBan = product.DonGia,
+                        giaBan = GetSuggestedUnitPrice(product),
                         hinhAnh = ResolveApiImage(product.HinhAnh),
-                        size = isFood ? "" : "M",
-                        ghiChu = BuildDefaultSuggestionNote(product, wantLightSweet)
+                        size = isFood ? "" : GetDefaultSize(product),
+                        ghiChu = BuildDefaultSuggestionNote(product, wantLightSweet, tastePreference)
                     });
                 }
 
@@ -5716,9 +6687,9 @@ THỰC ĐƠN ĐANG BÁN:
                                 maSanPham = product.MaSanPham,
                                 tenSanPham = product.TenSanPham,
                                 soLuong = group.Sum(x => x.Quantity),
-                                giaBan = product.DonGia,
-                                size = food ? "" : "M",
-                                ghiChu = BuildDefaultSuggestionNote(product, wantLightSweet)
+                                giaBan = GetSuggestedUnitPrice(product),
+                                size = food ? "" : GetDefaultSize(product),
+                                ghiChu = BuildDefaultSuggestionNote(product, wantLightSweet, tastePreference)
                             };
                         }).ToList()
                 }).ToList();
@@ -5737,7 +6708,7 @@ THỰC ĐƠN ĐANG BÁN:
                     {
                         maSanPham = p.MaSanPham,
                         tenSanPham = p.TenSanPham,
-                        gia = p.DonGia,
+                        gia = GetSuggestedUnitPrice(p),
                         loai = LaMonAn(p) ? "Bánh / Đồ ăn kèm" : "Đồ uống"
                     }).ToList()
                 }, "SUGGEST_ITEMS");
@@ -5796,10 +6767,10 @@ THỰC ĐƠN ĐANG BÁN:
                 {
                     maSanPham = product.MaSanPham,
                     tenSanPham = product.TenSanPham,
-                    giaBan = product.DonGia,
+                    giaBan = GetSuggestedUnitPrice(product),
                     hinhAnh = ResolveApiImage(product.HinhAnh),
-                    size = isFood ? "" : "M",
-                    ghiChu = BuildDefaultSuggestionNote(product, wantLightSweet)
+                    size = isFood ? "" : GetDefaultSize(product),
+                    ghiChu = BuildDefaultSuggestionNote(product, wantLightSweet, tastePreference)
                 });
             }
 
@@ -5813,7 +6784,7 @@ THỰC ĐƠN ĐANG BÁN:
                 {
                     maSanPham = p.MaSanPham,
                     tenSanPham = p.TenSanPham,
-                    gia = p.DonGia,
+                    gia = GetSuggestedUnitPrice(p),
                     loai = LaMonAn(p) ? "Bánh / Đồ ăn kèm" : "Đồ uống"
                 }).ToList()
             }, "SUGGEST_ITEMS");
@@ -5894,8 +6865,23 @@ THỰC ĐƠN ĐANG BÁN:
             if (items == null || items.Count == 0)
                 return (new { success = false, message = "Đơn nháp chưa có món hợp lệ." }, "NONE");
 
+            var productIds = items.Select(x => x.MaSanPham).Distinct().ToList();
+            var currentProducts = await _context.SanPhams.AsNoTracking()
+                .Include(x => x.DanhMuc)
+                .Where(x => productIds.Contains(x.MaSanPham) && x.DangBan)
+                .ToDictionaryAsync(x => x.MaSanPham);
             foreach (var item in items)
             {
+                if (!currentProducts.TryGetValue(item.MaSanPham, out var currentProduct))
+                    return (new { success = false, message = $"{item.TenSanPham} hiện không còn bán. Đơn nháp chưa được thay đổi ạ." }, "NONE");
+                if (!string.IsNullOrWhiteSpace(item.ValidationError))
+                    return (new { success = false, message = item.ValidationError }, "NONE");
+                item.TenSanPham = currentProduct.TenSanPham;
+                item.DonGiaCoBan = currentProduct.DonGia;
+                string? optionError = ValidateProductOptions(currentProduct, item.Size, item.HasExplicitSize,
+                    item.CoTranChau, item.HasExplicitTopping, item.GhiChu);
+                if (optionError != null)
+                    return (new { success = false, message = optionError }, "NONE");
                 item.SoLuong = Math.Clamp(item.SoLuong, 1, 20);
                 string storedExplicitSize = (item.Size ?? string.Empty).Trim().ToUpperInvariant();
                 string legacyNoteSize = ExtractSizeFromOrderNote(item.GhiChu);
@@ -5909,7 +6895,8 @@ THỰC ĐƠN ĐANG BÁN:
                 item.GhiChu = CleanOrderNoteSizePrefix(item.GhiChu);
                 if (item.DonGiaCoBan <= 0m)
                     return (new { success = false, message = "Không xác định được giá gốc của một món trong đơn." }, "NONE");
-                item.DonGia = item.DonGiaCoBan + (item.Size == "L" ? 10000m : 0m) + (item.CoTranChau ? 10000m : 0m);
+                item.DonGia = item.DonGiaCoBan + (!LaMonAn(currentProduct) ? GetSizeSurcharge(item.MaSanPham, item.Size) : 0m)
+                    + (item.CoTranChau ? GetPearlSurcharge(item.MaSanPham) : 0m);
             }
 
             string token = Guid.NewGuid().ToString("N");
@@ -6178,7 +7165,7 @@ THỰC ĐƠN ĐANG BÁN:
                 return Ok(new
                 {
                     transcript = msg,
-                    reply = $"Dạ, mình tìm thấy {string.Join(", ", monKhop.Select(m => m.tenSanPham))} phù hợp với bạn. Bạn bấm nút bên dưới để thêm vào giỏ nhé!",
+                    reply = $"Dạ, em tìm thấy {string.Join(", ", monKhop.Select(m => m.tenSanPham))} phù hợp với anh chị. Anh chị chọn món muốn thêm vào đơn ạ.",
                     action = "SUGGEST_ITEMS",
                     shouldListenNext = false,
                     suggestedItems = monKhop
@@ -6194,7 +7181,7 @@ THỰC ĐƠN ĐANG BÁN:
                     tenSanPham = sp.TenSanPham,
                     giaBan = sp.DonGia,
                     hinhAnh = ResolveApiImage(sp.HinhAnh),
-                    size = isFood ? "" : "M",
+                    size = isFood ? "" : GetDefaultSize(sp),
                     ghiChu = BuildDefaultSuggestionNote(sp)
                 };
             });
@@ -6202,7 +7189,7 @@ THỰC ĐƠN ĐANG BÁN:
             return Ok(new
             {
                 transcript = msg,
-                reply = "Dạ, dưới đây là những món được yêu thích nhất tại CoffeeHub hôm nay. Bạn muốn thử món nào ạ?",
+                reply = "Dạ, đây là một số món đang bán tại quán. Anh chị muốn chọn món nào ạ?",
                 action = "SUGGEST_ITEMS",
                 shouldListenNext = false,
                 suggestedItems = goiY
@@ -6340,6 +7327,7 @@ THỰC ĐƠN ĐANG BÁN:
         public bool CoTranChau { get; set; }
         public bool HasExplicitTopping { get; set; }
         public string GhiChu { get; set; } = "";
+        public string? ValidationError { get; set; }
     }
 
     public class DatMonRequest
@@ -6363,6 +7351,14 @@ THỰC ĐƠN ĐANG BÁN:
         public int MaBan { get; set; }
         public string? QrToken { get; set; }
         public string TinNhan { get; set; } = string.Empty;
+    }
+
+    public class RobotLiveConversationRequest
+    {
+        public int MaBan { get; set; }
+        public string? QrToken { get; set; }
+        public string UserText { get; set; } = string.Empty;
+        public string AssistantText { get; set; } = string.Empty;
     }
 
     public class RobotComboAddRequest

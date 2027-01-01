@@ -1344,6 +1344,7 @@
     const maBanHienTai = @ban.MaBan;
     const tenBanHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(ban.TenBan ?? "Bàn"));
     const qrTokenHienTai = @Html.Raw(System.Text.Json.JsonSerializer.Serialize((string?)(ViewBag.QrToken ?? "")));
+    const robotSpeakEndpoint = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(Url.Action("Speak", "DatMon") ?? "/DatMon/Speak"));
     try { sessionStorage.setItem('coffeehub_qr_token_' + maBanHienTai, qrTokenHienTai); } catch (e) {}
 
     const isIOSDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
@@ -1552,6 +1553,11 @@
     let speechUnlocked = false;
     let speechUnlockAudioContext = null;
     let speechAbortResolvers = [];
+    let activeRobotAudioObjectUrl = null;
+    let activeRobotTtsRequestController = null;
+    let robotSpeechGeneration = 0;
+    let lastRobotAudioBlob = null;
+    const robotTtsBlobCache = new Map();
 
     function primeiOSSpeech() {
         // Gọi trực tiếp trong click/tap của khách để mở khóa audio trên iOS/Android.
@@ -1612,6 +1618,133 @@
         } catch (e) {
             console.warn('[MOBILE AUDIO PRIME]', e);
         }
+    }
+
+    async function fetchServerRobotTtsBlob(rawText, expectedGeneration = robotSpeechGeneration) {
+        const text = String(rawText || '').trim();
+        if (!text || text.length > 1400 || expectedGeneration !== robotSpeechGeneration) return null;
+        const key = text.toLocaleLowerCase('vi-VN');
+        if (robotTtsBlobCache.has(key)) return expectedGeneration === robotSpeechGeneration ? robotTtsBlobCache.get(key) : null;
+
+        const controller = new AbortController();
+        activeRobotTtsRequestController = controller;
+        const timer = setTimeout(() => controller.abort(), 26000);
+        try {
+            const response = await fetch(robotSpeakEndpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ maBan: maBanHienTai, qrToken: qrTokenHienTai, text }),
+                cache: 'no-store',
+                signal: controller.signal
+            });
+            if (expectedGeneration !== robotSpeechGeneration) return null;
+            if (!response.ok) {
+                const detail = await response.text().catch(() => '');
+                console.warn('[SERVER TTS]', response.status, detail.slice(0, 250));
+                return null;
+            }
+            const blob = await response.blob();
+            if (expectedGeneration !== robotSpeechGeneration) return null;
+            if (!blob || blob.size < 1000 || !String(blob.type || '').toLowerCase().startsWith('audio/')) {
+                console.warn('[SERVER TTS] Phản hồi audio không hợp lệ.', blob?.type, blob?.size);
+                return null;
+            }
+            robotTtsBlobCache.set(key, blob);
+            while (robotTtsBlobCache.size > 25) robotTtsBlobCache.delete(robotTtsBlobCache.keys().next().value);
+            return blob;
+        } catch (error) {
+            console.warn('[SERVER TTS ERROR]', error?.name || error);
+            return null;
+        } finally {
+            clearTimeout(timer);
+            if (activeRobotTtsRequestController === controller) activeRobotTtsRequestController = null;
+        }
+    }
+
+    function showRobotAudioRetryButton(blob, expectedGeneration = robotSpeechGeneration) {
+        const bubble = document.getElementById('robotSpeechText');
+        if (!bubble || !blob) return;
+        bubble.querySelector('.robot-audio-retry-button')?.remove();
+        lastRobotAudioBlob = blob;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-sm rounded-pill mt-2 robot-audio-retry-button';
+        button.style.cssText = 'background:#F5E4D2;color:#4B2E1B;border:1px solid #D8B48C;font-weight:700;';
+        button.textContent = '▶ Chạm để nghe Bé Phin đọc';
+        button.addEventListener('click', async () => {
+            primeiOSSpeech();
+            button.disabled = true;
+            button.textContent = 'Đang phát...';
+            const shouldResumeLiveMic = Boolean(liveSessionActive && liveMicEnabled);
+            if (shouldResumeLiveMic) liveMicMuted = true;
+            setRobotPose('speaking', 'Đang phát giọng Bé Phin...');
+            const ok = await playAudioBlobAsync(blob, expectedGeneration);
+            if (ok) button.remove();
+            else { button.disabled = false; button.textContent = '▶ Chạm để nghe lại'; }
+            if (shouldResumeLiveMic) {
+                liveMicMuted = !liveMicEnabled;
+                setRobotPose('listening', 'Đang nghe trực tiếp...');
+            }
+        });
+        bubble.appendChild(button);
+    }
+
+    function playAudioBlobAsync(blob, expectedGeneration = robotSpeechGeneration) {
+        return new Promise(resolve => {
+            if (!blob || expectedGeneration !== robotSpeechGeneration) { resolve(false); return; }
+            const player = document.getElementById('robotAudioPlayer') || new Audio();
+            let settled = false;
+            let objectUrl = null;
+            let abortHandler = null;
+            const cleanup = () => {
+                player.onended = null;
+                player.onerror = null;
+                if (abortHandler) {
+                    const index = speechAbortResolvers.indexOf(abortHandler);
+                    if (index >= 0) speechAbortResolvers.splice(index, 1);
+                }
+                if (objectUrl) {
+                    try { URL.revokeObjectURL(objectUrl); } catch {}
+                    if (activeRobotAudioObjectUrl === objectUrl) activeRobotAudioObjectUrl = null;
+                }
+            };
+            const finish = ok => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(Boolean(ok));
+            };
+            abortHandler = () => finish(false);
+            speechAbortResolvers.push(abortHandler);
+            objectUrl = URL.createObjectURL(blob);
+            activeRobotAudioObjectUrl = objectUrl;
+            player.pause();
+            try { player.currentTime = 0; } catch {}
+            player.src = objectUrl;
+            player.volume = 1;
+            player.preload = 'auto';
+            player.setAttribute('playsinline', '');
+            player.setAttribute('webkit-playsinline', '');
+            player.onended = () => finish(true);
+            player.onerror = () => finish(false);
+            let playPromise;
+            try { playPromise = player.play(); }
+            catch (error) { console.warn('[SERVER AUDIO PLAY]', error); finish(false); return; }
+            if (playPromise && typeof playPromise.then === 'function') {
+                playPromise.catch(error => {
+                    console.warn('[SERVER AUDIO AUTOPLAY BLOCKED]', error?.name || error);
+                    finish(false);
+                });
+            }
+        });
+    }
+
+    async function speakWithServerRobotVoice(rawText, expectedGeneration = robotSpeechGeneration) {
+        const blob = await fetchServerRobotTtsBlob(rawText, expectedGeneration);
+        if (!blob || expectedGeneration !== robotSpeechGeneration) return { available: false, played: false, stale: true };
+        const played = await playAudioBlobAsync(blob, expectedGeneration);
+        if (!played && expectedGeneration === robotSpeechGeneration) showRobotAudioRetryButton(blob, expectedGeneration);
+        return { available: true, played, stale: expectedGeneration !== robotSpeechGeneration };
     }
 
     function playWavBase64Async(base64) {
@@ -1736,6 +1869,13 @@
     }
 
     function stopRobotSpeaking() {
+        robotSpeechGeneration++;
+        if (activeRobotTtsRequestController) {
+            try { activeRobotTtsRequestController.abort(); } catch {}
+            activeRobotTtsRequestController = null;
+        }
+        document.getElementById('robotSpeechText')?.querySelector('.robot-audio-retry-button')?.remove();
+        lastRobotAudioBlob = null;
         try {
             suppressExpectedSpeechInterruptUntil = Date.now() + 1200;
             while (speechAbortResolvers.length > 0) {
@@ -1746,7 +1886,11 @@
             const player = document.getElementById('robotAudioPlayer');
             if (player) {
                 player.pause();
-                player.currentTime = 0;
+                try { player.currentTime = 0; } catch {}
+            }
+            if (activeRobotAudioObjectUrl) {
+                try { URL.revokeObjectURL(activeRobotAudioObjectUrl); } catch {}
+                activeRobotAudioObjectUrl = null;
             }
         } catch (e) {}
         isRobotSpeaking = false;
@@ -1856,53 +2000,60 @@
     }
 
     async function speakRobotWarmly(rawText, preloadedAudioBase64 = null, allowDuringLive = false) {
-        // Khi Gemini Live đang hoạt động, tuyệt đối không phát giọng Google/Web Speech.
-        // Live API là nguồn âm thanh duy nhất cho chế độ hội thoại trực tiếp.
-        if (liveSessionActive) {
-            console.warn('[LIVE VOICE] Browser TTS blocked; Gemini Live owns speech output.');
-            return false;
-        }
-        const phrases = splitNaturalPhrases(rawText);
-        if (phrases.length === 0) return false;
+        // Khi Live đang hoạt động, Live là nguồn phát chính. Nếu Live mất audio,
+        // fallback được gọi riêng tại các nhánh kết thúc lượt, không chạy song song.
+        if (liveSessionActive && !allowDuringLive) return false;
 
+        const phrases = splitNaturalPhrases(rawText);
+        if (!phrases.length) return false;
         stopRobotSpeaking();
+        const speechGeneration = robotSpeechGeneration;
+        lastRobotAudioBlob = null;
+        document.getElementById('robotSpeechText')?.querySelector('.robot-audio-retry-button')?.remove();
         isRobotSpeaking = true;
-        let interruptedByUser = false;
-        const markInterrupted = () => { interruptedByUser = true; };
+        let interrupted = false;
+        const markInterrupted = () => { interrupted = true; };
         speechAbortResolvers.push(markInterrupted);
-        setRobotPose('speaking', 'Đang nói... (Chạm để ngắt lời)');
+        setRobotPose('speaking', 'Đang phát giọng Bé Phin...');
 
         try {
             let completed = false;
-            if (preloadedAudioBase64) {
-                // Chỉ chuyển sang Web Speech khi tệp audio không phát được.
-                completed = await playWavBase64Async(preloadedAudioBase64);
+            if (preloadedAudioBase64) completed = await playWavBase64Async(preloadedAudioBase64);
+
+            // Một voice được tạo phía server bằng Aoede dùng chung với Gemini Live.
+            // Điều này tránh phụ thuộc vào bộ giọng cài sẵn khác nhau trên từng thiết bị.
+            let serverResult = { available: false, played: false };
+            if (!completed && !interrupted) {
+                serverResult = await speakWithServerRobotVoice(rawText, speechGeneration);
+                completed = serverResult.played;
             }
-            if (!completed && !interruptedByUser) {
-                const selectedVoice = await waitForVietnameseVoice(1400);
+
+            // Chỉ fallback sang giọng hệ thống khi dịch vụ server TTS thực sự không khả dụng.
+            // Nếu autoplay bị chặn, đã có nút chạm để phát lại; không phát giọng thứ hai chồng lên.
+            if (!completed && !interrupted && !serverResult.available) {
+                const selectedVoice = await waitForVietnameseVoice(900);
                 completed = await speakWithWebSpeechAsync(phrases, selectedVoice || getBestVietnameseVoice(), allowDuringLive);
             }
-            if (!completed && !interruptedByUser) {
-                console.warn('[TTS] Một hoặc nhiều đoạn chưa phát hoàn tất.');
+            if (!completed && !interrupted && serverResult.available) {
+                console.warn('[TTS] Trình duyệt chặn autoplay; khách có thể chạm nút nghe lại.');
             }
-        } catch (err) {
-            console.warn('[TTS PLAYBACK ERROR]', err);
-            if (!interruptedByUser) {
-                try { await speakWithWebSpeechAsync(phrases, getBestVietnameseVoice(), allowDuringLive); } catch {}
+            if (!completed && !interrupted && !serverResult.available) {
+                console.warn('[TTS] Không có audio server hoặc browser voice khả dụng.');
             }
+        } catch (error) {
+            console.warn('[TTS PLAYBACK ERROR]', error);
+            if (!interrupted && !lastRobotAudioBlob) {
+                try {
+                    const voice = await waitForVietnameseVoice(700);
+                    await speakWithWebSpeechAsync(phrases, voice || getBestVietnameseVoice(), allowDuringLive);
+                } catch {}
+            }
+        } finally {
+            isRobotSpeaking = false;
+            speechAbortResolvers = speechAbortResolvers.filter(fn => fn !== markInterrupted);
+            if (!interrupted) setRobotPose('idle');
         }
-
-        isRobotSpeaking = false;
-        const interruptedAtEnd = interruptedByUser;
-        speechAbortResolvers = speechAbortResolvers.filter(fn => fn !== markInterrupted);
-        if (!interruptedAtEnd) {
-            if (allowDuringLive && liveSessionActive && liveInputTurnActive) {
-                setRobotPose('thinking', 'Đang hoàn tất phản hồi...');
-            } else {
-                setRobotPose('idle');
-            }
-        }
-        return interruptedByUser;
+        return interrupted;
     }
 
     let audioCtx = null;
@@ -2037,6 +2188,7 @@
     // Chỉ đệm câu nói tiếp theo khi tool/reconnect thật sự đang chạy; không đệm tiếng vọng ở cuối lượt.
     let liveDeferredCaptureEnabled = false;
     let liveAudioChunkReceivedForTurn = false;
+    let liveServerTtsFallbackInProgress = false;
     let liveIgnoreModelAudioForCurrentReply = false;
     let liveDeferredPreRoll = [];
     let liveDeferredSpeechStarted = false;
@@ -2153,6 +2305,79 @@
         liveFollowupAwaitingResponse = false;
     }
 
+    async function fallbackLiveReplyToServerTts(rawReply, reason = 'Live audio unavailable') {
+        const reply = String(rawReply || '').trim();
+        if (!reply || liveServerTtsFallbackInProgress) return false;
+        liveServerTtsFallbackInProgress = true;
+        console.warn('[LIVE TTS FALLBACK]', reason);
+
+        // Chặn chunk Live đến muộn, tránh phát đè lên audio TTS tạo cùng giọng Aoede.
+        liveIgnoreModelAudioForCurrentReply = true;
+        liveAudioChunkReceivedForTurn = true;
+        liveDeterministicReplyPending = '';
+        liveExpectedExactReply = '';
+        liveOutputActive = false;
+        liveInputTurnActive = false;
+        liveMicMuted = true;
+        clearLiveFollowupWatchdog();
+        clearTimeout(liveTurnPlaybackTimer);
+        stopGeminiLivePlayback();
+        stopRobotSpeaking();
+        const fallbackSpeechGeneration = robotSpeechGeneration;
+        liveCurrentAssistantTranscript = reply;
+        const bubble = document.getElementById('robotSpeechText');
+        if (bubble) renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Anh chị vừa nói:', reply);
+        setRobotPose('speaking', 'Đang phát giọng Bé Phin...');
+
+        try {
+            const result = await speakWithServerRobotVoice(reply, fallbackSpeechGeneration);
+            if (!result.available) {
+                // Nếu Gemini TTS gặp lỗi/quota, chỉ dùng giọng trên thiết bị như phương án cuối.
+                // Đây là một nguồn thay thế, không phát đồng thời với Gemini Live.
+                const phrases = splitNaturalPhrases(reply);
+                if (phrases.length && 'speechSynthesis' in window) {
+                    const voice = await waitForVietnameseVoice(800);
+                    await speakWithWebSpeechAsync(phrases, voice || getBestVietnameseVoice(), true);
+                } else {
+                    const retryBubble = document.getElementById('robotSpeechText');
+                    if (retryBubble && !retryBubble.querySelector('.robot-audio-retry-button')) {
+                        const note = document.createElement('small');
+                        note.className = 'd-block mt-1';
+                        note.textContent = 'Giọng đọc hiện chưa khả dụng. Anh chị kiểm tra kết nối hoặc nhập tin nhắn để tiếp tục ạ.';
+                        retryBubble.appendChild(note);
+                    }
+                }
+            }
+            return result.played;
+        } catch (error) {
+            console.warn('[LIVE TTS FALLBACK ERROR]', error);
+            return false;
+        } finally {
+            if (fallbackSpeechGeneration !== robotSpeechGeneration) {
+                liveServerTtsFallbackInProgress = false;
+                return;
+            }
+            liveServerTtsFallbackInProgress = false;
+            liveOutputActive = false;
+            liveInputTurnActive = false;
+            liveTurnToolHandled = false;
+            liveAssistantFinalized = true;
+            liveExpectedExactReply = '';
+            liveDeterministicReplyPending = '';
+            liveMicMuted = !liveMicEnabled;
+            liveCurrentAssistantTranscript = '';
+            liveCurrentUserTranscript = '';
+            liveLastAssistantTextChunk = '';
+            liveLastUserTranscriptChunk = '';
+            if (liveSessionActive) {
+                setRobotPose(liveMicEnabled ? 'listening' : 'idle',
+                    liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
+            } else {
+                setRobotPose('idle');
+            }
+        }
+    }
+
     function armLiveFollowupWatchdog(timeoutMs = 15000) {
         clearLiveFollowupWatchdog();
         const generation = liveFollowupWatchdogGeneration;
@@ -2225,19 +2450,8 @@
                 return;
             }
 
-            liveDeterministicReplyPending = '';
-            liveOutputActive = false;
-            liveInputTurnActive = false;
-            liveTurnToolHandled = false;
-            liveAssistantFinalized = true;
-            liveExpectedExactReply = '';
-            liveCurrentUserTranscript = '';
-            liveCurrentAssistantTranscript = '';
-            liveMicMuted = !liveMicEnabled;
             if (livePendingScreenAction) livePendingScreenAction = null;
-            setRobotPose(liveMicEnabled ? 'listening' : 'idle',
-                liveMicEnabled ? 'Đang nghe trực tiếp...' : 'Bé Phin sẵn sàng nhận tin nhắn...');
-            console.warn('[GEMINI LIVE RECOVERY] No Live audio after retry; browser TTS intentionally disabled.');
+            void fallbackLiveReplyToServerTts(reply, 'Gemini Live không phát audio sau lần thử lại');
             return;
         }
 
@@ -2522,7 +2736,7 @@
             // Chỉ dọn phiên hỏng khi người dùng chủ động khởi tạo phiên mới.
             stopGeminiLiveSession(false);
         }
-        if (!window.WebSocket || (enableMicrophone && !navigator.mediaDevices?.getUserMedia)) return false;
+        if (!window.WebSocket || (enableMicrophone && !hasMicrophoneCaptureSupport())) return false;
         if (enableMicrophone && location.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(location.hostname)) {
             document.getElementById('robotSpeechText').textContent =
                 'Gemini Live cần HTTPS để sử dụng micro. Anh chị vẫn có thể nhập tin nhắn.';
@@ -2807,6 +3021,25 @@
         }
     }
 
+    function hasMicrophoneCaptureSupport() {
+        return Boolean(
+            navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' ||
+            navigator.getUserMedia || navigator.webkitGetUserMedia || navigator.mozGetUserMedia
+        );
+    }
+
+    function requestMicrophoneStream(constraints) {
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
+            return navigator.mediaDevices.getUserMedia(constraints);
+        }
+        const legacyGetUserMedia = navigator.getUserMedia || navigator.webkitGetUserMedia || navigator.mozGetUserMedia;
+        if (!legacyGetUserMedia) return Promise.reject(new Error('Trình duyệt chưa hỗ trợ truy cập micro.'));
+        return new Promise((resolve, reject) => {
+            try { legacyGetUserMedia.call(navigator, constraints, resolve, reject); }
+            catch (error) { reject(error); }
+        });
+    }
+
     async function getCompatibleMicrophoneStream() {
         const preferredConstraints = {
             channelCount: { ideal: 1 },
@@ -2815,14 +3048,14 @@
             autoGainControl: { ideal: true }
         };
         try {
-            return await navigator.mediaDevices.getUserMedia({ audio: preferredConstraints });
+            return await requestMicrophoneStream({ audio: preferredConstraints });
         } catch (err) {
             const canRetryWithBasicAudio = err?.name === 'OverconstrainedError' ||
                 err?.name === 'ConstraintNotSatisfiedError' || err?.name === 'NotSupportedError' ||
                 err instanceof TypeError;
             if (!canRetryWithBasicAudio) throw err;
             console.warn('[MIC] Thiết bị không hỗ trợ một số audio constraints; thử cấu hình mặc định.', err);
-            return await navigator.mediaDevices.getUserMedia({ audio: true });
+            return await requestMicrophoneStream({ audio: true });
         }
     }
 
@@ -2931,6 +3164,7 @@
         liveCurrentUserTranscript = '';
         liveCurrentAssistantTranscript = '';
         liveAudioChunkReceivedForTurn = false;
+        liveServerTtsFallbackInProgress = false;
         liveLastUserTranscriptChunk = '';
         liveLastAssistantTextChunk = '';
         liveExpectedExactReply = '';
@@ -3305,6 +3539,7 @@
                 liveCurrentUserTranscript = '';
                 liveCurrentAssistantTranscript = '';
                 liveAudioChunkReceivedForTurn = false;
+        liveServerTtsFallbackInProgress = false;
                 liveLastAssistantTextChunk = '';
                 liveLastUserTranscriptChunk = '';
                 liveExpectedExactReply = '';
@@ -3451,17 +3686,9 @@
                         }
                     }, 1200);
                 } else {
-                    liveDeterministicReplyPending = '';
                     const bubble = document.getElementById('robotSpeechText');
                     if (bubble) renderLiveTranscriptBubble(liveCurrentUserTranscript, 'Anh chị vừa nói:', exactReply);
-                    liveOutputActive = false;
-                    liveInputTurnActive = false;
-                    liveTurnToolHandled = false;
-                    liveAssistantFinalized = true;
-                    liveExpectedExactReply = '';
-                    liveMicMuted = !liveMicEnabled;
-                    finishLiveTurnAfterPlayback();
-                    console.warn('[GEMINI LIVE] No audio returned after retry; Gemini Live voice remains the only enabled speaker.');
+                    void fallbackLiveReplyToServerTts(exactReply, 'Tool reply không có audio Live sau lần thử lại');
                 }
                 return;
             }
@@ -3647,12 +3874,18 @@
         clearTimeout(liveTurnPlaybackTimer);
         const finalize = () => {
             if (!liveSessionActive) return;
+            const outputContextRunning = Boolean(liveAudioContext && liveAudioContext.state === 'running');
+            if (!outputContextRunning && (livePcmQueue.length || liveAudioSources.size || livePcmQueueDuration > 0.005)) {
+                // Safari iOS có thể chuyển AudioContext sang interrupted khi đổi trạng thái màn hình.
+                // Không chờ vô hạn một hàng PCM mà thiết bị không thể phát; dùng cùng voice TTS dự phòng.
+                stopGeminiLivePlayback();
+            }
             const now = liveAudioContext ? liveAudioContext.currentTime : 0;
-            const remainingMs = liveAudioContext
+            const remainingMs = outputContextRunning
                 ? Math.max(0, (liveNextPlaybackTime - now) * 1000)
                 : 0;
-            const hasQueuedAudio = livePcmQueue.length > 0 || livePcmQueueDuration > 0.005;
-            const hasScheduledAudio = liveAudioSources.size > 0 || remainingMs > 80;
+            const hasQueuedAudio = outputContextRunning && (livePcmQueue.length > 0 || livePcmQueueDuration > 0.005);
+            const hasScheduledAudio = outputContextRunning && (liveAudioSources.size > 0 || remainingMs > 80);
             const transcriptQuietMs = liveLastAssistantTranscriptAt
                 ? Date.now() - liveLastAssistantTranscriptAt
                 : (liveTurnCompleteAt ? Date.now() - liveTurnCompleteAt : 1000);
@@ -3664,6 +3897,30 @@
                 setRobotPose('speaking', 'Bé Phin AI đang nói...');
                 liveTurnPlaybackTimer = setTimeout(finalize,
                     Math.max(100, Math.min(300, remainingMs + 100)));
+                return;
+            }
+
+            // Lượt Live trò chuyện tự do (không gọi tool) cũng phải được lưu vào DB,
+            // nếu không lịch sử/sở thích sẽ mất khi socket reconnect hoặc Render restart.
+            const completedUserText = String(liveCurrentUserTranscript || '').trim();
+            const completedAssistantText = String(liveCurrentAssistantTranscript || '').trim();
+            if (!liveTurnToolHandled && completedUserText && completedAssistantText) {
+                fetch('/DatMon/LuuHoiThoaiLive', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        maBan: maBanHienTai,
+                        qrToken: qrTokenHienTai,
+                        userText: completedUserText,
+                        assistantText: completedAssistantText
+                    }),
+                    keepalive: true
+                }).catch(err => console.warn('[LIVE HISTORY SAVE]', err));
+            }
+
+            const liveAudioOutputUsable = Boolean(liveAudioContext && liveAudioContext.state === 'running');
+            if ((!liveAudioChunkReceivedForTurn || !liveAudioOutputUsable) && completedAssistantText && !liveServerTtsFallbackInProgress) {
+                void fallbackLiveReplyToServerTts(completedAssistantText, 'Lượt Live hoàn tất nhưng không có audio');
                 return;
             }
 
@@ -4541,7 +4798,7 @@
     }
 
     async function startAdaptiveWavRecorder(isConfirmationFollowUp = false) {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (!hasMicrophoneCaptureSupport()) {
             document.getElementById('robotSpeechText').textContent =
                 'Trình duyệt này chưa hỗ trợ micro. Anh chị hãy nhập tin nhắn bên dưới ạ.';
             return;
@@ -4714,10 +4971,18 @@
                 audioCtx = null;
             }
             setRobotPose('idle');
-            document.getElementById('robotSpeechText').textContent =
-                err && err.name === 'NotAllowedError'
-                    ? 'Safari chưa được cấp quyền micro. Anh chị vào Cài đặt iPhone > Safari > Micro và chọn Cho phép ạ.'
-                    : 'Safari chưa khởi động được micro. Anh chị kiểm tra quyền micro rồi chạm thử lại ạ.';
+            const micErrorName = String(err && err.name || '');
+            let micErrorMessage = 'Trình duyệt chưa khởi động được micro. Anh chị kiểm tra kết nối, quyền micro và thử lại ạ.';
+            if (micErrorName === 'NotAllowedError' || micErrorName === 'PermissionDeniedError') {
+                micErrorMessage = 'Trình duyệt chưa được cấp quyền micro. Anh chị mở quyền Microphone cho trang web trong cài đặt trình duyệt rồi thử lại ạ.';
+            } else if (micErrorName === 'NotFoundError' || micErrorName === 'DevicesNotFoundError') {
+                micErrorMessage = 'Thiết bị chưa tìm thấy micro. Anh chị kiểm tra micro hoặc tai nghe rồi thử lại ạ.';
+            } else if (micErrorName === 'NotReadableError' || micErrorName === 'TrackStartError') {
+                micErrorMessage = 'Micro đang được ứng dụng khác sử dụng. Anh chị đóng ứng dụng đó rồi thử lại ạ.';
+            } else if (location.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(location.hostname)) {
+                micErrorMessage = 'Trình duyệt chỉ cho phép dùng micro trên HTTPS. Anh chị mở lại website bằng đường dẫn bảo mật ạ.';
+            }
+            document.getElementById('robotSpeechText').textContent = micErrorMessage;
         } finally {
             isStartingVoice = false;
         }
@@ -5345,7 +5610,10 @@
             return;
         }
 
-        if (!suppressSpeech && hasActivePendingOrder && activePendingToken && lastInputWasVoice) {
+        const shouldContinueVoiceConversation = data.shouldListenNext === true ||
+            (hasActivePendingOrder && !!activePendingToken);
+        if (!suppressSpeech && shouldContinueVoiceConversation && lastInputWasVoice) {
+            // Tiếp tục nghe khi Bé Phin hỏi làm rõ sở thích/topping, kể cả lúc chưa có đơn nháp.
             lastInputWasVoice = false;
             await startVoiceRecognition(true);
         } else {
