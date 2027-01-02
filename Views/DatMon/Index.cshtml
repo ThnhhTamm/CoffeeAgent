@@ -4230,7 +4230,8 @@ liveTurnPlaybackTimer = setTimeout(finalize, Math.max(80, waitMs + 80));    }
         const text = normalizeLiveIntentText(transcript);
         if (!text) return null;
         // Đổi size là sửa tùy chọn của cùng sản phẩm; không chuyển sang tool đổi tên món.
-        const isSizeChange = /\bdoi\b.*\b(?:size|co)\s*[sml]\b/.test(text) ||
+        const isSizeChange = /\bdoi\b.*\b(?:sang|thanh|len|xuong)\s+(?:(?:size|co)\s*)?[sml]\b/.test(text) ||
+            /\bdoi\b.*\b(?:size|co)\s*[sml]\b/.test(text) ||
             /\bdoi\s+(?:size|co)\s*[sml]\s+(?:cho\s+)?/.test(text);
         if (isSizeChange) return null;
         const changeAt = text.search(/\bdoi\s+(?:thanh|sang|ra)\b/);
@@ -4249,6 +4250,13 @@ liveTurnPlaybackTimer = setTimeout(finalize, Math.max(80, waitMs + 80));    }
         const target = match[2].replace(/\s+(?:nhe|nha|a|giup em)$/, '').trim();
         if (source.length < 3 || target.length < 3) return null;
         return { source, target };
+    }
+
+    function LooksLikeLiveSizeEditForMessage(transcript) {
+        const text = normalizeLiveIntentText(transcript);
+        if (!text || !/\bdoi\b/.test(text)) return false;
+        return /\b(?:size|co)\s*[sml]\b/.test(text) ||
+            /\b(?:sang|thanh|len|xuong)\s+(?:(?:size|co)\s*)?[sml]\b/.test(text);
     }
 
     function detectLiveServiceIntent(transcript) {
@@ -4454,17 +4462,36 @@ liveIgnoreModelAudioForCurrentReply = false;
                 liveTurnToolHandled = true;
             }
             try {
-                const response = await fetch('/DatMon/ThucThiCongCuLive', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        maBan: maBanHienTai,
-                        qrToken: qrTokenHienTai,
-                        toolName: effectiveToolName,
-                        argsJson: JSON.stringify(effectiveArgs),
-                        userTranscript: liveCurrentUserTranscript
-                    })
-                });
+                const liveToolPayload = {
+                    maBan: maBanHienTai,
+                    qrToken: qrTokenHienTai,
+                    toolName: effectiveToolName,
+                    argsJson: JSON.stringify(effectiveArgs),
+                    userTranscript: liveCurrentUserTranscript
+                };
+                const normalizedEditTranscript = normalizeLiveIntentText(liveCurrentUserTranscript);
+                const splitSizeMatches = normalizedEditTranscript.match(/\b(?:mot|hai|ba|bon|tu|nam|sau|bay|tam|chin|muoi|\d+)\s*(?:ly\s*)?(?:size|co)\s*[sml]\b/g) || [];
+                // Chia size là thao tác cập nhật trạng thái, chạy lại cùng yêu cầu không làm tăng số lượng.
+                // Chỉ retry đúng một lần cho trường hợp socket HTTP bị đóng giữa chừng.
+                const safeToRetrySplitSize = hasActivePendingOrder && splitSizeMatches.length >= 2 &&
+                    /\bdoi\b/.test(normalizedEditTranscript);
+                let response;
+                try {
+                    response = await fetch('/DatMon/ThucThiCongCuLive', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(liveToolPayload)
+                    });
+                } catch (firstFetchError) {
+                    if (!safeToRetrySplitSize) throw firstFetchError;
+                    console.warn('[GEMINI LIVE TOOL RETRY] Kết nối bị ngắt khi chia size; thử gửi lại cùng yêu cầu một lần.', firstFetchError);
+                    await new Promise(resolve => setTimeout(resolve, 700));
+                    response = await fetch('/DatMon/ThucThiCongCuLive', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(liveToolPayload)
+                    });
+                }
                 data = await response.json().catch(() => ({}));
                 if (!response.ok) {
                     data = {
@@ -4476,10 +4503,13 @@ liveIgnoreModelAudioForCurrentReply = false;
                 }
             } catch (err) {
                 console.error('[GEMINI LIVE TOOL ERROR]', err);
+                const isSizeEdit = LooksLikeLiveSizeEditForMessage(liveCurrentUserTranscript);
                 data = {
                     success: false,
                     action: 'NONE',
-                    reply: 'Dạ, em chưa thực hiện được thao tác. Anh chị thử lại giúp em ạ.',
+                    reply: isSizeEdit
+                        ? 'Dạ, kết nối bị gián đoạn khi cập nhật size. Anh chị kiểm tra lại đơn nháp trên màn hình giúp em; nếu size chưa đổi thì nói lại yêu cầu một lần nữa ạ.'
+                        : 'Dạ, em chưa kết nối được máy chủ để thực hiện thao tác. Anh chị thử lại giúp em ạ.',
                     toolResult: { success: false, message: err?.message || 'Network error' }
                 };
             }

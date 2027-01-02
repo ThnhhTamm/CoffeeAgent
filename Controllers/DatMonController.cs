@@ -2555,8 +2555,7 @@ TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
                 // Xử lý trực tiếp lệnh đổi size đơn: "Trà vải đổi sang size L".
                 // Không để cụm "size L" bị hiểu thành tên sản phẩm thay thế.
                 var draftForSingleSize = await GetActivePendingOrderForTableAsync(req.MaBan);
-                bool isSingleSizeChangePhrase = Regex.IsMatch(NormalizeProductText(orderQuery),
-                    @"\bdoi\s+(?:sang|thanh|len|xuong)\s+(?:(?:size|co)\s*)?[sml]\b");
+                bool isSingleSizeChangePhrase = LooksLikeSingleSizeChangeCommand(orderQuery);
                 if (TryBuildSingleSizeChangeUpdate(orderQuery, draftForSingleSize, products,
                         out var singleSizeUpdate, out var singleSizeError))
                 {
@@ -5245,6 +5244,7 @@ NGỮ CẢNH BÀN:
         private async Task<(object Result, string Action)> ToolSuaMonDaDat(JsonObject args, int maBan)
         {
             string tenMonKw = NormalizeProductText(args["ten_mon"]?.GetValue<string>() ?? "");
+            tenMonKw = Regex.Replace(tenMonKw, @"^(?:doi\s+(?:mon\s+)?)", "").Trim();
             string tenMonMoiKw = NormalizeProductText(args["ten_mon_moi"]?.GetValue<string>() ?? "");
             string sizeMoi = (args["size_moi"]?.GetValue<string>() ?? "").Trim().ToUpperInvariant();
             string ghiChuMoi = (args["ghi_chu_moi"]?.GetValue<string>() ?? "").Trim();
@@ -5257,12 +5257,72 @@ NGỮ CẢNH BÀN:
                 // Không được tìm món MỚI trong danh sách món CŨ (lỗi đảo nguồn/đích).
                 var activeDraft = await GetActivePendingOrderForTableAsync(maBan);
                 if (activeDraft != null && activeDraft.Items != null && activeDraft.Items.Count > 0 &&
+                    string.IsNullOrWhiteSpace(tenMonMoiKw) && (sizeMoi is "S" or "M" or "L"))
+                {
+                    if (string.IsNullOrWhiteSpace(tenMonKw))
+                        return (new { success = false, message = "Anh chị cho em biết tên món cần đổi size nhé. Đơn nháp vẫn được giữ nguyên ạ." }, "NONE");
+
+                    var sizeTarget = activeDraft.Items
+                        .Where(x => NormalizeProductText(x.TenSanPham) == tenMonKw ||
+                                    NormalizeProductText(x.TenSanPham).Contains(tenMonKw, StringComparison.Ordinal) ||
+                                    tenMonKw.Contains(NormalizeProductText(x.TenSanPham), StringComparison.Ordinal))
+                        .OrderByDescending(x => NormalizeProductText(x.TenSanPham) == tenMonKw)
+                        .ThenByDescending(x => NormalizeProductText(x.TenSanPham).Length)
+                        .FirstOrDefault();
+
+                    if (sizeTarget == null)
+                        return (new { success = false, message = $"Em chưa tìm thấy món '{tenMonKw}' trong đơn nháp để đổi size. Đơn nháp vẫn được giữ nguyên ạ." }, "NONE");
+
+                    var sizeProduct = await _context.SanPhams
+                        .Include(p => p.DanhMuc)
+                        .FirstOrDefaultAsync(p => p.MaSanPham == sizeTarget.MaSanPham);
+                    if (sizeProduct != null && LaMonAn(sizeProduct))
+                        return (new { success = false, message = $"{sizeTarget.TenSanPham} không hỗ trợ đổi size ạ." }, "NONE");
+
+                    var sizeRows = activeDraft.Items.Where(x => x.MaSanPham == sizeTarget.MaSanPham).ToList();
+                    int sizeQuantity = sizeRows.Sum(x => Math.Max(0, x.SoLuong));
+                    decimal basePrice = sizeTarget.DonGiaCoBan > 0m
+                        ? sizeTarget.DonGiaCoBan
+                        : Math.Max(0m, sizeTarget.DonGia - GetSizeSurcharge(sizeTarget.MaSanPham, GetPendingItemSize(sizeTarget)) -
+                            (sizeTarget.CoTranChau ? GetPearlSurcharge(sizeTarget.MaSanPham) : 0m));
+                    var sizeUpdate = new PendingOrderItem
+                    {
+                        MaSanPham = sizeTarget.MaSanPham,
+                        TenSanPham = sizeTarget.TenSanPham,
+                        Size = sizeMoi,
+                        HasExplicitSize = true,
+                        SoLuong = sizeQuantity,
+                        DonGiaCoBan = basePrice,
+                        DonGia = basePrice + GetSizeSurcharge(sizeTarget.MaSanPham, sizeMoi) +
+                            (sizeTarget.CoTranChau ? GetPearlSurcharge(sizeTarget.MaSanPham) : 0m),
+                        CoTranChau = sizeTarget.CoTranChau,
+                        HasExplicitTopping = false,
+                        GhiChu = CleanOrderNoteSizePrefix(sizeTarget.GhiChu)
+                    };
+                    return await CapNhatDonNhapTheoCheDoAsync(
+                        maBan, new List<PendingOrderItem> { sizeUpdate }, "update", activeDraft);
+                }
+
+                if (activeDraft != null && activeDraft.Items != null && activeDraft.Items.Count > 0 &&
                     !string.IsNullOrWhiteSpace(tenMonMoiKw))
                 {
+                    if (string.IsNullOrWhiteSpace(tenMonKw))
+                        return (new { success = false, message = "Anh chị cho em biết món cũ cần đổi giúp em nhé. Đơn nháp vẫn được giữ nguyên ạ." }, "NONE");
+
                     var draftTarget = activeDraft.Items
-                        .LastOrDefault(x =>
+                        .Where(x =>
+                            NormalizeProductText(x.TenSanPham) == tenMonKw ||
                             NormalizeProductText(x.TenSanPham).Contains(tenMonKw, StringComparison.Ordinal) ||
-                            tenMonKw.Contains(NormalizeProductText(x.TenSanPham), StringComparison.Ordinal));
+                            tenMonKw.Contains(NormalizeProductText(x.TenSanPham), StringComparison.Ordinal))
+                        .OrderByDescending(x => NormalizeProductText(x.TenSanPham) == tenMonKw)
+                        .ThenByDescending(x => NormalizeProductText(x.TenSanPham).Length)
+                        .FirstOrDefault();
+
+                    if (draftTarget == null)
+                    {
+                        string draftNames = string.Join(", ", activeDraft.Items.Select(x => x.TenSanPham).Distinct());
+                        return (new { success = false, message = $"Em chưa tìm thấy món cũ '{tenMonKw}' trong đơn nháp hiện tại ({draftNames}). Đơn nháp vẫn được giữ nguyên ạ." }, "NONE");
+                    }
 
                     if (draftTarget != null)
                     {
@@ -5452,6 +5512,12 @@ NGỮ CẢNH BÀN:
             if (string.IsNullOrWhiteSpace(normalized)) return false;
 
             var changeMatch = Regex.Match(normalized, @"\bdoi\s+(?:thanh|sang|ra)\b");
+            if (!changeMatch.Success)
+            {
+                // Hỗ trợ cả cách nói: "đổi Bạc xỉu thành một size M và một size L".
+                changeMatch = Regex.Match(normalized,
+                    @"^doi\s+(?<source>.+?)\s+(?:thanh|sang|ra)\b");
+            }
             if (!changeMatch.Success) return false;
 
             string targetPart = normalized[(changeMatch.Index + changeMatch.Length)..].Trim();
@@ -5461,8 +5527,20 @@ NGỮ CẢNH BÀN:
             return sizeOptions.Count >= 2;
         }
 
-private bool TryBuildSingleSizeChangeUpdate(
-                string? text,
+        private static bool LooksLikeSingleSizeChangeCommand(string? text)
+        {
+            string normalized = NormalizeProductText(text);
+            if (string.IsNullOrWhiteSpace(normalized) || LooksLikeSizeDistributionChange(normalized))
+                return false;
+
+            // Nhận cả "Trà dâu đổi sang size L" và "Đổi trà dâu sang size L".
+            return Regex.IsMatch(normalized,
+                @"\bdoi\b.*\b(?:sang|thanh|len|xuong)\s+(?:(?:size|co)\s*)?[sml]\b",
+                RegexOptions.IgnoreCase);
+        }
+
+        private bool TryBuildSingleSizeChangeUpdate(
+            string? text,
             PendingRobotOrder? draft,
             List<SanPham> products,
             out PendingOrderItem update,
@@ -5475,8 +5553,15 @@ private bool TryBuildSingleSizeChangeUpdate(
                 return false;
 
             var match = Regex.Match(normalized,
-                @"^(?<source>.+?)\s+doi\s+(?:sang|thanh|len|xuong)\s+(?:(?:size|co)\s*)?(?<size>[sml])\b.*$",
+                @"^(?:(?:cho toi|cho minh|minh muon|toi muon|hay|giup em|giup toi)\s+)*(?<source>.+?)\s+doi\s+(?:sang|thanh|len|xuong)\s+(?:(?:size|co)\s*)?(?<size>[sml])\b.*$",
                 RegexOptions.IgnoreCase);
+            if (!match.Success)
+            {
+                // Cách nói phổ biến trên Live: "đổi trà dâu sang size L".
+                match = Regex.Match(normalized,
+                    @"^(?:(?:cho toi|cho minh|minh muon|toi muon|hay|giup em|giup toi)\s+)*doi\s+(?:mon\s+)?(?<source>.+?)\s+(?:sang|thanh|len|xuong)\s+(?:(?:size|co)\s*)?(?<size>[sml])\b.*$",
+                    RegexOptions.IgnoreCase);
+            }
             if (!match.Success) return false;
 
             string source = match.Groups["source"].Value.Trim();
@@ -5548,10 +5633,21 @@ private bool TryBuildSingleSizeChangeUpdate(
                 return false;
 
             var changeMatch = Regex.Match(normalized, @"\bdoi\s+(?:thanh|sang|ra)\b");
-            if (!changeMatch.Success) return false;
-
-            string sourcePart = normalized[..changeMatch.Index].Trim();
-            string targetPart = normalized[(changeMatch.Index + changeMatch.Length)..].Trim();
+            string sourcePart;
+            string targetPart;
+            if (changeMatch.Success)
+            {
+                sourcePart = normalized[..changeMatch.Index].Trim();
+                targetPart = normalized[(changeMatch.Index + changeMatch.Length)..].Trim();
+            }
+            else
+            {
+                changeMatch = Regex.Match(normalized,
+                    @"^doi\s+(?<source>.+?)\s+(?:thanh|sang|ra)\b");
+                if (!changeMatch.Success) return false;
+                sourcePart = changeMatch.Groups["source"].Value.Trim();
+                targetPart = normalized[(changeMatch.Index + changeMatch.Length)..].Trim();
+            }
             var sizeOptions = Regex.Matches(targetPart,
                 @"(?<qty>\d+|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi)\s*(?:ly\s*)?(?:size|co)\s*(?<size>[sml])\b",
                 RegexOptions.IgnoreCase);
@@ -5625,7 +5721,9 @@ private bool TryBuildSingleSizeChangeUpdate(
             sourceName = string.Empty;
             targetName = string.Empty;
             string normalized = NormalizeProductText(text);
-            if (string.IsNullOrWhiteSpace(normalized) || LooksLikeSizeDistributionChange(normalized)) return false;
+            if (string.IsNullOrWhiteSpace(normalized) ||
+                LooksLikeSizeDistributionChange(normalized) ||
+                LooksLikeSingleSizeChangeCommand(normalized)) return false;
 
             var match = Regex.Match(normalized,
                 @"^(?:(?:cho toi|cho minh|minh muon|toi muon|hay|giup minh)\s+)*(.*?)\s+doi\s+(?:thanh|sang|bang)\s+(.+)$");
@@ -6932,6 +7030,44 @@ private bool TryBuildSingleSizeChangeUpdate(
             return mentionsOrder && asksProgress;
         }
 
+        private static List<PendingOrderItem> MergeEquivalentPendingItems(IEnumerable<PendingOrderItem> source)
+        {
+            var merged = new List<PendingOrderItem>();
+            var indexByKey = new Dictionary<string, PendingOrderItem>(StringComparer.Ordinal);
+
+            foreach (var item in source ?? Enumerable.Empty<PendingOrderItem>())
+            {
+                string size = GetPendingItemSize(item).Trim().ToUpperInvariant();
+                string note = NormalizeProductText(CleanOrderNoteSizePrefix(item.GhiChu));
+                string key = $"{item.MaSanPham}|{size}|{(item.CoTranChau ? "1" : "0")}|{note}";
+
+                if (indexByKey.TryGetValue(key, out var existing))
+                {
+                    existing.SoLuong += Math.Max(0, item.SoLuong);
+                    continue;
+                }
+
+                var clone = new PendingOrderItem
+                {
+                    MaSanPham = item.MaSanPham,
+                    TenSanPham = item.TenSanPham,
+                    Size = size,
+                    HasExplicitSize = item.HasExplicitSize || (size is "S" or "M" or "L"),
+                    SoLuong = Math.Clamp(item.SoLuong, 1, 20),
+                    DonGiaCoBan = item.DonGiaCoBan,
+                    DonGia = item.DonGia,
+                    CoTranChau = item.CoTranChau,
+                    HasExplicitTopping = item.HasExplicitTopping,
+                    GhiChu = CleanOrderNoteSizePrefix(item.GhiChu),
+                    ValidationError = item.ValidationError
+                };
+                indexByKey[key] = clone;
+                merged.Add(clone);
+            }
+
+            return merged;
+        }
+
         private async Task<(object Result, string Action)> TaoDonChoXacNhanNhieuMonAsync(
             List<PendingOrderItem> items,
             int maBan,
@@ -6973,6 +7109,10 @@ private bool TryBuildSingleSizeChangeUpdate(
                 item.DonGia = item.DonGiaCoBan + (!LaMonAn(currentProduct) ? GetSizeSurcharge(item.MaSanPham, item.Size) : 0m)
                     + (item.CoTranChau ? GetPearlSurcharge(item.MaSanPham) : 0m);
             }
+
+            // Sau thao tác đổi món, món mới có thể trùng với món đã có trong đơn.
+            // Gộp các dòng giống hệt nhau để không hiển thị Bạc xỉu thành hai dòng M riêng.
+            items = MergeEquivalentPendingItems(items);
 
             string token = Guid.NewGuid().ToString("N");
             var draft = new PendingRobotOrder(token, maBan, items, DateTime.UtcNow.AddMinutes(15));
