@@ -5549,11 +5549,10 @@ liveIgnoreModelAudioForCurrentReply = false;
 
         const reportType = String(data?.toolResult?.reportType || '');
         const reportTitle = String(data?.toolResult?.reportTitle || '');
-        const reportScope = String(data?.toolResult?.reportScope || '');
+        // Chỉ hiển thị tiêu đề thống kê; không đưa mô tả truy vấn nội bộ ra giao diện khách.
         const reportHeader = (reportType === 'best_seller' || reportType === 'most_ordered')
             ? `<div class="bg-white rounded-4 border p-2 mb-2" style="border-color:var(--border-soft)!important;">
                     <div class="fw-bold small" style="color:var(--espresso-dark);">${escapeRobotHtml(reportTitle)}</div>
-                    <small class="text-muted">${escapeRobotHtml(reportScope)}</small>
                </div>`
             : '';
         return reportHeader + buildSuggestedProductCardsHtml(data?.suggestedItems || []);

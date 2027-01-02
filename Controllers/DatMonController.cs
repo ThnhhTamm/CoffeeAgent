@@ -6356,7 +6356,6 @@ NGỮ CẢNH BÀN:
             string reportTitle = reportType == "best_seller"
                 ? "Món bán chạy nhất của quán"
                 : "Top 3 món khách gọi nhiều nhất";
-            const string reportScope = "Tổng hợp toàn bộ lịch sử hóa đơn đã xác nhận gửi quầy (đang phục vụ hoặc đã thanh toán), chỉ tính món còn bán; không tính đơn nháp.";
 
             if (statistics.Count == 0)
             {
@@ -6365,7 +6364,6 @@ NGỮ CẢNH BÀN:
                     success = true,
                     reportType,
                     reportTitle,
-                    reportScope,
                     found = 0,
                     items = Array.Empty<object>(),
                     message = "Dạ, quán chưa có hóa đơn đã xác nhận đủ dữ liệu để thống kê món bán chạy ạ."
@@ -6413,7 +6411,6 @@ NGỮ CẢNH BÀN:
                     success = true,
                     reportType,
                     reportTitle,
-                    reportScope,
                     found = 0,
                     items = Array.Empty<object>(),
                     message = "Dạ, quán chưa có hóa đơn đã xác nhận đủ dữ liệu để thống kê món bán chạy ạ."
@@ -6429,7 +6426,6 @@ NGỮ CẢNH BÀN:
                 success = true,
                 reportType,
                 reportTitle,
-                reportScope,
                 found = resultItems.Count,
                 items = resultItems
             }, "SUGGEST_ITEMS");
