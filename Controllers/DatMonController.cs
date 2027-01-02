@@ -1836,6 +1836,28 @@ namespace CoffeeAgent.Controllers
             }
 
             var items = node?["items"] as JsonArray;
+            string reportType = node?["reportType"]?.GetValue<string>() ?? string.Empty;
+            if (items != null && items.Count > 0 &&
+                (string.Equals(reportType, "best_seller", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(reportType, "most_ordered", StringComparison.OrdinalIgnoreCase)))
+            {
+                string FormatSalesItem(JsonNode? item, int rank)
+                {
+                    string name = item?["tenSanPham"]?.GetValue<string>() ?? "món";
+                    int sold = item?["luotBan"]?.GetValue<int>() ?? 0;
+                    int invoices = item?["soHoaDon"]?.GetValue<int>() ?? 0;
+                    return rank > 0
+                        ? $"{rank}. {name} ({sold} phần, {invoices} hóa đơn)"
+                        : $"{name}, đã bán {sold} phần qua {invoices} hóa đơn";
+                }
+
+                if (string.Equals(reportType, "best_seller", StringComparison.OrdinalIgnoreCase))
+                    return NormalizeRobotAddress("Dạ, món bán chạy nhất của quán là " + FormatSalesItem(items[0], 0) + " ạ. Anh chị xem thẻ món bên dưới giúp em ạ.");
+
+                string topItems = string.Join("; ", items.Take(3).Select((item, index) => FormatSalesItem(item, index + 1)));
+                return NormalizeRobotAddress("Dạ, ba món khách gọi nhiều nhất là " + topItems + ". Anh chị xem thẻ món bên dưới giúp em ạ.");
+            }
+
             string backendMessage = node?["message"]?.GetValue<string>() ?? string.Empty;
             if ((items == null || items.Count == 0) && !string.IsNullOrWhiteSpace(backendMessage))
                 return NormalizeRobotAddress(backendMessage);
@@ -2034,7 +2056,7 @@ namespace CoffeeAgent.Controllers
                 {
                     ["name"] = "tra_cuu_thuc_don",
                     ["behavior"] = "BLOCKING",
-                    ["description"] = "Tra cứu món đang bán, giá, danh mục hoặc tình trạng đơn hàng của bàn hiện tại.",
+                    ["description"] = "Tra cứu món đang bán, giá, danh mục, tình trạng đơn hàng và thống kê món bán chạy hoặc món được khách gọi nhiều nhất từ hóa đơn đã xác nhận.",
                     ["parameters"] = new JsonObject
                     {
                         ["type"] = "OBJECT",
@@ -2218,7 +2240,7 @@ namespace CoffeeAgent.Controllers
                 }
 
                 string systemPrompt = $@"Bạn là Bé Phin AI, nhân viên Barista của CoffeeHub, đang phục vụ khách tại {auth.Ban.TenBan}.
-Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Dùng giọng nữ Việt Nam ngọt ngào, dịu dàng và ấm áp như một bạn nhân viên phục vụ thân thiện; âm sắc mềm mại, tươi nhẹ, gần gũi, rõ chữ, không the thé, không quá mỏng hoặc quá điệu. Nói tự nhiên, liền mạch với nhịp nhanh vừa phải như nhân viên nhận order; không kéo dài nguyên âm, không đọc rời từng chữ và hạn chế ngắt nghỉ giữa cụm từ. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định 1 câu ngắn khoảng 6-14 từ; tối đa 2 câu khi cần hỏi lại. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào yêu cầu, không nhắc lại câu khách, không giải thích quy trình, không tự thêm lời mời/upsell. Khi có thẻ gợi ý món hoặc combo, chỉ nói một câu ngắn mời anh chị xem thẻ; không đọc lần lượt tên, giá hay danh sách món vì giao diện đã hiển thị đầy đủ. Câu hỏi tư vấn, gợi ý theo ngân sách, ít ngọt hoặc combo phải ưu tiên công cụ goi_y_mon; tra_cuu_thuc_don chỉ dùng để tra món cụ thể, giá món cụ thể, xem menu hoặc xem hóa đơn. Khi khách yêu cầu xem/mở menu/thực đơn, phải thực hiện action OPEN_MENU để mở tab Thực đơn, không chỉ đọc tên các danh mục. Khi xác nhận thao tác, chỉ đọc đúng trường reply_to_customer một lần; không đọc các trường dữ liệu khác trong kết quả công cụ. Sau khi đã gọi công cụ, không tự tạo câu trả lời thứ hai, không tự thêm câu hỏi/kết thúc ngoài reply_to_customer. Khi có 3-4 thẻ gợi ý, không đọc lần lượt tên món hay giá; chỉ mời khách xem thẻ, vì tên và giá đã hiển thị đầy đủ trên giao diện. Mọi câu đều mở đầu bằng ""Dạ,"" và kết thúc tự nhiên bằng ""ạ"". Nói với nhịp nhanh vừa phải như nhân viên nhận order, không đọc chậm từng chữ.
+Giao tiếp hoàn toàn bằng tiếng Việt tự nhiên, thân thiện như nhân viên quán café. Dùng giọng nữ Việt Nam ngọt ngào, dịu dàng và ấm áp như một bạn nhân viên phục vụ thân thiện; âm sắc mềm mại, tươi nhẹ, gần gũi, rõ chữ, không the thé, không quá mỏng hoặc quá điệu. Nói tự nhiên, liền mạch với nhịp nhanh vừa phải như nhân viên nhận order; không kéo dài nguyên âm, không đọc rời từng chữ và hạn chế ngắt nghỉ giữa cụm từ. Luôn xưng em và gọi khách là anh chị; không xưng mình/bạn. QUY TẮC TRẢ LỜI: mặc định 1 câu ngắn khoảng 6-14 từ; tối đa 2 câu khi cần hỏi lại. Sau thao tác thêm/bớt/đổi/cập nhật món, chỉ xác nhận món vừa thay đổi và tổng tạm tính; không đọc lại các món khác trong đơn. Chỉ liệt kê toàn bộ đơn khi khách chủ động yêu cầu xem đơn/đọc hóa đơn/hỏi các món trong đơn. Đi thẳng vào yêu cầu, không nhắc lại câu khách, không giải thích quy trình, không tự thêm lời mời/upsell. Khi có thẻ gợi ý món hoặc combo, chỉ nói một câu ngắn mời anh chị xem thẻ; không đọc lần lượt tên, giá hay danh sách món vì giao diện đã hiển thị đầy đủ. Câu hỏi tư vấn, gợi ý theo ngân sách, ít ngọt hoặc combo phải ưu tiên công cụ goi_y_mon; tra_cuu_thuc_don dùng để tra món cụ thể, giá, xem menu, xem hóa đơn VÀ thống kê món bán chạy. Khi khách hỏi “bestseller”, “món bán chạy nhất”, “khách hay gọi món nào nhất” hoặc “món được gọi nhiều nhất”, bắt buộc gọi tra_cuu_thuc_don; không được tự đoán, vì backend sẽ trả thống kê thật từ hóa đơn đã xác nhận. Khi khách yêu cầu xem/mở menu/thực đơn, phải thực hiện action OPEN_MENU để mở tab Thực đơn, không chỉ đọc tên các danh mục. Khi xác nhận thao tác, chỉ đọc đúng trường reply_to_customer một lần; không đọc các trường dữ liệu khác trong kết quả công cụ. Sau khi đã gọi công cụ, không tự tạo câu trả lời thứ hai, không tự thêm câu hỏi/kết thúc ngoài reply_to_customer. Khi có 3-4 thẻ gợi ý, không đọc lần lượt tên món hay giá; chỉ mời khách xem thẻ, vì tên và giá đã hiển thị đầy đủ trên giao diện. Mọi câu đều mở đầu bằng ""Dạ,"" và kết thúc tự nhiên bằng ""ạ"". Nói với nhịp nhanh vừa phải như nhân viên nhận order, không đọc chậm từng chữ.
 Tên món tiếng Anh phải đọc rõ và giữ nguyên: ""Cheesecake"" đọc gần như ""chiiz-keik"", không tự đổi tên món hoặc nuốt âm cuối. THỰC ĐƠN LÀ NGUỒN DUY NHẤT: chỉ sử dụng sản phẩm có MaSanPham trong danh sách bên dưới; không tự tạo món, giá hoặc topping. Nếu khách gọi tên một món cụ thể, phải tra đúng tên/cụm từ đó; chỉ được giới thiệu món khớp với kết quả công cụ. Nếu không có món khớp, nói rõ chưa tìm thấy và hỏi khách muốn xem món khác hay không; tuyệt đối không thay bằng món không liên quan. Thẻ món hiển thị phải trùng hoàn toàn với tên món được nói.
 Khi khách muốn đặt món, bắt buộc gọi công cụ them_mon_vao_ban với danh_sach_mon gồm ma_san_pham, so_luong, size, co_tran_chau, ghi_chu. Nếu khách không nói size, chọn đúng size mặc định được liệt kê trong TÙY CHỌN THEO TỪNG SẢN PHẨM; không tự áp dụng size M nếu món không hỗ trợ. Món ăn/bánh không có size. Khi nói hoặc hiển thị size, chỉ dùng mã S, M, L (ví dụ size M, size L); tuyệt đối không đổi thành cỡ nhỏ, cỡ vừa hoặc cỡ lớn.
 Mỗi món phải có tùy chọn riêng. Không áp dụng size, topping hay ghi chú của món này sang món khác.
@@ -2231,7 +2253,7 @@ KHI KHÁCH ĐỔI MÓN: Với câu “món A đổi thành món B” hoặc “�
 
 KHI KHÁCH YÊU CẦU THANH TOÁN: Nếu khách nói tính tiền, thanh toán, thanh toán giúp, lấy hóa đơn hoặc ra bill, BẮT BUỘC gọi công cụ yeu_cau_thanh_toan. Đây chỉ là gửi yêu cầu tới thu ngân, KHÔNG tự đánh dấu hóa đơn đã thanh toán. Không chỉ trả lời bằng lời nói. Khi xác nhận thanh toán, phải đọc đúng số tiền hóa đơn hiện tại; nếu có đơn nháp chưa xác nhận, nói rõ đơn nháp chưa được gửi xuống quầy và chưa tính vào hóa đơn.
 KHI KHÁCH XEM HÓA ĐƠN/ĐƠN HIỆN TẠI: Các câu như “xem lại hóa đơn”, “hóa đơn bàn mình”, “kiểm tra bill”, “đơn đang pha chế tới đâu” là yêu cầu tra cứu hóa đơn/đơn hiện tại, BẮT BUỘC dùng tra_cuu_thuc_don với từ khóa nguyên câu; tuyệt đối không tìm trong thực đơn và không gọi goi_y_mon. Khi khách hỏi “hóa đơn hiện tại” hoặc “xem hóa đơn”, chỉ đọc hóa đơn đã gửi xuống quầy; không đọc đơn nháp/chờ xác nhận trừ khi khách nói rõ muốn xem đơn nháp.
-Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Không bịa dữ liệu.
+Khi khách hỏi tư vấn, tra cứu món hoặc giá, dùng công cụ tra_cuu_thuc_don hoặc goi_y_mon. Với “bestseller”, “món bán chạy nhất”, “khách hay gọi món nào nhất”, bắt buộc dùng tra_cuu_thuc_don để lấy dữ liệu thực tế từ hóa đơn đã xác nhận; không suy đoán. Không bịa dữ liệu.
 KHI GỢI Ý MÓN: Với goi_y_mon, phải chọn 1-3 MaSanPham có thật trong THỰC ĐƠN và truyền vào ma_san_pham_goi_y. Nếu khách nêu tên món/cụm từ cụ thể, điền tu_khoa đúng nội dung đó. Với tra_cuu_thuc_don, nếu khách hỏi tên món cụ thể thì giữ đầy đủ tên/cụm tên món trong tu_khoa, không rút còn một từ chung như “trà”. Nếu khách nêu tên một món cụ thể mà thực đơn không có kết quả khớp, phải nói rõ chưa tìm thấy; tuyệt đối không thay bằng món ngẫu nhiên. Chỉ được nhắc tên những món mà công cụ trả về; danh sách thẻ món phải trùng với các món được nói.
 Nếu khách vừa được gợi ý một món và trả lời số lượng kèm tên rút gọn nhưng chỉ khớp duy nhất một món đã gợi ý (ví dụ “một trà vải”), hiểu đó là chọn món và gọi them_mon_vao_ban bằng đúng MaSanPham, tên đầy đủ lấy từ thực đơn; không bắt khách lặp lại tên dài.
 Sau khi nhận toolResponse, không tự tạo lời thoại tự do. Khi giao diện gửi một realtimeInput riêng có nội dung yêu cầu đọc reply_to_customer, hãy đọc nguyên văn phần nội dung đó đúng một lần, không thêm hoặc lược bỏ từ. Giữ nguyên tên sản phẩm đầy đủ như thực đơn. Nếu success=false, nói ngắn gọn rằng thao tác chưa thực hiện được.
@@ -2385,6 +2407,26 @@ TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
                     : (args["tu_khoa"]?.GetValue<string>() ?? string.Empty).Trim();
                 if (TryConsumePendingRecommendationAnswer(req.MaBan, orderQuery, out var resumedRecommendationQuery))
                     orderQuery = resumedRecommendationQuery;
+
+                if (IsSalesPopularityQuery(orderQuery))
+                {
+                    var salesCards = new List<object>();
+                    var menuForSales = await GetCachedMenuAsync();
+                    var salesResult = await ToolTraCuuDoPhoBienAsync(orderQuery, req.MaBan, menuForSales, salesCards);
+                    string salesReply = BuildLiveSuggestedItemsReply(salesCards, salesResult.Result);
+                    AppendSessionTurn(req.MaBan, "user", orderQuery);
+                    AppendSessionTurn(req.MaBan, "assistant", salesReply);
+                    var salesDraft = await GetActivePendingOrderForTableAsync(req.MaBan);
+                    return Ok(new
+                    {
+                        success = true,
+                        action = salesResult.Action,
+                        reply = salesReply,
+                        toolResult = salesResult.Result,
+                        pendingOrder = BuildPendingOrderPayload(salesDraft),
+                        suggestedItems = salesCards
+                    });
+                }
 
                 if (IsRecommendationRequest(orderQuery) && ShouldAskRecommendationPreference(orderQuery, req.MaBan))
                 {
@@ -3204,6 +3246,26 @@ TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
             var sanPhams = await GetCachedMenuAsync();
             var pendingDraft = await GetActivePendingOrderForTableAsync(maBan);
 
+            if (IsSalesPopularityQuery(msg))
+            {
+                var salesCards = new List<object>();
+                var salesResult = await ToolTraCuuDoPhoBienAsync(msg, maBan, sanPhams, salesCards);
+                string salesReply = BuildLiveSuggestedItemsReply(salesCards, salesResult.Result);
+                AppendSessionTurn(maBan, "user", msg);
+                AppendSessionTurn(maBan, "assistant", salesReply);
+                return Ok(new
+                {
+                    success = true,
+                    transcript = msg,
+                    reply = salesReply,
+                    audioBase64 = await SynthesizeTtsBase64Async(salesReply),
+                    action = salesResult.Action,
+                    suggestedItems = salesCards,
+                    toolResult = salesResult.Result,
+                    pendingOrder = BuildPendingOrderPayload(pendingDraft)
+                });
+            }
+
             if (IsMenuBrowseRequest(msg))
             {
                 const string menuReply = "Dạ, em đã mở thực đơn trên màn hình để anh chị xem các món đang bán ạ.";
@@ -3732,7 +3794,7 @@ CÁC QUY TẮC PHÂN LOẠI YÊU CẦU:
 3. `them_mon_vao_ban`: Khi khách đặt món mới, gọi thêm món, chọn từ danh sách vừa gợi ý (VD: 'cho mình ly thứ 2', 'lấy món đầu tiên'), hoặc chỉnh sửa đơn nháp (VD: 'thêm 1 bánh sừng bò' -> draft_mode='append'; 'đổi bạc xỉu sang size L ít đá' -> draft_mode='update'; 'hai cà phê đổi thành một size M và một size L' -> draft_mode='split_size'; 'bỏ trà đào đi' -> draft_mode='remove'; gọi mới hoàn toàn -> draft_mode='replace'). Nếu đang có đơn nháp và khách yêu cầu đổi size, chia size, số lượng, topping, ghi chú, thêm hoặc bỏ món thì BẮT BUỘC gọi `them_mon_vao_ban`, không được chọn `chat`. Khi split_size, các dòng mới phải cùng ma_san_pham và tổng số lượng không đổi; không coi size là tên sản phẩm. Chỉ được nói đã cập nhật sau khi công cụ trả kết quả thành công. Không bịa món ngoài thực đơn.
 4. `sua_mon_da_dat`: Khi ĐƠN NHÁP đang TRỐNG nhưng khách yêu cầu đổi size (S, M, L) hoặc đường/đá của món ĐÃ ĐẶT xuống quầy (VD: 'đổi sang size L cho tôi', 'đổi trà đào sang size L'). Điền `ten_mon` (nếu có), `size_moi` (S/M/L), `ghi_chu_moi` (nếu có).
 5. `goi_y_mon`: Khi khách hỏi gợi ý theo ngân sách, khẩu vị hoặc combo cho nhóm. Điền ngan_sach là ngân sách TỔNG cho cả nhóm, so_nguoi là số người nếu khách nêu (hỗ trợ 1-10 và khoảng như 4-5 người), khau_vi theo yêu cầu. Với combo nhóm, backend bắt buộc ghép tối thiểu một đồ uống cho mỗi người; bánh/đồ ăn chỉ là món dùng chung nếu còn ngân sách. Nếu khách nói khoảng 4-5 người, tạo phương án cho cả nhóm 4 và nhóm 5 khi ngân sách đáp ứng; không tự đổi thành combo 2 người. Không đủ ngân sách thì nói rõ mức tối thiểu, không trả các món lẻ như combo. Backend sẽ kiểm tra lại số người trong transcript.
-6. `tra_cuu_thuc_don`: Khi khách hỏi giá món, tình trạng đang bán, so sánh món, hoặc hỏi tiến độ đơn hàng đã đặt tại bàn ('đơn xong chưa', 'pha tới đâu rồi').
+6. `tra_cuu_thuc_don`: Khi khách hỏi giá món, tình trạng đang bán, so sánh món, tiến độ đơn hàng đã đặt tại bàn ('đơn xong chưa', 'pha tới đâu rồi') HOẶC hỏi bestseller / món bán chạy / khách thường gọi món nào nhất. Với câu hỏi độ phổ biến, backend sẽ thống kê từ hóa đơn đã xác nhận và trả thẻ sản phẩm; tuyệt đối không tự đoán.
 7. `goi_nhan_vien`: Khi khách gọi phục vụ, xin thêm nước lọc, khăn giấy, thìa dĩa.
 
 QUY TẮC ĐỒNG BỘ GỢI Ý VỚI THỰC ĐƠN:
@@ -3892,6 +3954,26 @@ TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
                 string draftMode = (ai?["draft_mode"]?.GetValue<string>() ?? "replace").Trim().ToLowerInvariant();
                 string reply = NormalizeRobotAddress(Regex.Replace((ai?["reply"]?.GetValue<string>() ?? "").Trim(), @"[*#_`]", ""));
                 string normalizedTranscript = NormalizeProductText(transcript);
+                if (IsSalesPopularityQuery(transcript))
+                {
+                    var salesCards = new List<object>();
+                    var salesResult = await ToolTraCuuDoPhoBienAsync(transcript, resolvedMaBan, sanPhams, salesCards);
+                    string salesReply = BuildLiveSuggestedItemsReply(salesCards, salesResult.Result);
+                    AppendSessionTurn(resolvedMaBan, "user", transcript);
+                    AppendSessionTurn(resolvedMaBan, "assistant", salesReply);
+                    var salesDraft = await GetActivePendingOrderForTableAsync(resolvedMaBan);
+                    return Ok(new
+                    {
+                        success = true,
+                        transcript,
+                        reply = salesReply,
+                        audioBase64 = await SynthesizeTtsBase64Async(salesReply),
+                        action = salesResult.Action,
+                        suggestedItems = salesCards,
+                        toolResult = salesResult.Result,
+                        pendingOrder = BuildPendingOrderPayload(salesDraft)
+                    });
+                }
                 if (IsRecommendationRequest(transcript) && ShouldAskRecommendationPreference(transcript, resolvedMaBan))
                 {
                     string preferenceReply = BuildPreferenceQuestion(transcript, resolvedMaBan);
@@ -4696,7 +4778,7 @@ TÙY CHỌN ĐƯỢC PHÉP THEO TỪNG SẢN PHẨM:
 
                 string systemPrompt = $@"Bạn là Bé Phin AI – nhân viên Barista ảo thông minh, bán hàng tinh tế của quán CoffeeHub, đang phục vụ tại {tenBan}.
 Bạn có các công cụ nghiệp vụ sau để phục vụ khách từ đầu đến cuối:
-1. `tra_cuu_thuc_don`: Tra cứu món theo tên/danh mục/giá tối đa, so sánh món, hoặc kiểm tra trạng thái đơn hàng đã gửi xuống quầy của bàn.
+1. `tra_cuu_thuc_don`: Tra cứu món theo tên/danh mục/giá tối đa, so sánh món, kiểm tra trạng thái đơn hàng đã gửi xuống quầy và thống kê món bán chạy hoặc món khách gọi nhiều nhất từ hóa đơn đã xác nhận.
 2. `goi_y_mon`: Gợi ý đồ uống/bánh ngọt hoặc combo phù hợp với ngân sách và khẩu vị của khách, kèm lý do đề xuất.
 3. `them_mon_vao_ban`: Tạo mới hoặc cập nhật bản nháp đặt món (`che_do`: 'replace' tạo mới, 'append' thêm món vào nháp hiện tại, 'update' sửa size/số lượng/đường đá của một dòng, 'split_size' chia cùng một sản phẩm thành nhiều dòng size và giữ nguyên tổng số lượng, 'remove' xóa món khỏi nháp). Chỉ lưu đơn thật khi khách xác nhận. Món thuộc Loai='DoAn/Banh' không có size và đường/đá.
 4. `sua_mon_da_dat`: Dùng khi ĐƠN NHÁP trống nhưng khách yêu cầu đổi size (S, M, L) hoặc đường/đá của món ĐÃ ĐẶT xuống quầy.
@@ -4835,6 +4917,13 @@ NGỮ CẢNH BÀN:
                         {
                             if (functionResultNode["comboOptions"] is JsonArray returnedCombos)
                                 comboOptionsForResponse = (JsonArray)returnedCombos.DeepClone();
+                            exactSuggestionReplyForResponse = BuildLiveSuggestedItemsReply(suggestedItems, exec.Result);
+                        }
+                        else if (fnName == "tra_cuu_thuc_don" &&
+                                 (string.Equals(functionResultNode["reportType"]?.GetValue<string>(), "best_seller", StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(functionResultNode["reportType"]?.GetValue<string>(), "most_ordered", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            // Giữ nguyên câu thống kê do backend tạo, không để Gemini thay bằng câu trả lời chung.
                             exactSuggestionReplyForResponse = BuildLiveSuggestedItemsReply(suggestedItems, exec.Result);
                         }
                         if (exec.Action == "ORDER_CONFIRMATION_REQUIRED")
@@ -6198,6 +6287,154 @@ NGỮ CẢNH BÀN:
                 .ToList();
         }
 
+        private static bool IsSalesPopularityQuery(string? text)
+        {
+            string normalized = NormalizeProductText(text);
+            if (string.IsNullOrWhiteSpace(normalized)) return false;
+
+            return Regex.IsMatch(normalized,
+                       @"\b(best\s*seller|bestseller|ban\s+chay(?:\s+nhat)?|mon\s+noi\s+bat|mon\s+duoc\s+ua\s+chuong)\b") ||
+                   Regex.IsMatch(normalized,
+                       @"\b(khach\s+(?:hay|thuong|thuong\s+xuyen)\s+goi|goi\s+nhieu\s+nhat|mon\s+duoc\s+goi\s+nhieu|mon\s+goi\s+nhieu\s+nhat|goi\s+mon\s+nao\s+nhieu\s+nhat|khach\s+goi\s+mon\s+nao)\b");
+        }
+
+        private static string GetSalesPopularityReportType(string? text)
+        {
+            string normalized = NormalizeProductText(text);
+            return Regex.IsMatch(normalized, @"\b(best\s*seller|bestseller|ban\s+chay(?:\s+nhat)?|mon\s+noi\s+bat|mon\s+duoc\s+ua\s+chuong)\b")
+                ? "best_seller"
+                : "most_ordered";
+        }
+
+        private async Task<(object Result, string Action)> ToolTraCuuDoPhoBienAsync(
+            string? query,
+            int maBan,
+            List<SanPham> sanPhams,
+            List<object> suggestedItems)
+        {
+            string reportType = GetSalesPopularityReportType(query);
+            int limit = reportType == "best_seller" ? 1 : 3;
+
+            // Chỉ tính những món thuộc thực đơn đang bán và hóa đơn đã được xác nhận gửi quầy.
+            // Đơn nháp trong YeuCauHoTro không tham gia thống kê.
+            var groupedSales =
+                from detail in _context.ChiTietHoaDons.AsNoTracking()
+                join invoice in _context.HoaDons.AsNoTracking()
+                    on detail.MaHoaDon equals invoice.MaHoaDon
+                join product in _context.SanPhams.AsNoTracking()
+                    on detail.MaSanPham equals product.MaSanPham
+                where (invoice.TrangThai == "DangPhucVu" || invoice.TrangThai == "DaThanhToan")
+                      && detail.SoLuong > 0
+                      && detail.DonGiaLucDat > 0m
+                      && product.DangBan
+                group detail by new
+                {
+                    product.MaSanPham,
+                    product.TenSanPham
+                }
+                into grouped
+                select new
+                {
+                    grouped.Key.MaSanPham,
+                    grouped.Key.TenSanPham,
+                    LuotBan = grouped.Sum(x => x.SoLuong),
+                    SoHoaDon = grouped.Select(x => x.MaHoaDon).Distinct().Count(),
+                    DoanhThu = grouped.Sum(x => x.SoLuong * x.DonGiaLucDat)
+                };
+
+            // Bestseller xếp theo số phần bán; "khách hay gọi" xếp theo số hóa đơn có món đó.
+            var orderedSales = reportType == "best_seller"
+                ? groupedSales.OrderByDescending(x => x.LuotBan)
+                    .ThenByDescending(x => x.SoHoaDon)
+                    .ThenBy(x => x.TenSanPham)
+                : groupedSales.OrderByDescending(x => x.SoHoaDon)
+                    .ThenByDescending(x => x.LuotBan)
+                    .ThenBy(x => x.TenSanPham);
+
+            var statistics = await orderedSales.Take(limit).ToListAsync();
+
+            string reportTitle = reportType == "best_seller"
+                ? "Món bán chạy nhất của quán"
+                : "Top 3 món khách gọi nhiều nhất";
+            const string reportScope = "Tổng hợp toàn bộ lịch sử hóa đơn đã xác nhận gửi quầy (đang phục vụ hoặc đã thanh toán), chỉ tính món còn bán; không tính đơn nháp.";
+
+            if (statistics.Count == 0)
+            {
+                return (new
+                {
+                    success = true,
+                    reportType,
+                    reportTitle,
+                    reportScope,
+                    found = 0,
+                    items = Array.Empty<object>(),
+                    message = "Dạ, quán chưa có hóa đơn đã xác nhận đủ dữ liệu để thống kê món bán chạy ạ."
+                }, "NONE");
+            }
+
+            // Đọc lại đúng các sản phẩm thống kê từ DB để tránh menu cache cũ làm mất thẻ món.
+            var statisticProductIds = statistics.Select(x => x.MaSanPham).ToList();
+            var activeProducts = await _context.SanPhams
+                .AsNoTracking()
+                .Include(p => p.DanhMuc)
+                .Where(p => statisticProductIds.Contains(p.MaSanPham) && p.DangBan)
+                .ToDictionaryAsync(p => p.MaSanPham, p => p);
+
+            var resultItems = new List<object>();
+            var session = GetOrCreateSession(maBan);
+            var suggestedIds = new List<int>();
+
+            foreach (var row in statistics)
+            {
+                if (!activeProducts.TryGetValue(row.MaSanPham, out var product))
+                    continue;
+
+                suggestedIds.Add(product.MaSanPham);
+                resultItems.Add(new
+                {
+                    maSanPham = product.MaSanPham,
+                    tenSanPham = product.TenSanPham,
+                    giaBan = GetSuggestedUnitPrice(product),
+                    hinhAnh = ResolveApiImage(product.HinhAnh),
+                    size = LaMonAn(product) ? "" : GetDefaultSize(product),
+                    ghiChu = BuildDefaultSuggestionNote(product),
+                    soLuong = 1, // Khi khách bấm Chọn món, mặc định chỉ thêm một phần.
+                    luotBan = row.LuotBan,
+                    soHoaDon = row.SoHoaDon,
+                    doanhThu = row.DoanhThu,
+                    thongKeBanHang = true
+                });
+            }
+
+            if (resultItems.Count == 0)
+            {
+                return (new
+                {
+                    success = true,
+                    reportType,
+                    reportTitle,
+                    reportScope,
+                    found = 0,
+                    items = Array.Empty<object>(),
+                    message = "Dạ, quán chưa có hóa đơn đã xác nhận đủ dữ liệu để thống kê món bán chạy ạ."
+                }, "NONE");
+            }
+
+            lock (session)
+                session.LastSuggestedProductIds = suggestedIds;
+            suggestedItems.AddRange(resultItems);
+
+            return (new
+            {
+                success = true,
+                reportType,
+                reportTitle,
+                reportScope,
+                found = resultItems.Count,
+                items = resultItems
+            }, "SUGGEST_ITEMS");
+        }
+
         private async Task<(object Result, string Action)> ToolTraCuuThucDon(
             JsonObject args,
             int maBan,
@@ -6208,6 +6445,9 @@ NGỮ CẢNH BÀN:
             decimal maxPrice = args["gia_toi_da"]?.GetValue<decimal>() ?? 0m;
             decimal parsedMaxPrice = ExtractBudgetFromText(args["tu_khoa"]?.GetValue<string>());
             if (parsedMaxPrice > 0m) maxPrice = parsedMaxPrice;
+
+            if (IsSalesPopularityQuery(kw))
+                return await ToolTraCuuDoPhoBienAsync(kw, maBan, sanPhams, suggestedItems);
 
             if (IsMenuBrowseRequest(kw))
                 return (new { found = 0, message = "Dạ, em đã mở thực đơn trên màn hình để anh chị xem các món đang bán ạ." }, "OPEN_MENU");

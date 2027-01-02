@@ -4209,6 +4209,8 @@ liveTurnPlaybackTimer = setTimeout(finalize, Math.max(80, waitMs + 80));    }
     function detectLiveOrderLookupIntent(transcript) {
         const text = normalizeLiveIntentText(transcript);
         if (!text) return null;
+        const asksPopularity = /\b(best\s*seller|bestseller|ban chay(?: nhat)?|mon noi bat|mon duoc ua chuong|khach (?:hay|thuong|thuong xuyen) goi|goi nhieu nhat|mon duoc goi nhieu|mon goi nhieu nhat|goi mon nao nhieu nhat|khach goi mon nao)\b/.test(text);
+        if (asksPopularity) return 'tra_cuu_thuc_don';
         const mentionsOrder = /\bdon\b/.test(text) || /\bhoa don\b/.test(text) || /\bbill\b/.test(text);
         const asksProgress = /\b(tien do|trang thai|pha che|xong chua|toi dau|den dau|kiem tra|tra cuu|xem|tim|bao nhieu|tong tien|gia tri|hien tai|thanh tien)\b/.test(text);
         return mentionsOrder && asksProgress ? 'tra_cuu_thuc_don' : null;
@@ -4217,6 +4219,7 @@ liveTurnPlaybackTimer = setTimeout(finalize, Math.max(80, waitMs + 80));    }
     function detectLiveRecommendationIntent(transcript) {
         const text = normalizeLiveIntentText(transcript);
         if (!text) return false;
+        if (/\b(best\s*seller|bestseller|ban chay(?: nhat)?|mon noi bat|mon duoc ua chuong|khach (?:hay|thuong|thuong xuyen) goi|goi nhieu nhat|mon duoc goi nhieu|mon goi nhieu nhat)\b/.test(text)) return false;
         if (/\b(hoa don|bill|don hang|don hien tai)\b/.test(text)) return false;
         const hasBudgetOrPeople = /\b(\d+\s*(?:k|nghin|ngan|dong|d)|\d{1,3}(?:[.,]\d{3})+|\d+\s*nguoi|hai nguoi|ba nguoi|bon nguoi|2 nguoi|3 nguoi|4 nguoi|(?:mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\s*chuc)\b/.test(text);
         const hasBudgetPhrase = /\b(duoi|toi da|tam gia|ngan sach)\b/.test(text) && /\b\d/.test(text);
@@ -4311,8 +4314,9 @@ liveTurnPlaybackTimer = setTimeout(finalize, Math.max(80, waitMs + 80));    }
                 data.reply = data.message || 'Dạ, em chưa gửi được yêu cầu. Anh chị thử lại ạ.';
             }
 
-            // Tra cứu tiến độ không làm thay đổi đơn nháp đang chờ xác nhận.
-            if (toolName === 'tra_cuu_thuc_don') {
+            // Tra cứu hóa đơn không làm thay đổi đơn nháp; thống kê bán chạy cần hiển thị thẻ món.
+            if (toolName === 'tra_cuu_thuc_don' &&
+                !(Array.isArray(data.suggestedItems) && data.suggestedItems.length > 0)) {
                 document.getElementById('robotSpeechText').textContent = data.reply || 'Dạ, em đang kiểm tra đơn của anh chị ạ.';
             } else {
                 // Cập nhật thẻ/đơn/trạng thái giao diện nhưng không phát TTS lần thứ hai.
@@ -5542,7 +5546,17 @@ liveIgnoreModelAudioForCurrentReply = false;
         if (Array.isArray(comboOptions) && comboOptions.length > 0) {
             return buildSuggestedComboCardsHtml(comboOptions);
         }
-        return buildSuggestedProductCardsHtml(data?.suggestedItems || []);
+
+        const reportType = String(data?.toolResult?.reportType || '');
+        const reportTitle = String(data?.toolResult?.reportTitle || '');
+        const reportScope = String(data?.toolResult?.reportScope || '');
+        const reportHeader = (reportType === 'best_seller' || reportType === 'most_ordered')
+            ? `<div class="bg-white rounded-4 border p-2 mb-2" style="border-color:var(--border-soft)!important;">
+                    <div class="fw-bold small" style="color:var(--espresso-dark);">${escapeRobotHtml(reportTitle)}</div>
+                    <small class="text-muted">${escapeRobotHtml(reportScope)}</small>
+               </div>`
+            : '';
+        return reportHeader + buildSuggestedProductCardsHtml(data?.suggestedItems || []);
     }
 
     async function sendSuggestedCombo(button) {
@@ -5593,13 +5607,18 @@ liveIgnoreModelAudioForCurrentReply = false;
             const quantity = Math.max(1, Number.parseInt(item.soLuong || '1', 10) || 1);
             const quantityPrefix = quantity > 1 ? `${quantity} x ` : '';
             const price = Number(item.giaBan || item.gia || 0).toLocaleString('vi-VN');
+            const soldCount = Math.max(0, Number(item.luotBan || 0));
+            const invoiceCount = Math.max(0, Number(item.soHoaDon || 0));
+            const detailText = item.thongKeBanHang && soldCount > 0
+                ? `Đã bán ${soldCount.toLocaleString('vi-VN')} phần • ${invoiceCount.toLocaleString('vi-VN')} hóa đơn`
+                : displayNote;
             return `
                 <div class="bg-white rounded-4 p-2 border mb-2 d-flex align-items-center justify-content-between" style="border-color: var(--border-soft) !important;">
                     <div class="d-flex align-items-center gap-2">
                         <img src="${escapeRobotHtml(safeRobotImageUrl(item.hinhAnh))}" onerror="this.src='https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=400'" class="rounded-3" style="width:46px;height:46px;object-fit:cover;" />
                         <div>
                             <div class="fw-bold small" style="color:var(--espresso-dark);">${idx + 1}. ${escapeRobotHtml(quantityPrefix)}${escapeRobotHtml(item.tenSanPham)}${escapeRobotHtml(displaySize)}</div>
-                            <small class="text-muted">${price}đ • ${escapeRobotHtml(displayNote)}</small>
+                            <small class="text-muted">${price}đ • ${escapeRobotHtml(detailText)}</small>
                         </div>
                     </div>
                     <button type="button" data-product-name="${escapeRobotHtml(item.tenSanPham)}" data-product-size="${escapeRobotHtml(isFood ? '' : (item.size || 'M'))}" data-product-quantity="${quantity}" onclick="sendSuggestedProduct(this)" class="btn btn-sm rounded-3 text-white px-2 py-1 fw-semibold" style="background:var(--espresso-dark);font-size:0.75rem;">Chọn món</button>
@@ -5635,8 +5654,10 @@ liveIgnoreModelAudioForCurrentReply = false;
         }
 
         const comboOptions = data.toolResult?.comboOptions || data.comboOptions;
-        // Câu combo đã chứa từng phương án và tổng tiền; không thay bằng danh sách món phẳng.
+        // Câu combo và câu trả lời thống kê đã có nội dung cụ thể; không thay bằng câu gợi ý chung.
+        const reportType = String(data.toolResult?.reportType || '');
         if ((Array.isArray(comboOptions) && comboOptions.length > 0) ||
+            reportType === 'best_seller' || reportType === 'most_ordered' ||
             (/phương án/i.test(reply) && /\d[\d.]*\s+đồng/i.test(reply))) {
             data.reply = reply;
             return;
